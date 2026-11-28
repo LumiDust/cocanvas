@@ -13,3 +13,5 @@
 2026-11-29 发布收尾：独立host干净venv15项、workspace25项、provider9项、SQLite2项、native HTTP5项、原参考HTTP1项通过；前端旧助手+新WS竞态18项通过。浏览器离线交互12项通过并真实保存重载；另补首页启动检测，待最终13项重跑。DSH桥原24项（含真实Windows pipe）通过；审计追加的borrowMCP与append-only投影由桥负责人完成最终回归。原生历史时间已统一成秒数，避免ISO串进入原number字段。未重启DSH/ComfyUI，profile只加8190 origin，运行仍v1会明确提示更新。
 
 2026-11-29 发布验证完成：前端60/60；workspace25/25、provider9/9、SQLite2/2、native HTTP5/5、standalone15/15、reference HTTP1/1；DSH桥27/27（真实Cordis+MCP+Windows/Python pipe，无跳过）。浏览器首页/工作区/离线画布保存重载13项通过、/prompt=0；CLI两次真实进程重启恢复通过。独立审计的2个P1与1个P2均已关闭。另补嵌套template.min正数不得当可空的workflow红绿测试。最终源码已构建、上游补丁356904字节；窄目录凭证特征检查完整通过。待提交与代理推送。
+
+发布代码733b577e5f5661af475517122421bb8319a48a17已推送私有LumiDust/cocanvas，真实git ls-remote与本地HEAD一致。临时离线host和浏览器已清理；当前独立CoCanvas在8190启动，数据目录为仓库.cocanvas，生成后端配置8188，仅提醒不启动。GET /health、/comfyart/均200，标题共绘CoCanvas、frontend_built=true。当前DSH仍v1，已写8190 origin配置供下次用户重载；未声称真实v2新工作区/归档现场操作已运行。
