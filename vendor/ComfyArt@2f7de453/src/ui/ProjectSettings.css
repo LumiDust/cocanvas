@@ -1,0 +1,22 @@
+.ca-modal__card.ca-project-settings { width: min(480px, calc(100vw - 32px)); }
+.ca-project-settings .ca-rename__body { gap: 16px; }
+.ca-project-settings__section { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.ca-project-settings__section + .ca-project-settings__section { border-top: .5px solid var(--ca-border); padding-top: 16px; }
+.ca-project-settings__heading { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.ca-project-settings__heading strong { font-size: 14px; font-weight: 500; }
+.ca-project-settings__heading > span { font-size: 12px; opacity: .65; }
+.ca-project-settings__hint { margin: 0; color: var(--ca-text); opacity: .65; font-size: 12px; line-height: 1.6; }
+.ca-project-settings__confirmation { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 12px; border: .5px solid var(--ca-border); border-radius: 10px; background: var(--ca-field); font-size: 13px; }
+.ca-project-settings__confirmation strong { font-weight: 500; }
+.ca-project-settings__confirmation code { max-width: 100%; font: inherit; overflow-wrap: anywhere; }
+.ca-project-settings__confirmation p { margin: 0; font-size: 12px; line-height: 1.6; }
+.ca-project-settings__confirmation button { padding: 5px 8px; border-radius: 6px; color: inherit; font: inherit; cursor: pointer; }
+.ca-project-settings__error { margin: 0; color: var(--ca-error-text); font-size: 13px; overflow-wrap: anywhere; }
+.ca-project-settings__error p { margin: 0 0 8px; }
+.ca-project-settings__error button { padding: 5px 8px; border-radius: 6px; color: var(--ca-text); font: inherit; cursor: pointer; }
+.ca-project-settings input:focus-visible, .ca-project-settings button:focus-visible, .ca-head__settings:focus-visible { outline: 2px solid var(--ca-blue); outline-offset: 2px; }
+.ca-project-settings input:disabled { opacity: .6; }
+.ca-head__settings { display: inline-flex; align-items: center; flex: none; gap: 4px; min-height: 28px; padding: 4px 6px; border: none; border-radius: 7px; background: transparent; color: var(--ca-text); font: 400 11px/16px var(--ca-font); white-space: nowrap; cursor: pointer; }
+.ca-head__settings:hover { background: var(--ca-hover); }
+.ca-head__settings .ca-icon { width: 14px; height: 14px; }
+@media (max-width: 520px) { .ca-project-settings { max-height: calc(100dvh - 24px); } .ca-project-settings .ca-panel__foot { flex-wrap: wrap; } }

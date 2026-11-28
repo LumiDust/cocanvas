@@ -4,51 +4,39 @@ from datetime import datetime
 
 from aiohttp import web
 
-from ..bot import bot_asks, get_provider, list_providers
-from ..bot.providers import ProviderStatus
+from ..bot import bot_asks, get_provider
+from .agent_configuration import collect_agent_configuration, probe_agent_configuration
 from .workbench_context import prepare_reference_context, native_skill_request
 from . import chat_store
 from . import bot_send as send_core
 from ._common import error, json_body, request_user, routes
 from .bot_turns import _mcp_endpoint, ACTIVE_TURNS, QUEUED, broadcast
-from .settings import bot_disabled, bot_enabled
+from .settings import all_settings, bot_disabled, bot_enabled, local_only_error, validate_draft
 
 _log = logging.getLogger(__name__)
 
 @routes.get("/comfyart/bot/status")
 async def bot_status(request: web.Request) -> web.Response:
     user = request_user(request)
-    if not bot_enabled():
-        return web.json_response({"enabled": False, "user": user, "providers": []})
-    out = []
-    for provider in list_providers():
-        try:
-            st = await provider.probe()
-        except Exception as e:
-            st = ProviderStatus(available=False, detail=f"probe failed: {e}")
-        caps = provider.capabilities()
-        entry = {
-            "id": provider.id,
-            "label": provider.label,
-            "available": st.available,
-            "version": st.version,
-            "logged_in": st.logged_in,
-            "detail": st.detail,
-            "stateful": caps.stateful,
-            "attachments": caps.attachments,
-            "reference_context": caps.reference_context,
-            "branch": provider.supports_branch,
-            "models": [],
-        }
-        try:
-            entry["models"] = await provider.list_models()
-        except Exception:
-            _log.exception("[ComfyArt/bot] list_models failed for %s", provider.id)
-        options = provider.model_options()
-        if options:
-            entry["model_options"] = options
-        out.append(entry)
-    return web.json_response({"enabled": True, "user": user, "providers": out})
+    return web.json_response({"user": user, **await collect_agent_configuration()})
+
+
+@routes.post("/comfyart/bot/probe")
+async def bot_probe(request: web.Request) -> web.Response:
+    """Probe unsaved settings; nothing is persisted and no Agent is started."""
+    user = request_user(request)
+    body = await json_body(request)
+    draft = body.get("settings", {})
+    if not isinstance(draft, dict):
+        return error("settings must be an object", 400)
+    try:
+        validate_draft(draft)
+        blocked = local_only_error(request, draft, all_settings())
+        if blocked is not None:
+            return blocked
+        return web.json_response({"user": user, **await probe_agent_configuration(draft)})
+    except ValueError as exc:
+        return error(str(exc), 400)
 
 
 def _owned_chat(request: web.Request) -> dict:
@@ -264,13 +252,12 @@ async def bot_native_skills(request: web.Request) -> web.Response:
 
 @routes.get("/comfyart/bot/agents")
 async def bot_agents(request: web.Request) -> web.Response:
-    """Which agent runtimes can drive a project conversation right now."""
-    if not bot_enabled():
-        return bot_disabled()
-    from ..bot.agents import list_agents
-
-    rows = await list_agents(get_provider)
-    return web.json_response({"agents": rows, "default": "dsh-workbench"})
+    """The same detection facts as status, including when saved activation is off."""
+    user = request_user(request)
+    configuration = await collect_agent_configuration()
+    return web.json_response({"user": user, **configuration,
+                              "agents": configuration["providers"],
+                              "default": configuration["default_agent"]})
 
 
 @routes.get("/comfyart/bot/chats/{cid}/session")

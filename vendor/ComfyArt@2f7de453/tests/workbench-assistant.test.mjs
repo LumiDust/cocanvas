@@ -24,8 +24,9 @@ async function harness() {
     const body = init.body ? JSON.parse(init.body) : undefined
     requests.push({ path, method: init.method ?? 'GET', body })
     let value = {}
-    if (path === '/comfyart/bot/status') value = { enabled: true, user: 'me', providers: state.providers }
-    else if (path === '/comfyart/settings') value = state.settings
+    if (path === '/comfyart/bot/status') value = { enabled: state.settings['enable-mcp'] !== false && state.settings['enable-bot'] !== false, user: 'me', providers: clone(state.providers), settings: clone(state.settings), mcp_enabled: state.settings['enable-mcp'] !== false, agent_enabled: state.settings['enable-bot'] !== false, selected_provider: state.settings['bot-provider'] || 'dsh-workbench', connection_ready: true }
+    else if (path === '/comfyart/settings') { if (init.method === 'PUT') state.settings = { ...state.settings, ...body }; value = state.settings }
+    else if (path === '/comfyart/bot/probe') value = { enabled: false, user:'me', providers: clone(state.providers), settings: { ...state.settings, ...body.settings }, scope:'draft' }
     else if (path.startsWith('/comfyart/bot/chats?')) value = { chats: state.chats }
     else if (path === '/comfyart/bot/chats' && init.method === 'POST') {
       const created = chat('new-dsh-' + (state.chats.length + 1), body.provider, body.project)
@@ -112,6 +113,53 @@ function editorFixture() {
     get shape() { return shape }, writes, history,
   }
 }
+
+test('saved Agent flags and selected provider are hydrated from the original status response together', async () => {
+  const h = await harness(); await h.ready()
+  h.state.settings = { 'enable-mcp': false, 'enable-bot': false, 'bot-provider': 'local-llm' }
+  await h.bot.loadProviders()
+  assert.equal(h.bot.botEnabledAtom.get(), false)
+  assert.equal(h.bot.settingsAtom.get()['enable-mcp'], false)
+  assert.equal(h.bot.selectedProviderId(), 'local-llm')
+  assert.equal(h.bot.providersAtom.get()[0].id, 'dsh-workbench')
+  assert.match(h.bot.dshConnectionIssue(), /启用|设置/)
+})
+
+test('saving original settings refreshes enabled state and provider/model selection without a page reload', async () => {
+  const h = await harness(); await h.ready()
+  await h.bot.saveSettings({ 'enable-mcp': false, 'enable-bot': false })
+  assert.equal(h.bot.botEnabledAtom.get(), false)
+  await h.bot.saveSettings({ 'enable-mcp': true, 'enable-bot': true, 'bot-provider': 'local-llm', 'bot-model-local-llm':'chosen-model' })
+  assert.equal(h.bot.botEnabledAtom.get(), true)
+  assert.equal(h.bot.selectedProviderId(), 'local-llm')
+  assert.equal(h.bot.settingsAtom.get()['bot-model-local-llm'], 'chosen-model')
+})
+
+test('an old disabled detection response cannot undo newly saved original activation', async () => {
+  const h = await harness(); await h.ready()
+  h.state.settings = { ...h.state.settings, 'enable-mcp':false,'enable-bot':false }
+  let release, entered
+  const gate = new Promise(resolve => { release=resolve })
+  const started = new Promise(resolve => { entered=resolve })
+  let paused=false
+  h.state.beforeResponse = async path => { if (path==='/comfyart/bot/status'&&!paused) { paused=true;entered();await gate } }
+  const stale = h.bot.loadProviders()
+  await started
+  await h.bot.saveSettings({'enable-mcp':true,'enable-bot':true})
+  release(); await stale
+  assert.equal(h.bot.botEnabledAtom.get(),true)
+  assert.equal(h.bot.settingsAtom.get()['enable-bot'],true)
+})
+
+test('probing an unsaved original settings draft does not mutate active settings', async () => {
+  const h = await harness(); await h.ready()
+  const before = clone(h.bot.settingsAtom.get())
+  const result = await h.bot.probeSettings({ 'bot-dsh-bridge-descriptor':'E:/new/bridge.json', 'enable-mcp':true, 'enable-bot':true })
+  assert.equal(result.scope, 'draft')
+  assert.equal(result.settings['bot-dsh-bridge-descriptor'], 'E:/new/bridge.json')
+  assert.deepEqual(h.bot.settingsAtom.get(), before)
+  assert.equal(h.requests.filter(r => r.path === '/comfyart/settings' && r.method === 'PUT').length, 0)
+})
 
 test('history snapshot arriving after websocket turn start never erases live messages or busy state', async () => {
   const h = await harness(); await h.ready()

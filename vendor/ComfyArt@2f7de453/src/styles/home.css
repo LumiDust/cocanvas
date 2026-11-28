@@ -88,3 +88,5 @@ body { background: var(--ca-float); }
 .ca-missing h1 { margin: 0; font: 600 24px/32px var(--ca-font); }
 .ca-missing p { margin: 0; max-width: 420px; color: var(--ca-muted); font: 400 14px/22px var(--ca-font); }
 .ca-missing__acts { display: flex; gap: 8px; margin-top: 8px; }
+.ca-home__notice { position: fixed; bottom: 18px; right: 18px; z-index: 10000; display: flex; gap: 12px; max-width: min(480px, calc(100vw - 36px)); padding: 12px 16px; background: var(--ca-float); color: var(--ca-text); border: 1px solid var(--ca-border); border-radius: 8px; box-shadow: var(--ca-shadow); white-space: pre-line; }
+.ca-home__notice button { color: inherit; background: none; border: 0; cursor: pointer; align-self: flex-start; font-size: 18px; }

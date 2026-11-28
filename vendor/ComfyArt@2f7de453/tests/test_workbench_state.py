@@ -35,6 +35,7 @@ def load_subject():
     bot.get_provider = lambda _name: None
     folders = types.ModuleType("folder_paths")
     folders.get_user_directory = lambda: str(Path(tempfile.gettempdir()) / "unused-workbench-host")
+    folders.get_system_user_directory = lambda name: str(Path(folders.get_user_directory()) / ("__" + name))
 
     class UserManager:
         def get_request_user_id(self, request):
@@ -53,10 +54,12 @@ def load_subject():
     with patch.dict(sys.modules, {"folder_paths": folders, "server": server}):
         state = importlib.import_module(prefix + ".api.workbench_state")
         agents = importlib.import_module(prefix + ".bot.agents")
-    return state, agents, folders
+        settings = importlib.import_module(prefix + ".api.settings")
+        registry = importlib.import_module(prefix + ".bot.providers")
+    return state, agents, folders, settings, registry
 
 
-state, agents, host_folders = load_subject()
+state, agents, host_folders, host_settings, host_registry = load_subject()
 
 
 class WorkbenchStateTests(unittest.IsolatedAsyncioTestCase):
@@ -119,10 +122,6 @@ class WorkbenchStateTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.user_root.exists())
 
     def install_offline_state(self):
-        async def list_agents(_get_provider):
-            return [{"id": "dsh-workbench", "available": False, "chat_supported": False,
-                     "installed": False, "probe": "not_registered"}]
-
         async def probe_backend(url):
             return {"url": url, "reachable": False, "version": "", "detail": "offline fixture"}
 
@@ -130,9 +129,9 @@ class WorkbenchStateTests(unittest.IsolatedAsyncioTestCase):
             warnings.simplefilter("ignore")
             self.app[state.BACKEND_PROBE_KEY] = probe_backend
             self.app[state.COMFY_URL_KEY] = "http://127.0.0.1:9123"
-        catalog_patch = patch.object(state.agent_catalog, "list_agents", list_agents)
-        catalog_patch.start()
-        self.addCleanup(catalog_patch.stop)
+        registry_patch = patch.dict(host_registry._REGISTRY, {}, clear=True)
+        registry_patch.start()
+        self.addCleanup(registry_patch.stop)
 
     async def get_state(self, project="project-a", user="default"):
         return await self.client.get("/comfyart/workbench/state",
@@ -325,28 +324,54 @@ class WorkbenchStateTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(body["agent_ready"])
         self.assertEqual(body["default_agent"], "")
         self.assertEqual(set(body), {"user", "project", "agents", "agent_ready",
-                                     "default_agent", "backend", "workspace"})
+                                     "default_agent", "backend", "workspace", "providers", "settings",
+                                     "enabled", "agent_enabled", "mcp_enabled", "connection_ready",
+                                     "selected_provider", "diagnostics"})
+        self.assertFalse(body["agent_enabled"])
+        self.assertFalse(body["mcp_enabled"])
+        self.assertEqual(body["agents"], body["providers"])
         self.assertEqual(body["workspace"], {"name": "", "path": "", "exists": False, "chosen": False})
 
     async def test_agent_ready_requires_an_available_chat_transport(self):
-        async def rows(_get_provider):
-            return [
-                {"id": "dsh-workbench", "available": True, "chat_supported": True},
-                {"id": "codex-cli", "available": True, "chat_supported": False},
-            ]
+        registry = host_registry
+        settings = host_settings
 
-        with patch.object(state.agent_catalog, "list_agents", rows):
-            body = await (await self.get_state()).json()
+        class Native:
+            id = "dsh-workbench"
+            label = "Native fixture"
+            supports_branch = False
+            available = True
+            def capabilities(self):
+                return registry.ProviderCaps()
+            async def probe(self):
+                return registry.ProviderStatus(available=self.available)
+            async def list_models(self):
+                return ["native-model"]
+            def model_options(self):
+                return []
+            async def send(self, *_args):
+                raise AssertionError("state must not send a turn")
+            async def stop(self, *_args):
+                raise AssertionError("state must not stop an Agent")
+
+        native = Native()
+        registry.register_provider(native)
+        body = await (await self.get_state()).json()
+        self.assertFalse(body["agent_ready"])
+        self.assertTrue(body["connection_ready"])
+        values = settings.all_settings()
+        values.update({"enable-mcp": True, "enable-bot": True, "bot-provider": "dsh-workbench"})
+        settings.write_json(settings._file(), values)
+        body = await (await self.get_state()).json()
         self.assertTrue(body["agent_ready"])
+        self.assertEqual(body["selected_provider"], "dsh-workbench")
         self.assertEqual(body["default_agent"], "dsh-workbench")
 
-        async def detected_only(_get_provider):
-            return [{"id": "dsh-workbench", "available": False, "chat_supported": True},
-                    {"id": "codex-cli", "available": False, "chat_supported": False}]
-
-        with patch.object(state.agent_catalog, "list_agents", detected_only):
-            body = await (await self.get_state()).json()
+        native.available = False
+        body = await (await self.get_state()).json()
         self.assertFalse(body["agent_ready"])
+        self.assertFalse(body["connection_ready"])
+        self.assertEqual(body["selected_provider"], "dsh-workbench")
         self.assertEqual(body["default_agent"], "")
 
     async def test_state_document_from_another_user_is_not_trusted(self):

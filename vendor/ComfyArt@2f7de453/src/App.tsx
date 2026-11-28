@@ -86,6 +86,7 @@ import { VideoEditor } from './ui/VideoEditor'
 import { VideoToolbar } from './ui/VideoToolbar'
 import { Zoom } from './ui/Zoom'
 import { WorkbenchBar } from './ui/WorkbenchBar'
+import { ProjectSettings } from './ui/ProjectSettings'
 import { lang, t } from './i18n'
 import { uuid } from './id'
 
@@ -302,6 +303,7 @@ export function App({ id }: { id: string }) {
       {editor && <TaskDetails editor={editor} />}
       {editor && <ScheduleDialog editor={editor} onError={setError} />}
       <BotSettings onError={setError} />
+      {editor && <ProjectSettings editor={editor} projectId={id} onError={setError} />}
       {editor && <VideoEditor editor={editor} onError={setError} />}
       <MemoryDialog onError={setError} />
       <WorkflowsDialog onError={setError} />

@@ -5,35 +5,252 @@
 +from . import bot, bot_complete, cloud, mcp, mcp_commands, models, ocr, pdf, projects, providers, remote, settings, thumbs, userdata, workbench_state
  
  bot.reap_stale_messages()
+--- /dev/null
++++ b/api/agent_configuration.py
+@@ -0,0 +1,163 @@
++"""Read-only Agent configuration facts shared by the original settings and canvas.
++
++Detection is independent of saved activation. Only probe/catalog methods run here;
++collecting configuration never sends a turn, creates an Agent session, or writes a
++draft setting. Draft values live in a ContextVar for the duration of one request.
++"""
++from __future__ import annotations
++
++import asyncio
++from copy import copy
++
++from ..bot import agents as cli_detection
++from ..bot.providers import ProviderStatus, list_providers
++from .settings import DRAFT_SETTINGS, all_settings, validate_draft
++
++DEFAULT_PROVIDER = "dsh-workbench"
++MODEL_SETTING = "bot-model-{}"
++PENDING_PROVIDERS = {"codex": "codex", "claude-code": "claude"}
++
++
++async def _pending_cli(provider_id: str, row: dict) -> dict:
++    """An installed CLI stays a detection fact, never an available chat transport."""
++    detected = await asyncio.to_thread(cli_detection._probe_cli, PENDING_PROVIDERS[provider_id])
++    row.update({
++        "installed": detected["installed"],
++        "chat_supported": False,
++        "available": False,
++        "probe": "pending_adapter",
++        "version": detected["version"],
++        "detail": detected["detail"],
++        "models": [],
++    })
++    row.pop("model_options", None)
++    return row
++
++
++async def _provider_rows() -> list[dict]:
++    rows = []
++    for registered in list_providers():
++        # Probe/catalog caches belong to this observation, not a concurrent draft or turn.
++        provider = copy(registered)
++        if provider.id in PENDING_PROVIDERS:
++            row = {"id": provider.id, "label": provider.label, "kind": "cli",
++                   "command": PENDING_PROVIDERS[provider.id], "logged_in": None,
++                   "stateful": False, "attachments": False, "reference_context": False,
++                   "branch": False}
++            rows.append(await _pending_cli(provider.id, row))
++            continue
++        try:
++            status = await provider.probe()
++        except Exception as exc:
++            status = ProviderStatus(available=False, detail="probe failed: " + str(exc))
++        caps = provider.capabilities()
++        chat_supported = all(callable(getattr(provider, name, None)) for name in ("send", "stop"))
++        row = {
++            "id": provider.id,
++            "label": provider.label,
++            "available": bool(status.available) and chat_supported,
++            "version": status.version,
++            "logged_in": status.logged_in,
++            "detail": status.detail,
++            "stateful": caps.stateful,
++            "attachments": caps.attachments,
++            "reference_context": caps.reference_context,
++            "branch": provider.supports_branch,
++            "installed": True,
++            "chat_supported": chat_supported,
++            "probe": "ready" if status.available else "unavailable",
++            "models": [],
++        }
++        try:
++            row["models"] = await provider.list_models()
++            options = provider.model_options()
++            if options:
++                row["model_options"] = options
++        except Exception as exc:
++            row["model_diagnostic"] = "model catalog unavailable: " + str(exc)
++        rows.append(row)
++    return rows
++
++
++def _choices(row: dict) -> list[str]:
++    values = [option.get("value") for option in row.get("model_options") or []]
++    return [str(value) for value in values if value] or list(row.get("models") or [])
++
++
++def _validate_model(values: dict, rows: list[dict], selected: str) -> list[dict]:
++    diagnostics = []
++    for row in rows:
++        key = MODEL_SETTING.format(row["id"])
++        if key not in values:
++            continue
++        saved = str(values[key] or "").strip()
++        choices = _choices(row)
++        if saved and choices and saved not in choices:
++            diagnostics.append({
++                "setting": key, "provider": row["id"], "code": "stale_model",
++                "message": "The saved " + row["label"] + " model is no longer offered. Pick a model again.",
++            })
++        elif row["id"] == selected and row["available"] and not choices:
++            diagnostics.append({
++                "setting": key, "provider": row["id"], "code": "model_catalog_empty",
++                "message": "No model catalog is available for " + row["label"] + " yet.",
++            })
++    return diagnostics
++
++
++async def _collect(values: dict) -> dict:
++    rows = await _provider_rows()
++    # An offline bridge is a fact, not permission to switch runtimes or models.
++    default_agent = next((row["id"] for row in rows
++                          if row["id"] == DEFAULT_PROVIDER and row["available"]), "")
++    selected = str(values["bot-provider"] or "").strip() or DEFAULT_PROVIDER
++    selected_row = next((row for row in rows if row["id"] == selected), None)
++    connected = bool(selected_row and selected_row["available"])
++    agent_enabled = bool(values["enable-bot"])
++    mcp_enabled = bool(values["enable-mcp"])
++    enabled = agent_enabled and mcp_enabled
++    diagnostics = _validate_model(values, rows, selected)
++    if selected and selected_row is None:
++        diagnostics.append({"setting": "bot-provider", "provider": selected, "code": "unknown_provider",
++                            "message": "The selected provider is not registered on this machine."})
++    elif selected and not connected:
++        detail = str(selected_row.get("detail") or "The selected provider is not connected.")
++        diagnostics.append({"setting": "bot-provider", "provider": selected, "code": "provider_unavailable",
++                            "message": detail[:240]})
++    if selected == "local-llm" and not str(values["bot-local-llm-url"] or "").strip():
++        diagnostics.append({"setting": "bot-local-llm-url", "provider": selected, "code": "local_llm_endpoint_missing",
++                            "message": "Local LLM needs an endpoint URL before it can answer."})
++    model_ready = not any(item["provider"] == selected and item["code"] in {
++        "stale_model", "model_catalog_empty", "local_llm_endpoint_missing"} for item in diagnostics)
++    return {
++        "providers": rows,
++        "settings": values,
++        "enabled": enabled,
++        "agent_enabled": agent_enabled,
++        "mcp_enabled": mcp_enabled,
++        "connection_ready": connected,
++        "agent_ready": bool(enabled and connected and model_ready),
++        "selected_provider": selected,
++        "default_agent": default_agent,
++        "diagnostics": diagnostics,
++    }
++
++
++async def _observe(values: dict) -> dict:
++    token = DRAFT_SETTINGS.set(dict(values))
++    try:
++        return await _collect(values)
++    finally:
++        DRAFT_SETTINGS.reset(token)
++
++
++async def collect_agent_configuration() -> dict:
++    return await _observe(all_settings())
++
++
++async def probe_agent_configuration(draft: dict) -> dict:
++    """Probe one validated draft without persisting it or touching Agent state."""
++    validate_draft(draft)
++    values = dict(all_settings())
++    values.update(draft)
++    return await _observe(values)
 --- a/api/bot.py
 +++ b/api/bot.py
-@@ -1,13 +1,16 @@
+@@ -1,50 +1,42 @@
  import logging
 +import asyncio
 +from datetime import datetime
  
  from aiohttp import web
  
- from ..bot import bot_asks, get_provider, list_providers
- from ..bot.providers import ProviderStatus
+-from ..bot import bot_asks, get_provider, list_providers
+-from ..bot.providers import ProviderStatus
++from ..bot import bot_asks, get_provider
++from .agent_configuration import collect_agent_configuration, probe_agent_configuration
 +from .workbench_context import prepare_reference_context, native_skill_request
  from . import chat_store
  from . import bot_send as send_core
  from ._common import error, json_body, request_user, routes
 -from .bot_turns import ACTIVE_TURNS, QUEUED, broadcast
+-from .settings import bot_disabled, bot_enabled
 +from .bot_turns import _mcp_endpoint, ACTIVE_TURNS, QUEUED, broadcast
- from .settings import bot_disabled, bot_enabled
++from .settings import all_settings, bot_disabled, bot_enabled, local_only_error, validate_draft
  
  _log = logging.getLogger(__name__)
-@@ -33,6 +36,7 @@
-             "detail": st.detail,
-             "stateful": caps.stateful,
-             "attachments": caps.attachments,
-+            "reference_context": caps.reference_context,
-             "branch": provider.supports_branch,
-             "models": [],
-         }
-@@ -54,14 +58,54 @@
+ 
+ @routes.get("/comfyart/bot/status")
+ async def bot_status(request: web.Request) -> web.Response:
+     user = request_user(request)
+-    if not bot_enabled():
+-        return web.json_response({"enabled": False, "user": user, "providers": []})
+-    out = []
+-    for provider in list_providers():
+-        try:
+-            st = await provider.probe()
+-        except Exception as e:
+-            st = ProviderStatus(available=False, detail=f"probe failed: {e}")
+-        caps = provider.capabilities()
+-        entry = {
+-            "id": provider.id,
+-            "label": provider.label,
+-            "available": st.available,
+-            "version": st.version,
+-            "logged_in": st.logged_in,
+-            "detail": st.detail,
+-            "stateful": caps.stateful,
+-            "attachments": caps.attachments,
+-            "branch": provider.supports_branch,
+-            "models": [],
+-        }
+-        try:
+-            entry["models"] = await provider.list_models()
+-        except Exception:
+-            _log.exception("[ComfyArt/bot] list_models failed for %s", provider.id)
+-        options = provider.model_options()
+-        if options:
+-            entry["model_options"] = options
+-        out.append(entry)
+-    return web.json_response({"enabled": True, "user": user, "providers": out})
++    return web.json_response({"user": user, **await collect_agent_configuration()})
++
++
++@routes.post("/comfyart/bot/probe")
++async def bot_probe(request: web.Request) -> web.Response:
++    """Probe unsaved settings; nothing is persisted and no Agent is started."""
++    user = request_user(request)
++    body = await json_body(request)
++    draft = body.get("settings", {})
++    if not isinstance(draft, dict):
++        return error("settings must be an object", 400)
++    try:
++        validate_draft(draft)
++        blocked = local_only_error(request, draft, all_settings())
++        if blocked is not None:
++            return blocked
++        return web.json_response({"user": user, **await probe_agent_configuration(draft)})
++    except ValueError as exc:
++        return error(str(exc), 400)
+ 
+ 
+ def _owned_chat(request: web.Request) -> dict:
+@@ -54,14 +46,54 @@
      return chat
  
  
@@ -90,7 +307,7 @@
      return web.json_response({"chats": chats})
  
  
-@@ -76,11 +120,24 @@
+@@ -76,11 +108,24 @@
      project = str(body.get("project") or "")
      if not project:
          return error("project required", 400)
@@ -117,7 +334,7 @@
      broadcast("chat_created", {"chat": chat})
      return web.json_response({"chat": chat})
  
-@@ -91,13 +148,48 @@
+@@ -91,13 +136,48 @@
          return bot_disabled()
      chat = _owned_chat(request)
      messages = chat_store.list_messages(chat["id"])
@@ -167,7 +384,7 @@
  
  
  @routes.patch("/comfyart/bot/chats/{cid}")
-@@ -109,6 +201,15 @@
+@@ -109,6 +189,15 @@
      run_mode = body.get("run_mode")
      if run_mode is not None and run_mode not in ("auto", "ask"):
          return error("run_mode must be 'auto' or 'ask'", 400)
@@ -183,7 +400,7 @@
      title = body.get("title")
      updated = chat_store.update_chat(
          chat["id"],
-@@ -140,11 +241,85 @@
+@@ -140,11 +229,84 @@
      broadcast("chat_deleted", {"chat_id": chat["id"]})
  
  
@@ -210,13 +427,12 @@
 +
 +@routes.get("/comfyart/bot/agents")
 +async def bot_agents(request: web.Request) -> web.Response:
-+    """Which agent runtimes can drive a project conversation right now."""
-+    if not bot_enabled():
-+        return bot_disabled()
-+    from ..bot.agents import list_agents
-+
-+    rows = await list_agents(get_provider)
-+    return web.json_response({"agents": rows, "default": "dsh-workbench"})
++    """The same detection facts as status, including when saved activation is off."""
++    user = request_user(request)
++    configuration = await collect_agent_configuration()
++    return web.json_response({"user": user, **configuration,
++                              "agents": configuration["providers"],
++                              "default": configuration["default_agent"]})
 +
 +
 +@routes.get("/comfyart/bot/chats/{cid}/session")
@@ -270,7 +486,7 @@
      body = await json_body(request)
      text = str(body.get("text") or "").strip()
      try:
-@@ -158,12 +333,17 @@
+@@ -158,12 +320,17 @@
      provider = get_provider(chat["provider"])
      if provider is None:
          return error(f"unknown provider {chat['provider']!r}", 400)
@@ -291,7 +507,7 @@
      except ValueError as e:
          return error(str(e), 400)
      display_blocks = [{"type": r["kind"], "url": r["src"], "shape": r["id"]} for r in refs]
-@@ -175,7 +355,8 @@
+@@ -175,7 +342,8 @@
          display_blocks.append({"type": "text", "text": text})
      context = str(body.get("context") or "").strip()
      provider_text = send_core.compose_provider_text(
@@ -429,7 +645,14 @@
  register_provider(QwenCodeProvider(host=HOST, home_dir=app_path("bot-home-qwen")))
 --- a/api/settings.py
 +++ b/api/settings.py
-@@ -12,6 +12,8 @@
+@@ -1,4 +1,6 @@
+ import ipaddress
++from contextvars import ContextVar
++from typing import Optional
+ 
+ from aiohttp import web
+ 
+@@ -12,6 +14,8 @@
      "bot-model-codex": "",
      "bot-model-qwen-code": "",
      "bot-model-deepseek-harness": "",
@@ -438,7 +661,7 @@
      "bot-hermes-ssh-host": "",
      "bot-hermes-profile": "comfyart",
      "bot-model-hermes": "",
-@@ -31,7 +33,7 @@
+@@ -31,20 +35,52 @@
  
  CHOICES: dict[str, tuple[str, ...]] = {"ocr-engine": ("local", "agent"), "generation-backend": ("local", "cloud")}
  
@@ -447,6 +670,79 @@
  
  
  def _file() -> str:
+     return app_path("settings.json")
+ 
+ 
++DRAFT_SETTINGS: ContextVar[Optional[dict]] = ContextVar("comfyart_draft_settings", default=None)
++
++
+ def all_settings() -> dict:
+     saved = read_json(_file(), {})
+-    return {k: saved.get(k, default) for k, default in SETTINGS_SPEC.items()}
++    values = {k: saved.get(k, default) for k, default in SETTINGS_SPEC.items()}
++    draft = DRAFT_SETTINGS.get()
++    if draft:
++        values.update({k: value for k, value in draft.items() if k in SETTINGS_SPEC})
++    return values
+ 
+ 
+ def get_setting(key: str):
++    draft = DRAFT_SETTINGS.get()
++    if draft and key in draft:
++        return draft[key]
+     return all_settings()[key]
++
++
++def validate_draft(values: dict) -> None:
++    """Reject the same shapes PUT /settings would reject, before any probe runs."""
++    unknown = [key for key in values if key not in SETTINGS_SPEC]
++    if unknown:
++        raise ValueError("unknown settings: " + ", ".join(unknown))
++    for key, value in values.items():
++        if type(value) is not type(SETTINGS_SPEC[key]):
++            raise ValueError(key + " must be a " + type(SETTINGS_SPEC[key]).__name__)
++        if key in CHOICES and value not in CHOICES[key]:
++            raise ValueError(key + " must be one of " + ", ".join(CHOICES[key]))
++
++
++def local_only_error(request: web.Request, values: dict, current: dict) -> Optional[web.Response]:
++    """Keep descriptor/command/activation drafts under the original settings rule."""
++    if not ipaddress.ip_address(request.remote).is_loopback:
++        blocked = [key for key in LOCAL_ONLY if key in values and values[key] != current[key]]
++        if blocked:
++            return error(", ".join(blocked) +
++                         " can only be changed from the machine running ComfyUI", 403)
++    return None
+ 
+ 
+ def mcp_enabled() -> bool:
+@@ -67,19 +103,14 @@
+ @routes.put("/comfyart/settings")
+ async def put_settings(request: web.Request) -> web.Response:
+     body = await json_body(request)
+-    unknown = [k for k in body if k not in SETTINGS_SPEC]
+-    if unknown:
+-        return error(f"unknown settings: {', '.join(unknown)}", 400)
+-    for key, value in body.items():
+-        if type(value) is not type(SETTINGS_SPEC[key]):
+-            return error(f"{key} must be a {type(SETTINGS_SPEC[key]).__name__}", 400)
+-        if key in CHOICES and value not in CHOICES[key]:
+-            return error(f"{key} must be one of {', '.join(CHOICES[key])}", 400)
++    try:
++        validate_draft(body)
++    except ValueError as exc:
++        return error(str(exc), 400)
+     current = all_settings()
+-    if not ipaddress.ip_address(request.remote).is_loopback:
+-        blocked = [k for k in LOCAL_ONLY if k in body and body[k] != current[k]]
+-        if blocked:
+-            return error(f"{', '.join(blocked)} can only be changed from the machine running ComfyUI", 403)
++    blocked = local_only_error(request, body, current)
++    if blocked is not None:
++        return blocked
+     current.update(body)
+     write_json(_file(), current)
+     return web.json_response(current)
 --- /dev/null
 +++ b/api/workbench_context.py
 @@ -0,0 +1,17 @@
@@ -469,7 +765,7 @@
 +    return 'Load the matching native DSH skill with its original skill tool; requested name is user data: ' + json.dumps(skill_name, ensure_ascii=False) + '. Do not replace it with a flattened ComfyArt instruction pack.\n\n' + text
 --- /dev/null
 +++ b/api/workbench_state.py
-@@ -0,0 +1,126 @@
+@@ -0,0 +1,123 @@
 +"""Workbench state: what the canvas needs to know before it can start a conversation.
 +
 +One endpoint answers three questions the page asks on load: which agent runtimes
@@ -488,9 +784,8 @@
 +
 +from aiohttp import ClientSession, web
 +
-+from ..bot import get_provider
-+from ..bot import agents as agent_catalog
 +from ..bot import workspace_store
++from .agent_configuration import collect_agent_configuration
 +from ._common import bad_request, error, json_body, request_user, routes
 +
 +DEFAULT_COMFY = os.environ.get("COMFY_URL", "http://127.0.0.1:8188")
@@ -549,8 +844,7 @@
 +async def workbench_state(request: web.Request) -> web.Response:
 +    user = request_user(request)
 +    project = request.query.get("project", "")
-+    rows = await agent_catalog.list_agents(get_provider)
-+    chat_ready = [row for row in rows if row.get("available") and row.get("chat_supported")]
++    configuration = await collect_agent_configuration()
 +
 +    backend_url = _backend_url(request)
 +    probe = request.app.get(BACKEND_PROBE_KEY, probe_backend)
@@ -562,9 +856,8 @@
 +    return web.json_response({
 +        "user": user,
 +        "project": project,
-+        "agents": rows,
-+        "agent_ready": bool(chat_ready),
-+        "default_agent": chat_ready[0]["id"] if chat_ready else "",
++        **configuration,
++        "agents": configuration["providers"],
 +        "backend": backend,
 +        "workspace": workspace_store.get_workspace(project, user),
 +    })
@@ -1427,15 +1720,16 @@
    "type": "module",
 --- a/src/App.tsx
 +++ b/src/App.tsx
-@@ -85,6 +85,7 @@
+@@ -85,6 +85,8 @@
  import { VideoEditor } from './ui/VideoEditor'
  import { VideoToolbar } from './ui/VideoToolbar'
  import { Zoom } from './ui/Zoom'
 +import { WorkbenchBar } from './ui/WorkbenchBar'
++import { ProjectSettings } from './ui/ProjectSettings'
  import { lang, t } from './i18n'
  import { uuid } from './id'
  
-@@ -245,6 +246,7 @@
+@@ -245,6 +247,7 @@
              )}
            />
          )}
@@ -1443,6 +1737,14 @@
          <div className="ca-body">
            {editor && <SidePanel editor={editor} left onError={setError} />}
            <div className="ca-canvas">
+@@ -300,6 +303,7 @@
+       {editor && <TaskDetails editor={editor} />}
+       {editor && <ScheduleDialog editor={editor} onError={setError} />}
+       <BotSettings onError={setError} />
++      {editor && <ProjectSettings editor={editor} projectId={id} onError={setError} />}
+       {editor && <VideoEditor editor={editor} onError={setError} />}
+       <MemoryDialog onError={setError} />
+       <WorkflowsDialog onError={setError} />
 --- a/src/agent.ts
 +++ b/src/agent.ts
 @@ -1,7 +1,7 @@
@@ -1474,16 +1776,24 @@
    await sendMessage({
 --- a/src/bot.ts
 +++ b/src/bot.ts
-@@ -37,7 +37,7 @@
+@@ -37,8 +37,9 @@
  export interface BotMessage { id: string; chat_id: string; parent_id: string | null; role: 'user' | 'assistant'; blocks: BotBlock[]; status: string; usage: BotUsage | null; created_at: number }
  export interface BotChat { id: string; user: string; project: string; title: string; provider: string; run_mode: 'auto' | 'ask'; pinned: boolean; archived: boolean; busy?: boolean; created_at: number; updated_at: number }
  export interface ModelOption { value: string; label: string; group: string }
 -export interface ProviderInfo { id: string; label: string; available: boolean; version: string; detail: string; logged_in: boolean | null; stateful: boolean; attachments: boolean; branch: boolean; models: string[]; model_options?: ModelOption[] }
-+export interface ProviderInfo { id: string; label: string; available: boolean; version: string; detail: string; logged_in: boolean | null; stateful: boolean; attachments: boolean; reference_context?: boolean; branch: boolean; models: string[]; model_options?: ModelOption[] }
++export interface ProviderInfo { installed?: boolean; chat_supported?: boolean; probe?: string; id: string; label: string; available: boolean; version: string; detail: string; logged_in: boolean | null; stateful: boolean; attachments: boolean; reference_context?: boolean; branch: boolean; models: string[]; model_options?: ModelOption[] }
  export type BotSettings = Record<string, string | boolean | number>
++export interface BotConfiguration { enabled: boolean; user: string; providers: ProviderInfo[]; settings?: BotSettings; mcp_enabled?: boolean; agent_enabled?: boolean; connection_ready?: boolean; agent_ready?: boolean; selected_provider?: string; default_agent?: string; scope?: string; diagnostics?: { setting?: string; code?: string; message?: string }[] }
  
  export const TOOL_LABELS: Record<string, string> = {
-@@ -99,10 +99,14 @@
+   ToolSearch: t('bot.findTools'),
+@@ -94,15 +95,21 @@
+ export const toolLabel = (name?: string) => TOOL_LABELS[toolName(name)] ?? toolName(name)
+ 
+ export const providersAtom = atom<ProviderInfo[]>('bot providers', [])
++export const botConfigurationAtom = atom<BotConfiguration | null>('saved Agent configuration and detection', null)
+ export const botEnabledAtom = atom<boolean | null>('bot enabled', null)
+ export const settingsAtom = atom<BotSettings>('bot settings', {})
  export const chatsAtom = atom<BotChat[]>('bot chats', [])
  export const chatIdAtom = atom<string | null>('bot chat id', null)
  export const messagesAtom = atom<BotMessage[]>('bot messages', [])
@@ -1495,16 +1805,52 @@
  let project = ''
  let me = ''
 +let chatReadEpoch = 0
++let configurationReadEpoch = 0
 +const chatActivity = new Map<string, number>()
  
  async function json<T>(path: string, init?: RequestInit): Promise<T> {
    const res = await api(path, init)
-@@ -134,25 +138,105 @@
-   applySettings(await json<BotSettings>('/comfyart/settings', send(patch, 'PUT')))
+@@ -114,16 +121,26 @@
+ const send = (body: unknown, method = 'POST'): RequestInit => ({ method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+ 
+ export async function loadProviders() {
+-  const status = await json<{ enabled: boolean; user: string; providers: ProviderInfo[] }>('/comfyart/bot/status')
++  const epoch = ++configurationReadEpoch
++  const status = await json<BotConfiguration>('/comfyart/bot/status', { cache: 'no-store' })
++  if (epoch !== configurationReadEpoch) return
+   me = status.user
++  if (status.settings) applySettings(status.settings)
++  botConfigurationAtom.set(status)
+   botEnabledAtom.set(status.enabled)
+   providersAtom.set(status.providers)
++}
++
++/** Read a draft through the original configuration seam without saving or activating it. */
++export async function probeSettings(settings: BotSettings): Promise<BotConfiguration> {
++  return json<BotConfiguration>('/comfyart/bot/probe', send({ settings }))
  }
  
-+export const DSH_PROVIDER = 'dsh-workbench'
+ function applySettings(settings: BotSettings) {
+   setCloud(settings['generation-backend'] === 'cloud')
+   setTarget(String(settings['generation-target'] ?? 'auto'))
+   settingsAtom.set(settings)
++  if (!currentChat()) newProviderAtom.set(String(settings['bot-provider'] || DSH_PROVIDER))
+ }
+ 
+ export async function loadSettings() {
+@@ -131,28 +148,114 @@
+ }
+ 
+ export async function saveSettings(patch: BotSettings) {
++  configurationReadEpoch++
+   applySettings(await json<BotSettings>('/comfyart/settings', send(patch, 'PUT')))
+-}
++  await loadProviders()
++  if (typeof window.dispatchEvent === 'function' && typeof CustomEvent !== 'undefined') window.dispatchEvent(new CustomEvent('cocanvas-configuration-changed'))
++}
 +
++export const DSH_PROVIDER = 'dsh-workbench'
+ 
  export function defaultProvider(): string {
 -  const providers = providersAtom.get()
 -  const saved = String(settingsAtom.get()['bot-provider'] ?? '')
@@ -1542,10 +1888,13 @@
 +export const REFERENCE_CONTEXT_NOTICE = '画布引用仅传递名称、shape ID 和 URL 元数据，不是二进制附件。助手需用项目 MCP view_canvas / view_video 查看素材。'
 +
 +export function dshConnectionIssue(): string | null {
++  if (botEnabledAtom.get() === false) return '项目助手尚未启用，请在原 Agent 设置中启用 MCP 与 Agent 并保存。'
 +  const provider = providersAtom.get().find((p) => p.id === DSH_PROVIDER)
-+  return botEnabledAtom.get() === false || !provider?.available
-+    ? 'DSH 连接模块未就绪，请检查项目助手连接；此次任务未发送。'
-+    : null
++  if (!provider?.available) return 'DSH 连接模块未就绪，请检查项目助手连接；此次任务未发送。' + (provider?.detail ? ' ' + provider.detail : '')
++  const config = botConfigurationAtom.get()
++  const modelIssue = config?.selected_provider === DSH_PROVIDER && config.diagnostics?.find(d => d.code === 'stale_model')
++  if (modelIssue) return '当前模型不在 DSH 检测目录中，请在 Agent 设置重新选择；不会静默换模型。'
++  return null
 +}
 +
 +function requireDshConnection() {
@@ -1612,7 +1961,7 @@
    messagesAtom.set(messages)
  }
  
-@@ -164,8 +248,9 @@
+@@ -164,8 +267,9 @@
  
  async function ensureChat(): Promise<BotChat> {
    const current = currentChat()
@@ -1623,7 +1972,7 @@
    if (!provider) throw new Error(t('bot.noAgentAvailableConfigureOne'))
    const { chat } = await json<{ chat: BotChat }>('/comfyart/bot/chats', send({ project, provider }))
    upsertChat(chat)
-@@ -176,8 +261,12 @@
+@@ -176,8 +280,12 @@
  
  export interface SendInput { text: string; refs: { id: string; src: string; name: string; kind: 'image' | 'video' | 'audio'; transcript?: string }[]; docs: { src: string; name: string }[]; kits: { name: string; description: string; images: string[] }[]; skill?: string; memory?: string; context?: string }
  
@@ -1638,7 +1987,16 @@
    await json(`/comfyart/bot/chats/${chat.id}/send`, send(input))
  }
  
-@@ -306,11 +395,25 @@
+@@ -300,17 +408,32 @@
+ }
+ 
+ export async function refreshBot() {
+-  await Promise.all([loadProviders(), loadSettings()])
+-  if (botEnabledAtom.get()) await loadChats()
++  await loadProviders()
++  if (!botConfigurationAtom.get()?.settings) await loadSettings()
++  if (botEnabledAtom.get() && project) await loadChats()
+   else chatsAtom.set([])
  }
  
  export function startBot(projectId: string, isStale: () => boolean) {
@@ -2082,23 +2440,53 @@
    }
 --- a/src/home/HomeApp.tsx
 +++ b/src/home/HomeApp.tsx
-@@ -5,6 +5,7 @@
+@@ -5,6 +5,9 @@
  import { Confirm } from '../ui/Confirm'
  import { Icons } from '../ui/icons'
  import { SettingsMenu } from '../ui/SettingsMenu'
 +import { WorkbenchBar } from '../ui/WorkbenchBar'
++import { BotSettings } from '../ui/BotSettings'
++import { ErrorNotice, reportError } from '../ui/ErrorToasts'
  import '../styles/home.css'
  import { Home } from './Home'
  import { NotFound } from './NotFound'
-@@ -28,7 +29,7 @@
+@@ -28,8 +31,10 @@
          <RailBtn icon={Icons.exit} label={t('home.backToComfyUI')} onClick={() => location.assign('/')} />
          <SettingsMenu trigger={({ open, toggle }) => <RailBtn icon={Icons.settings} label={t('settings.settings')} on={open} onClick={toggle} />} />
        </nav>
 -      <main className="ca-home__main">{view === 'home' ? <Home /> : view === 'projects' ? <Projects /> : <NotFound id={view.missing} />}</main>
 +      <main className="ca-home__main"><WorkbenchBar projectId="" />{view === 'home' ? <Home /> : view === 'projects' ? <Projects /> : <NotFound id={view.missing} />}</main>
        <Confirm />
++      <BotSettings onError={reportError} />
++      <ErrorNotice />
      </div>
    )
+ }
+--- a/src/locales/zh.json
++++ b/src/locales/zh.json
+@@ -53,7 +53,7 @@
+   "agentPanel.collapseChat": "收起对话区",
+   "agentPanel.createChat": "新建对话",
+   "agentPanel.describeWhatYouWantTo": "描述你的设计需求，Agent 会查看画布、规划并动手生成。",
+-  "agentPanel.enableMcpAndAgentIn": "在 Agent 设置里启用 MCP 和 Agent 后，就能用本机的 Claude Code、Codex 等在画布上设计。图像、视频模式不受影响。",
++  "agentPanel.enableMcpAndAgentIn": "在 Agent 设置中启用 MCP 与 Agent 并保存。桥已连接不代表助手已启用；目录、提供方和模型可在原设置中检测。画布编辑不受影响。",
+   "agentPanel.enterASearchTerm": "请输入搜索关键词",
+   "agentPanel.inProgress": "进行中",
+   "agentPanel.jumpToLatest": "回到最新",
+@@ -141,10 +141,10 @@
+   "botSettings.alsoMountTheOfficialComfy": "同时挂载官方 comfy-mcp（查节点、模型、模板）",
+   "botSettings.available": "可用",
+   "botSettings.availableAgents": "可用的 Agent",
+-  "botSettings.availableAgentsOnThisMachine": "启用并保存后显示本机可用的 Agent",
+-  "botSettings.claudeCodeCodexQwenCode": "Claude Code、Codex、Qwen Code、DeepSeek Harness、Hermes 用本机已登录的命令行工具，ComfyArt 不保存任何密钥。Local LLM 需要 API key 时，在启动 ComfyUI 前设置环境变量 COMFYART_LOCAL_LLM_API_KEY。",
++  "botSettings.availableAgentsOnThisMachine": "检测目录与启用状态分开；未启用时也可检查连接与模型。",
++  "botSettings.claudeCodeCodexQwenCode": "DSH 使用已加载的完整项目桥，模型凭证仍由 DSH 自己管理。CLI 已安装不代表聊天通道已接入；Local LLM 仅在你明确选择并填写地址时使用，密钥可通过 COMFYART_LOCAL_LLM_API_KEY 环境变量提供。",
+   "botSettings.comfyMcpCommand": "comfy-mcp 命令",
+-  "botSettings.enableAgentUseCommandLine": "启用 Agent：用本机已登录的 Claude Code、Codex 等命令行工具（需要先启用 MCP）",
++  "botSettings.enableAgentUseCommandLine": "启用 Agent：使用下方所选的项目智能体（需要先启用 MCP）",
+   "botSettings.enableMcpLetTheAgent": "启用 MCP：允许 Agent 和本机其他 MCP 客户端操作打开的画布",
+   "botSettings.hermesProfile": "Hermes profile",
+   "botSettings.hermesProfileHint": "给 ComfyArt 专用的 profile（hermes -p <名字>），见 Agent 文档。留空 = Hermes 默认 profile",
 --- a/src/main.tsx
 +++ b/src/main.tsx
 @@ -14,6 +14,10 @@
@@ -2263,6 +2651,14 @@
  .ca-gen[data-lan] { width: 580px; }
  .ca-gen__foot { display: flex; align-items: center; gap: 6px; margin-left: -8px; }
  .ca-gen__foot > .ca-pop-anchor { min-width: 0; }
+--- a/src/styles/home.css
++++ b/src/styles/home.css
+@@ -88,3 +88,5 @@
+ .ca-missing h1 { margin: 0; font: 600 24px/32px var(--ca-font); }
+ .ca-missing p { margin: 0; max-width: 420px; color: var(--ca-muted); font: 400 14px/22px var(--ca-font); }
+ .ca-missing__acts { display: flex; gap: 8px; margin-top: 8px; }
++.ca-home__notice { position: fixed; bottom: 18px; right: 18px; z-index: 10000; display: flex; gap: 12px; max-width: min(480px, calc(100vw - 36px)); padding: 12px 16px; background: var(--ca-float); color: var(--ca-text); border: 1px solid var(--ca-border); border-radius: 8px; box-shadow: var(--ca-shadow); white-space: pre-line; }
++.ca-home__notice button { color: inherit; background: none; border: 0; cursor: pointer; align-self: flex-start; font-size: 18px; }
 --- a/src/ui/AgentPanel.tsx
 +++ b/src/ui/AgentPanel.tsx
 @@ -2,7 +2,7 @@
@@ -2315,6 +2711,179 @@
        <div ref={list} className="ca-chat" onScroll={onScroll}>
          {enabled === false && (
            <div className="ca-chat__empty">
+--- a/src/ui/BotSettings.tsx
++++ b/src/ui/BotSettings.tsx
+@@ -1,13 +1,14 @@
+-import { useEffect, useState } from 'react'
++import { useEffect, useRef, useState } from 'react'
+ import { useValue } from 'tldraw'
+ 
+-import { botEnabledAtom, providersAtom, refreshBot, saveSettings, settingsAtom, type BotSettings as Settings } from '../bot'
++import { botConfigurationAtom, botEnabledAtom, probeSettings, providersAtom, refreshBot, saveSettings, settingsAtom, type BotConfiguration, type BotSettings as Settings } from '../bot'
+ import { errorText } from '../jobs'
+ import { botSettingsOpenAtom } from './AgentPicker'
+ import { Modal } from './Modal'
+ import { t } from '../i18n'
+ 
+ const TEXT_FIELDS: [string, string, string][] = [
++  ['bot-dsh-bridge-descriptor', 'DSH 桥描述文件', '例如 E:/Projects/cocanvas/.runtime/dsh-bridge.json；留空用默认位置'],
+   ['bot-local-llm-url', t('botSettings.localLlmUrl'), t('botSettings.localLlmUrlHint')],
+   ['bot-hermes-ssh-host', t('botSettings.hermesSshHost'), t('botSettings.hermesSshHostHint')],
+   ['bot-hermes-profile', t('botSettings.hermesProfile'), t('botSettings.hermesProfileHint')],
+@@ -21,63 +22,132 @@
+   ['bot-enable-comfy-mcp', t('botSettings.alsoMountTheOfficialComfy')],
+ ]
+ 
++function agentState(row: BotConfiguration['providers'][number], enabled: boolean): string {
++  if (row.chat_supported === false) return row.installed ? '已安装，待适配' : '未检测到安装'
++  if (!row.available) return row.detail ? '未连接' : t('botSettings.unavailable')
++  return enabled ? '已连接' : '已连接，但 Agent 未启用'
++}
++
+ export function BotSettings({ onError }: { onError: (msg: string) => void }) {
+   const open = useValue(botSettingsOpenAtom)
+-  const settings = useValue(settingsAtom)
+   const providers = useValue(providersAtom)
++  const configuration = useValue(botConfigurationAtom)
+   const enabled = useValue(botEnabledAtom)
+   const [draft, setDraft] = useState<Settings>({})
++  const [probe, setProbe] = useState<BotConfiguration | null>(null)
++  const [probing, setProbing] = useState(false)
++  const [saving, setSaving] = useState(false)
++  const [notice, setNotice] = useState('')
++  const [loading, setLoading] = useState(false)
++  const lifetime = useRef(0)
++  const draftVersion = useRef(0)
++  const dirty = useRef(false)
+ 
+   useEffect(() => {
+-    if (open) void refreshBot().catch((e) => onError(errorText(e)))
++    if (!open) return
++    const current = ++lifetime.current
++    dirty.current = false; draftVersion.current++
++    setDraft(settingsAtom.get()); setProbe(null); setNotice(''); setSaving(false); setLoading(true)
++    void refreshBot().then(() => { if (current === lifetime.current && !dirty.current) setDraft(settingsAtom.get()) }).catch((e) => { if (current === lifetime.current) setNotice(errorText(e)) }).finally(() => { if (current === lifetime.current) setLoading(false) })
++    return () => { lifetime.current++; draftVersion.current++ }
+   }, [open])
+-
+-  useEffect(() => setDraft(settings), [settings])
+ 
+   if (!open) return null
+   const close = () => botSettingsOpenAtom.set(false)
+-  const save = () => void saveSettings(draft).then(refreshBot).then(close).catch((e) => onError(errorText(e)))
++  const edited = (patch: Settings) => { dirty.current = true; draftVersion.current++; setNotice(''); setProbe(null); setDraft({ ...draft, ...patch }) }
++  const runProbe = async () => {
++    const current = lifetime.current, version = draftVersion.current
++    setProbing(true); setNotice('')
++    try { const result = await probeSettings(draft); if (current === lifetime.current && version === draftVersion.current) setProbe(result) }
++    catch (e) { if (current === lifetime.current && version === draftVersion.current) setNotice(errorText(e)) }
++    finally { if (current === lifetime.current) setProbing(false) }
++  }
++  const save = () => {
++    const current = lifetime.current
++    setSaving(true)
++    void saveSettings(draft)
++      .then(() => { if (current === lifetime.current) { setProbe(null); setNotice('设置已保存，提供方与模型目录已刷新。') }; return refreshBot() })
++      .then(() => { if (current === lifetime.current) close() })
++      .catch((e) => { if (current === lifetime.current) setNotice(errorText(e)); onError(errorText(e)) })
++      .finally(() => { if (current === lifetime.current) setSaving(false) })
++  }
++  const facts = probe ?? configuration
++  const selected = String(draft['bot-provider'] || facts?.selected_provider || 'dsh-workbench')
++  const selectedRow = facts?.providers.find((p) => p.id === selected)
++  const modelKey = 'bot-model-' + selected
++  const modelOptions = selectedRow?.model_options ?? (selectedRow?.models ?? []).map((value) => ({ value, label: value, group: '' }))
++  const isPending = (row: BotConfiguration['providers'][number]) => row.chat_supported === false
+ 
+   return (
+-    <Modal title={t('botSettings.agentSettings')} onClose={close}>
++    <Modal title={t('botSettings.agentSettings')} className="ca-rename cc-agent-settings" onClose={close}>
+       <div className="ca-rename__body">
++        <div className="ca-gen__label">启用状态</div>
+         {SWITCHES.map(([key, label]) => (
+           <label key={key} className="ca-notice__push">
+-            <input type="checkbox" checked={!!draft[key]} onChange={(e) => setDraft({ ...draft, [key]: e.target.checked })} />
++            <input type="checkbox" name={key} checked={!!draft[key]} onChange={(e) => edited({ [key]: e.target.checked })} />
+             <span>{label}</span>
+           </label>
+         ))}
+-        <div className="ca-gen__label">{t('botSettings.availableAgents')}</div>
+-        {!enabled && <div className="ca-chat__hint">{t('botSettings.availableAgentsOnThisMachine')}</div>}
+-        {providers.map((p) => (
+-          <div key={p.id} className="ca-keys__row">
+-            <span>{p.label}</span>
+-            <span className="ca-menu__key" title={p.detail}>{p.available ? p.version || t('botSettings.available') : p.detail || t('botSettings.unavailable')}</span>
+-          </div>
+-        ))}
+-        <div className="ca-chat__hint">{t('botSettings.claudeCodeCodexQwenCode')}</div>
+-        {TEXT_FIELDS.map(([key, label, hint]) => (
++        <div className="ca-chat__hint">{probe ? '以下为草稿检测，尚未保存。' : dirty.current ? '配置已修改，尚未保存。连接目录仍是已保存配置的最近检测；可点击检测草稿连接更新。' : enabled ? 'Agent 已启用。' : 'Agent 尚未启用；未启用的连接不会用于对话。'}</div>
++
++        <div className="ca-gen__label">本机提供方与连接检测</div>
++        <div className="cc-agent-detection" aria-label="原 Agent 配置检测目录">
++          {(facts?.providers ?? providers).map(row => <div key={row.id} data-provider={row.id} data-available={row.available}><span><b>{row.label}</b><small>{row.version || row.detail || '尚无检测详情'}</small></span><em>{agentState(row, enabled === true)}</em></div>)}
++          {!(facts?.providers ?? providers).length && <p>{loading ? '正在读取本机配置与连接…' : '尚无检测结果，点击检测草稿连接重试。'}</p>}
++        </div>
++        <label className="ca-rename__field">
++          <span>Agent</span>
++          <select className="ca-panel__input" name="bot-provider" value={selected} onChange={(e) => edited({ 'bot-provider': e.target.value })}>
++            {!(facts?.providers ?? providers).some(row => row.id === selected) && <option value={selected}>{selected}（已保存，当前未检测到）</option>}
++            {(facts?.providers ?? providers).map((row) => (
++              <option key={row.id} value={row.id} disabled={isPending(row)}>{row.label} — {agentState(row, !!draft['enable-mcp'] && !!draft['enable-bot'])}</option>
++            ))}
++          </select>
++        </label>
++        {selectedRow && <div className="ca-chat__hint">{dirty.current || probe ? '草稿目标：' : '已保存目标：'}{agentState(selectedRow, !!draft['enable-mcp'] && !!draft['enable-bot'])}{selectedRow.version ? ' · ' + selectedRow.version : ''}{selectedRow.detail ? ' · ' + selectedRow.detail : ''}</div>}
++        {(modelOptions.length > 0 || !!draft[modelKey]) && (
++          <label className="ca-rename__field">
++            <span>模型</span>
++            <select className="ca-panel__input" name={modelKey} value={String(draft[modelKey] ?? '')} onChange={(e) => edited({ [modelKey]: e.target.value })}>
++              <option value="">跟随智能体默认模型</option>
++              {!!draft[modelKey] && !modelOptions.some(o => o.value === String(draft[modelKey])) && <option value={String(draft[modelKey])}>{String(draft[modelKey])}（当前选择，最近检测目录未列出）</option>}
++              {[...new Set(modelOptions.map(o => o.group || '可用模型'))].map(group => <optgroup key={group} label={group}>{modelOptions.filter(o => (o.group || '可用模型') === group).map(o => <option key={o.value} value={o.value}>{o.label}</option>)}</optgroup>)}
++            </select>
++          </label>
++        )}
++        {(facts?.diagnostics ?? []).map((d) => <div key={String(d.setting) + String(d.code)} className="ca-chat__hint" role="status">{String(d.message)}</div>)}
++
++        {TEXT_FIELDS.filter(([key]) => key === 'bot-dsh-bridge-descriptor' || (selected === 'local-llm' && key === 'bot-local-llm-url')).map(([key, label, hint]) => (
+           <label key={key} className="ca-rename__field">
+             <span>{label}</span>
+-            <input className="ca-panel__input" value={String(draft[key] ?? '')} placeholder={hint} onChange={(e) => setDraft({ ...draft, [key]: e.target.value })} onKeyDown={(e) => e.stopPropagation()} />
++            <input className="ca-panel__input" name={key} value={String(draft[key] ?? '')} placeholder={hint} onChange={(e) => edited({ [key]: e.target.value })} onKeyDown={(e) => e.stopPropagation()} />
+           </label>
+         ))}
++        {selected === 'dsh-workbench' && selectedRow?.available && selectedRow.version !== 'bridge-v2' && <p className="ca-chat__hint" role="status">旧桥已连接，模型目录可读取；新工作区与双端管理需你择机重载 DSH。保存这里的配置不会重启 DSH。</p>}
++        <details className="cc-agent-advanced"><summary>其它提供方与工具的兼容配置</summary>
++          {TEXT_FIELDS.filter(([key]) => key !== 'bot-dsh-bridge-descriptor' && !(selected === 'local-llm' && key === 'bot-local-llm-url')).map(([key, label, hint]) => <label key={key} className="ca-rename__field"><span>{label}</span><input className="ca-panel__input" name={key} value={String(draft[key] ?? '')} placeholder={hint} onChange={e => edited({[key]:e.target.value})} /></label>)}
++        </details>
++        <div className="ca-rename__foot">
++          <button type="button" className="ca-panel__secondary" disabled={probing || saving || loading} onClick={() => void runProbe()}>{probing ? '正在检测…' : '检测草稿连接'}</button>
++        </div>
+         {FLAGS.map(([key, label]) => (
+           <label key={key} className="ca-notice__push">
+-            <input type="checkbox" checked={!!draft[key]} onChange={(e) => setDraft({ ...draft, [key]: e.target.checked })} />
++            <input type="checkbox" name={key} checked={!!draft[key]} onChange={(e) => edited({ [key]: e.target.checked })} />
+             <span>{label}</span>
+           </label>
+         ))}
+         <label className="ca-rename__field">
+           <span>{t('botSettings.ocrEngine')}</span>
+-          <select className="ca-panel__input" value={String(draft['ocr-engine'] ?? 'local')} onChange={(e) => setDraft({ ...draft, 'ocr-engine': e.target.value })}>
++          <select className="ca-panel__input" value={String(draft['ocr-engine'] ?? 'local')} onChange={(e) => edited({ 'ocr-engine': e.target.value })}>
+             <option value="local">{t('botSettings.ocrLocal')}</option>
+             <option value="agent">{t('botSettings.ocrAgent')}</option>
+           </select>
+         </label>
++        <div className="ca-chat__hint">{t('botSettings.claudeCodeCodexQwenCode')}</div>
++        {notice && <div className="ca-chat__hint" role="alert">{notice}</div>}
+         <div className="ca-panel__foot">
+           <button type="button" className="ca-panel__secondary" onClick={close}>{t('common.cancel')}</button>
+-          <button type="button" className="ca-panel__primary" onClick={save}>{t('common.save')}</button>
++          <button type="button" className="ca-panel__primary" disabled={saving || loading || !Object.keys(draft).length} onClick={save}>{saving ? '正在保存…' : t('common.save')}</button>
+         </div>
+       </div>
+     </Modal>
 --- a/src/ui/Composer.tsx
 +++ b/src/ui/Composer.tsx
 @@ -5,7 +5,7 @@
@@ -2430,6 +2999,22 @@
                  <button key={s.id} type="button" className="ca-menu__item" title={s.instructions} onClick={() => useSkill(s)}>
                    <span className="ca-menu__grow">{s.name}</span>
                    {s.custom && <span className="ca-menu__key">{t('composer.personal')}</span>}
+--- a/src/ui/ErrorToasts.tsx
++++ b/src/ui/ErrorToasts.tsx
+@@ -6,6 +6,13 @@
+ 
+ export const reportError = (text: string) => errorAtom.set({ text, n: ++count, severity: 'error' })
+ export const reportSuccess = (text: string) => errorAtom.set({ text, n: ++count, severity: 'success' })
++
++/** Home has no tldraw ToastProvider; it observes the same notification store directly. */
++export function ErrorNotice() {
++  const error = useValue(errorAtom)
++  if (!error) return null
++  return <div className="ca-home__notice" role={error.severity === 'error' ? 'alert' : 'status'}><span>{error.text}</span><button type="button" onClick={() => errorAtom.set(null)} aria-label="关闭通知">×</button></div>
++}
+ 
+ export function ErrorToasts() {
+   const toasts = useToasts()
 --- a/src/ui/GenPanel.tsx
 +++ b/src/ui/GenPanel.tsx
 @@ -10,7 +10,9 @@
@@ -2659,71 +3244,282 @@
 +    {(error || sync?.error) && <small role="status">{error || sync?.error}。若桥刚更新，请在下次重启 DSH 后重新同步。</small>}
 +  </div>
 +}
+--- a/src/ui/ProjectHeader.tsx
++++ b/src/ui/ProjectHeader.tsx
+@@ -11,6 +11,7 @@
+ import { memoryOpenAtom } from './MemoryDialog'
+ import { workflowsOpenAtom } from './WorkflowsDialog'
+ import { Popover } from './Popover'
++import { projectSettingsOpenAtom } from './ProjectSettings'
+ import { t } from '../i18n'
+ import { isEnter } from './keys'
+ 
+@@ -49,6 +50,7 @@
+           <Item close={close} icon={Icons.home} label={t('home.home')} run={() => openView('home')} />
+           <Item close={close} icon={Icons.folder} label={t('home.projectLibrary')} run={() => openView('projects')} />
+           <Item close={close} icon={Icons.exit} label={t('home.backToComfyUI')} run={() => void saveNow().then(() => location.assign('/'))} />
++          <Item close={close} icon={Icons.settings} label="项目与工作区" run={() => projectSettingsOpenAtom.set(true)} />
+           <Item close={close} icon={Icons.plus} label={t('projectHeader.newProject')} run={() => newProject()} />
+           <Item close={close} icon={Icons.page} label={t('projectHeader.duplicateProject')} run={() => void saveNow().then(() => duplicateProject(projectId)).then(openProject)} />
+           <Item close={close} icon={Icons.trash} label={t('home.deleteCurrentProject')} danger run={() => confirmDelete([projectId], () => openView('projects'))} />
+@@ -91,6 +93,7 @@
+         }}
+       />
+       <SaveStatus />
++      <button type="button" className="ca-head__settings" title="项目与工作区" aria-haspopup="dialog" onClick={() => projectSettingsOpenAtom.set(true)}><span className="ca-icon" aria-hidden="true">{Icons.folder}</span>项目与工作区</button>
+       {children}
+     </div>
+   )
+--- /dev/null
++++ b/src/ui/ProjectSettings.css
+@@ -0,0 +1,22 @@
++.ca-modal__card.ca-project-settings { width: min(480px, calc(100vw - 32px)); }
++.ca-project-settings .ca-rename__body { gap: 16px; }
++.ca-project-settings__section { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
++.ca-project-settings__section + .ca-project-settings__section { border-top: .5px solid var(--ca-border); padding-top: 16px; }
++.ca-project-settings__heading { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
++.ca-project-settings__heading strong { font-size: 14px; font-weight: 500; }
++.ca-project-settings__heading > span { font-size: 12px; opacity: .65; }
++.ca-project-settings__hint { margin: 0; color: var(--ca-text); opacity: .65; font-size: 12px; line-height: 1.6; }
++.ca-project-settings__confirmation { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 12px; border: .5px solid var(--ca-border); border-radius: 10px; background: var(--ca-field); font-size: 13px; }
++.ca-project-settings__confirmation strong { font-weight: 500; }
++.ca-project-settings__confirmation code { max-width: 100%; font: inherit; overflow-wrap: anywhere; }
++.ca-project-settings__confirmation p { margin: 0; font-size: 12px; line-height: 1.6; }
++.ca-project-settings__confirmation button { padding: 5px 8px; border-radius: 6px; color: inherit; font: inherit; cursor: pointer; }
++.ca-project-settings__error { margin: 0; color: var(--ca-error-text); font-size: 13px; overflow-wrap: anywhere; }
++.ca-project-settings__error p { margin: 0 0 8px; }
++.ca-project-settings__error button { padding: 5px 8px; border-radius: 6px; color: var(--ca-text); font: inherit; cursor: pointer; }
++.ca-project-settings input:focus-visible, .ca-project-settings button:focus-visible, .ca-head__settings:focus-visible { outline: 2px solid var(--ca-blue); outline-offset: 2px; }
++.ca-project-settings input:disabled { opacity: .6; }
++.ca-head__settings { display: inline-flex; align-items: center; flex: none; gap: 4px; min-height: 28px; padding: 4px 6px; border: none; border-radius: 7px; background: transparent; color: var(--ca-text); font: 400 11px/16px var(--ca-font); white-space: nowrap; cursor: pointer; }
++.ca-head__settings:hover { background: var(--ca-hover); }
++.ca-head__settings .ca-icon { width: 14px; height: 14px; }
++@media (max-width: 520px) { .ca-project-settings { max-height: calc(100dvh - 24px); } .ca-project-settings .ca-panel__foot { flex-wrap: wrap; } }
+--- /dev/null
++++ b/src/ui/ProjectSettings.tsx
+@@ -0,0 +1,156 @@
++import { useEffect, useRef, useState, type FormEvent } from 'react'
++import { atom, useValue, type Editor } from 'tldraw'
++
++import { saveNow, saveStateAtom } from '../autosave'
++import { api } from '../comfy'
++import { createWorkbenchClient, type WorkspaceChoice, type WorkspaceEntry } from '../workbenchState'
++import { Modal } from './Modal'
++import './ProjectSettings.css'
++
++export const projectSettingsOpenAtom = atom<boolean>('project settings open', false)
++
++interface ProjectSettingsProps { editor: Editor; projectId: string; onError: (msg: string) => void }
++
++const client = createWorkbenchClient(api)
++const messageOf = (error: unknown) => error instanceof Error ? error.message : String(error)
++
++/** Mount once beside the other app dialogs; both project headers share this atom. */
++export function ProjectSettings(props: ProjectSettingsProps) {
++  const open = useValue(projectSettingsOpenAtom)
++  return open ? <ProjectSettingsForm key={props.projectId} {...props} /> : null
++}
++
++function ProjectSettingsForm({ editor, projectId, onError }: ProjectSettingsProps) {
++  const [title, setTitle] = useState(() => editor.getDocumentSettings().name)
++  const [workspace, setWorkspace] = useState<WorkspaceEntry | null>(null)
++  const [name, setName] = useState('')
++  const [path, setPath] = useState('')
++  const [loading, setLoading] = useState(true)
++  const [saving, setSaving] = useState(false)
++  const [loadError, setLoadError] = useState('')
++  const [error, setError] = useState('')
++  const [readAttempt, setReadAttempt] = useState(0)
++  const [confirmation, setConfirmation] = useState<WorkspaceChoice | null>(null)
++  const lifetime = useRef<AbortController | null>(null)
++  const busy = useRef(false)
++  const latest = useRef({ editor, projectId, onError })
++  latest.current = { editor, projectId, onError }
++
++  const isCurrent = (controller: AbortController) => !controller.signal.aborted
++    && latest.current.editor === editor && latest.current.projectId === projectId
++    && projectSettingsOpenAtom.get()
++
++  useEffect(() => {
++    setTitle(editor.getDocumentSettings().name); setConfirmation(null); setError('')
++    busy.current = false; setSaving(false)
++  }, [editor, projectId])
++
++  useEffect(() => {
++    const controller = new AbortController()
++    lifetime.current = controller
++    setLoading(true); setLoadError(''); setWorkspace(null); setName(''); setPath('')
++    void client.read(projectId, AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]))
++      .then(state => {
++        if (!isCurrent(controller)) return
++        setWorkspace(state.workspace)
++        // A suggested/default directory is not a user-selected workspace.
++        if (state.workspace.chosen) { setName(state.workspace.name ?? ''); setPath(state.workspace.path) }
++      })
++      .catch(cause => {
++        if (!isCurrent(controller)) return
++        const message = messageOf(cause)
++        setLoadError(message); latest.current.onError(message)
++      })
++      .finally(() => { if (isCurrent(controller)) setLoading(false) })
++    return () => { controller.abort() }
++  }, [editor, projectId, readAttempt])
++
++  const close = () => {
++    lifetime.current?.abort()
++    projectSettingsOpenAtom.set(false)
++  }
++  const changed = (field: 'title' | 'name' | 'path', value: string) => {
++    setError(''); setConfirmation(null)
++    if (field === 'title') setTitle(value)
++    else if (field === 'name') setName(value)
++    else setPath(value)
++  }
++  const save = async (confirmed = false) => {
++    const controller = lifetime.current
++    if (!controller || !isCurrent(controller) || busy.current || loading || (confirmed && !confirmation)) return
++    const choice: WorkspaceChoice = confirmed && confirmation
++      ? { ...confirmation, create: true }
++      : { project: projectId, name, path, create: false }
++    if (choice.project !== projectId) return
++    const hasWorkspace = !!workspace?.chosen || !!name.trim() || !!path.trim()
++    busy.current = true; setSaving(true); setError('')
++    try {
++      if (hasWorkspace) {
++        const result = await client.save(choice, AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]))
++        if (!isCurrent(controller)) return
++        if (result.needs_confirmation) { setConfirmation({ ...choice, create: false }); return }
++        if (!result.saved) throw new Error('工作区尚未保存，请检查名称和绝对路径后重试。')
++        setConfirmation(null)
++        setWorkspace({ name: result.name ?? choice.name.trim(), path: result.path ?? choice.path.trim(), exists: result.exists ?? true, chosen: true })
++        window.dispatchEvent(new CustomEvent('cocanvas-workspace-changed', { detail: { project: projectId } }))
++      }
++      if (!isCurrent(controller)) return
++      editor.updateDocumentSettings({ name: title })
++      await saveNow()
++      if (!isCurrent(controller)) return
++      // Autosave records errors in its atom rather than rejecting saveNow().
++      const status = saveStateAtom.get()
++      if (status.state !== 'saved') throw new Error(status.error || '项目尚未保存，请稍后重试。')
++      close()
++    } catch (cause) {
++      if (!isCurrent(controller)) return
++      const message = messageOf(cause)
++      setError(message); latest.current.onError(message)
++    } finally {
++      if (isCurrent(controller)) { busy.current = false; setSaving(false) }
++    }
++  }
++
++  const submit = (event: FormEvent) => { event.preventDefault(); if (!confirmation) void save() }
++
++  return (
++    <Modal title="项目与工作区" className="ca-rename ca-project-settings" onClose={close}>
++      <form className="ca-rename__body" role="dialog" aria-modal="true" aria-label="项目与工作区" onSubmit={submit} onKeyDown={event => event.stopPropagation()} noValidate>
++        <section className="ca-project-settings__section" aria-label="项目">
++          <label className="ca-rename__field">
++            <span>项目名称</span>
++            <input autoFocus className="ca-panel__input" name="project-name" value={title} placeholder="未命名项目" disabled={saving} onChange={event => changed('title', event.target.value)} aria-describedby="project-settings-title-hint" />
++          </label>
++          <p className="ca-project-settings__hint" id="project-settings-title-hint">画布与项目列表显示的名称，与工作区名称分别保存。</p>
++        </section>
++        <section className="ca-project-settings__section" aria-label="工作区" aria-busy={loading}>
++          <div className="ca-project-settings__heading"><strong>工作区</strong><span>{loading ? '正在读取…' : loadError ? '读取失败' : workspace?.chosen ? '已绑定当前项目' : '尚未选择'}</span></div>
++          <label className="ca-rename__field">
++            <span>工作区名称</span>
++            <input className="ca-panel__input" name="workspace-name" value={name} placeholder="例如：角色短片素材" maxLength={120} disabled={loading || saving || !workspace} onChange={event => changed('name', event.target.value)} />
++          </label>
++          <label className="ca-rename__field">
++            <span>工作区绝对路径</span>
++            <input className="ca-panel__input" name="workspace-path" value={path} placeholder="E:/Projects/MyFilm" spellCheck={false} disabled={loading || saving || !workspace} onChange={event => changed('path', event.target.value)} aria-describedby="project-settings-workspace-hint" />
++          </label>
++          <p className="ca-project-settings__hint" id="project-settings-workspace-hint">由你选择文件目录。目录不存在时，保存后会先请你确认创建。{!workspace?.chosen && '首次设置时，两项留空即可仅保存项目名称。'}</p>
++          <p className="ca-project-settings__hint">工作区仅用于此项目的新对话；已有会话继续使用原先绑定的目录。</p>
++          {loadError && <div className="ca-project-settings__error" role="alert"><p>{loadError}</p><p>仍可仅保存项目名称，已有工作区绑定保持原样。</p><button type="button" className="ca-panel__secondary" disabled={loading || saving} onClick={() => setReadAttempt(value => value + 1)}>重新读取工作区</button></div>}
++        </section>
++        {confirmation && <div className="ca-project-settings__confirmation" role="alert">
++          <strong>目录尚不存在，确认创建？</strong>
++          <code>{confirmation.path.trim()}</code>
++          <p>只有点击“创建目录并保存”才会创建此目录并将它绑定到当前项目。</p>
++          <button type="button" className="ca-panel__secondary" disabled={saving} onClick={() => setConfirmation(null)}>取消创建</button>
++        </div>}
++        {error && <p className="ca-project-settings__error" role="alert">{error}</p>}
++        <div className="ca-panel__foot">
++          <button type="button" className="ca-panel__secondary" onClick={close}>取消</button>
++          {confirmation
++            ? <button type="button" className="ca-panel__primary" disabled={saving} onClick={() => void save(true)}>{saving ? '正在保存…' : '创建目录并保存'}</button>
++            : <button type="submit" className="ca-panel__primary" disabled={loading || saving}>{saving ? '正在保存…' : '保存更改'}</button>}
++        </div>
++      </form>
++    </Modal>
++  )
++}
 --- /dev/null
 +++ b/src/ui/WorkbenchBar.css
-@@ -0,0 +1,37 @@
+@@ -0,0 +1,40 @@
++.cc-agent-settings { width: min(580px, calc(100vw - 32px)); }
++.cc-agent-settings .ca-rename__body { max-height: min(78dvh, 900px); overflow: auto; overscroll-behavior: contain; }
++.cc-agent-detection { display: grid; gap: 0; border: 1px solid var(--ca-border); border-radius: 8px; padding: 2px 10px; }
++.cc-agent-detection > div { display: flex; justify-content: space-between; gap: 16px; align-items: center; padding: 7px 0; border-bottom: 1px solid var(--ca-border); font-size: 12px; }
++.cc-agent-detection > div:last-child { border-bottom: 0; }
++.cc-agent-detection small { display: block; color: var(--ca-muted); overflow-wrap: anywhere; }
++.cc-agent-detection em { font-style: normal; color: var(--ca-muted); flex: none; }
++.cc-agent-detection [data-available="true"] em { color: #27855d; }
 +.cc-native-session { display: grid; gap: 6px; }
 +.cc-native-session > div { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 +.cc-native-session button { font: inherit; color: var(--ca-blue); background: transparent; border: 1px solid var(--ca-border); border-radius: 6px; padding: 4px 6px; cursor: pointer; }
 +.cc-native-session button:disabled { opacity: .5; }
 +.cc-native-session small { overflow-wrap: anywhere; }
 +.cc-connections { position: relative; flex: none; z-index: 350; color: var(--ca-text); background: var(--ca-float); border-bottom: 1px solid var(--ca-border); font: 12px/1.5 var(--ca-font); }
-+.cc-connections__bar { min-height: 36px; display: flex; align-items: center; gap: 16px; padding: 3px 16px; box-sizing: border-box; flex-wrap: wrap; }
++.cc-connections__bar { min-height: 32px; display: flex; align-items: center; gap: 16px; padding: 4px 14px; box-sizing: border-box; flex-wrap: wrap; }
 +.cc-connections button, .cc-connections input { font: inherit; color: inherit; }
-+.cc-connections button { border: 1px solid var(--ca-border); border-radius: 6px; background: transparent; padding: 5px 9px; cursor: pointer; }
-+.cc-connections button:hover { background: var(--ca-hover); }
-+.cc-connections button:focus-visible, .cc-connections input:focus-visible { outline: 2px solid var(--ca-blue); outline-offset: 2px; }
++.cc-connections button { border: 0; background: transparent; padding: 4px 2px; cursor: pointer; }
++.cc-connections button:hover { color: var(--ca-blue); }
++.cc-connections button:focus-visible { outline: 2px solid var(--ca-blue); outline-offset: 2px; }
 +.cc-connections button:disabled { opacity: .55; cursor: default; }
-+.cc-connections__brand { color: var(--ca-blue); font-size: 13px; letter-spacing: .04em; }
-+.cc-connections .cc-connections__workspace { border: 0; max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-+.cc-connections__fact { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
++.cc-connections__brand { color: var(--ca-blue); font-size: 12px; letter-spacing: .06em; }
++.cc-connections .cc-connections__workspace { max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
++.cc-connections__fact { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; opacity: .8; }
 +.cc-connections__fact i { height: 6px; width: 6px; border-radius: 50%; background: #9b702a; }
++.cc-connections__fact[data-ready="true"] { opacity: 1; }
 +.cc-connections__fact[data-ready="true"] i { background: #27855d; }
-+.cc-connections .cc-connections__settings { margin-left: auto; border: 0; color: var(--ca-blue); }
-+.cc-connections__panel { position: absolute; top: 100%; right: 12px; width: min(460px, calc(100vw - 24px)); max-height: calc(100dvh - 130px); overflow: auto; box-sizing: border-box; padding: 20px; border: 1px solid var(--ca-border); border-radius: 10px; background: var(--ca-float); box-shadow: var(--ca-shadow); }
++.cc-connections .cc-connections__settings { margin-left: auto; color: var(--ca-muted); }
++.cc-connections__panel { position: absolute; top: 100%; right: 12px; width: min(440px, calc(100vw - 24px)); max-height: calc(100dvh - 130px); overflow: auto; box-sizing: border-box; padding: 18px 20px; border: 1px solid var(--ca-border); border-radius: 10px; background: var(--ca-float); box-shadow: var(--ca-shadow); }
 +.cc-connections__panel header { display: flex; align-items: center; justify-content: space-between; }
-+.cc-connections__panel h2 { margin: 0; font-size: 16px; font-weight: 600; }
-+.cc-connections__panel p { margin: 8px 0 14px; opacity: .8; overflow-wrap: anywhere; }
-+.cc-connections__runtimes { padding: 4px 0; }
-+.cc-connections__runtimes > div { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--ca-border); }
++.cc-connections__panel h2 { margin: 0; font-size: 15px; font-weight: 600; }
++.cc-connections__panel p { margin: 8px 0 12px; opacity: .8; overflow-wrap: anywhere; }
++.cc-connections__runtimes > div { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 7px 0; border-bottom: 1px solid var(--ca-border); }
 +.cc-connections__runtimes small { display: block; font-size: 11px; max-width: 300px; overflow-wrap: anywhere; opacity: .7; }
 +.cc-connections__runtimes em { font-style: normal; white-space: nowrap; opacity: .8; }
 +.cc-connections__runtimes em[data-ready="true"] { color: #27855d; }
-+.cc-connections__panel form { display: grid; gap: 12px; border-top: 1px solid var(--ca-border); margin-top: 16px; padding-top: 16px; }
-+.cc-connections__panel label { display: grid; gap: 5px; font-weight: 500; }
-+.cc-connections__panel input { width: 100%; box-sizing: border-box; padding: 9px 10px; border: 1px solid var(--ca-border); border-radius: 6px; background: var(--ca-field); }
-+.cc-connections .cc-connections__primary, .cc-connections__confirmation button:first-child { background: var(--ca-blue); color: white; border-color: transparent; }
-+.cc-connections__confirmation { padding: 12px; border-left: 3px solid #9b702a; background: var(--ca-field); }
-+.cc-connections__confirmation code { display: block; margin: 8px 0; overflow-wrap: anywhere; }
-+.cc-connections__confirmation button + button { margin-left: 8px; }
++.cc-connections__actions { display: flex; gap: 14px; flex-wrap: wrap; padding-top: 14px; }
++.cc-connections__actions button { color: var(--ca-blue); padding: 0; }
++.cc-connections__hint { font-size: 11px; opacity: .7; }
 +.cc-connections .cc-connections__error { color: var(--ca-error-text); background: var(--ca-error-bg); padding: 10px; border-radius: 6px; }
-+.cc-connections .cc-connections__notice { color: #27855d; }
 +@media (max-width: 650px) { .cc-connections__bar { gap: 6px 12px; padding: 6px 10px; } .cc-connections__brand { display: none; } .cc-connections .cc-connections__workspace { max-width: 180px; } .cc-connections__panel { right: 6px; } }
 --- /dev/null
 +++ b/src/ui/WorkbenchBar.tsx
-@@ -0,0 +1,102 @@
-+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
+@@ -0,0 +1,83 @@
++import { useCallback, useEffect, useRef, useState } from 'react'
 +import { api } from '../comfy'
-+import { createWorkbenchClient, runtimeLabel, type WorkbenchState, type WorkspaceChoice } from '../workbenchState'
++import { botConfigurationAtom, botEnabledAtom, loadProviders } from '../bot'
++import { useValue } from 'tldraw'
++import { projectSettingsOpenAtom } from './ProjectSettings'
++import { botSettingsOpenAtom } from './AgentPicker'
++import { createWorkbenchClient, runtimeLabel, type WorkbenchState } from '../workbenchState'
 +import './WorkbenchBar.css'
 +
 +const client = createWorkbenchClient(api)
 +
-+/** Connection facts never block canvas editing or start another process. */
++/** Read-only connection and workspace facts; every edit lives in the original project and Agent dialogs. */
 +export function WorkbenchBar({ projectId }: { projectId: string }) {
 +  const [state, setState] = useState<WorkbenchState | null>(null)
 +  const [open, setOpen] = useState(false)
 +  const [loading, setLoading] = useState(false)
-+  const [saving, setSaving] = useState(false)
 +  const [error, setError] = useState('')
-+  const [notice, setNotice] = useState('')
-+  const [name, setName] = useState('')
-+  const [path, setPath] = useState('')
-+  const [confirmation, setConfirmation] = useState<WorkspaceChoice | null>(null)
-+  const dirty = useRef(false)
 +  const epoch = useRef(0)
-+  const mountedProject = useRef(projectId)
-+  mountedProject.current = projectId
++  const enabled = useValue(botEnabledAtom)
++  const configuration = useValue(botConfigurationAtom)
 +
 +  const refresh = useCallback(async (signal?: AbortSignal) => {
 +    const current = ++epoch.current
@@ -2732,75 +3528,58 @@
 +      const next = await client.read(projectId, signal ?? AbortSignal.timeout(15000))
 +      if (current !== epoch.current || signal?.aborted) return
 +      setState(next); setError('')
-+      if (!dirty.current) { setName(next.workspace.name ?? ''); setPath(next.workspace.path) }
 +    } catch (e) {
 +      if (current === epoch.current && !signal?.aborted) { setState(null); setError(e instanceof Error ? e.message : String(e)) }
 +    } finally { if (current === epoch.current) setLoading(false) }
 +  }, [projectId])
 +
 +  useEffect(() => {
-+    dirty.current = false; setState(null); setConfirmation(null); setNotice('')
 +    const controller = new AbortController()
++    void loadProviders().catch(() => {})
 +    void refresh(controller.signal)
-+    const focus = () => { void refresh(controller.signal) }
-+    window.addEventListener('focus', focus)
-+    return () => { controller.abort(); epoch.current++; window.removeEventListener('focus', focus) }
-+  }, [refresh])
-+
-+  async function save(event?: FormEvent, confirmed = false) {
-+    event?.preventDefault()
-+    const choice = confirmed && confirmation ? { ...confirmation, create: true } : { project: projectId, name, path, create: false }
-+    if (choice.project !== projectId || saving) return
-+    setSaving(true); setError(''); setNotice('')
-+    try {
-+      const result = await client.save(choice, AbortSignal.timeout(15000))
-+      if (mountedProject.current !== choice.project) return
-+      if (result.needs_confirmation) { setConfirmation(choice); return }
-+      if (!result.saved) throw new Error('工作区尚未保存，请重新选择。')
-+      setConfirmation(null); dirty.current = false
-+      setNotice('已保存工作区。新对话使用此目录；已有会话保持原目录。')
-+      window.dispatchEvent(new CustomEvent('cocanvas-workspace-changed', { detail: { project: projectId } }))
-+      await refresh()
-+    } catch (e) { if (mountedProject.current === choice.project) setError(e instanceof Error ? e.message : String(e)) }
-+    finally { if (mountedProject.current === choice.project) setSaving(false) }
-+  }
++    const sync = () => { void loadProviders().catch(() => {}); void refresh(controller.signal) }
++    window.addEventListener('focus', sync)
++    window.addEventListener('cocanvas-workspace-changed', sync)
++    window.addEventListener('cocanvas-configuration-changed', sync)
++    return () => { controller.abort(); epoch.current++; window.removeEventListener('focus', sync); window.removeEventListener('cocanvas-workspace-changed', sync); window.removeEventListener('cocanvas-configuration-changed', sync) }
++  }, [projectId, refresh])
 +
 +  const dsh = state?.agents.find(a => a.id === 'dsh-workbench')
-+  const ready = !!dsh?.available && dsh.chat_supported !== false
-+  const workspaceReady = !!state?.workspace.chosen && state.workspace.exists
-+  const changed = (field: 'name' | 'path', value: string) => {
-+    dirty.current = true; setConfirmation(null); setNotice('')
-+    if (field === 'name') setName(value); else setPath(value)
-+  }
++  const selected = configuration?.providers.find(p => p.id === configuration.selected_provider)
++  const agentReady = configuration?.agent_ready ?? (enabled === true && !!selected?.available && selected.chat_supported !== false)
++  const agentLabel = enabled === false ? '未启用' : selected?.chat_supported === false ? '待适配' : configuration?.connection_ready && !agentReady ? '配置待修正' : agentReady ? '已就绪' : '未连接'
++  const workspace = state?.workspace
++  const workspaceReady = !!workspace?.chosen && workspace.exists
++  const openAgent = () => { setOpen(false); botSettingsOpenAtom.set(true) }
++  const openProject = () => { setOpen(false); projectSettingsOpenAtom.set(true) }
 +
 +  return <section className="cc-connections" aria-label="共绘连接与工作区" onPointerDown={e => e.stopPropagation()} onKeyDown={e => { e.stopPropagation(); if (e.key === 'Escape') setOpen(false) }}>
 +    <div className="cc-connections__bar">
 +      <strong className="cc-connections__brand">共绘</strong>
-+      <button type="button" className="cc-connections__workspace" onClick={() => setOpen(v => !v)} title={state?.workspace.path || '选择工作区'}>
-+        工作区：{!projectId ? '打开项目后设置' : workspaceReady ? state?.workspace.name || state?.workspace.path.split(/[\\/]/).pop() : '待选择'}
++      <button type="button" className="cc-connections__workspace" onClick={() => projectId ? openProject() : undefined} disabled={!projectId} title={workspace?.path || (projectId ? '在项目设置中选择工作区' : '打开项目后设置')}>
++        工作区：{!projectId ? '打开项目后设置' : workspaceReady ? workspace?.name || workspace?.path.split(/[\\/]/).pop() : '待选择'}
 +      </button>
-+      <span className="cc-connections__fact" data-ready={ready} title={dsh?.detail}><i aria-hidden="true" />智能体 {loading ? '检测中' : ready ? '已连接' : '未连接'}</span>
++      <span className="cc-connections__fact" data-ready={agentReady} title={enabled === false ? '项目助手未启用：在 Agent 设置里启用并保存' : selected?.detail ?? dsh?.detail}>
++        <i aria-hidden="true" />智能体 {loading || enabled === null ? '检测中' : agentLabel}
++      </span>
 +      <span className="cc-connections__fact" data-ready={!!state?.backend.reachable} title={state?.backend.url}><i aria-hidden="true" />ComfyUI {loading ? '检测中' : state?.backend.reachable ? '已连接' : '未连接'}</span>
-+      <button type="button" className="cc-connections__settings" aria-expanded={open} aria-controls="cc-workbench-settings" onClick={() => setOpen(v => !v)}>连接与工作区</button>
++      <button type="button" className="cc-connections__settings" aria-expanded={open} aria-controls="cc-workbench-facts" onClick={() => setOpen(v => !v)}>连接详情</button>
 +    </div>
-+    {open && <div className="cc-connections__panel" id="cc-workbench-settings" role="region" aria-label="连接与工作区设置">
-+      <header><h2>连接与工作区</h2><button type="button" onClick={() => setOpen(false)} aria-label="关闭连接与工作区设置">×</button></header>
-+      <p>画布可以独立编辑。连接智能体后可共创，连接 ComfyUI 后可生成。</p>
++    {open && <div className="cc-connections__panel" id="cc-workbench-facts" role="region" aria-label="共绘连接详情">
++      <header><h2>连接详情</h2><button type="button" onClick={() => setOpen(false)} aria-label="关闭连接详情">×</button></header>
++      <p>设置都在原有入口：Agent 设置负责启用、桥路径与检测；项目设置负责项目名称与工作区。</p>
 +      <div className="cc-connections__runtimes">
 +        {(state?.agents ?? []).map(agent => <div key={agent.id}><span><b>{agent.label}</b><small>{agent.version || agent.detail}</small></span><em data-ready={agent.available && agent.chat_supported !== false}>{runtimeLabel(agent)}</em></div>)}
-+        {ready && dsh?.version !== 'bridge-v2' && <p>当前 DSH 桥尚未加载工作区与双端会话管理。请自行重启 DSH 后重新检测，原会话保持不变。</p>}
-+        {!loading && !ready && <p>请自行启动 DSH 并启用共绘桥，然后重新检测。已安装的 CLI 不等于已接入聊天。</p>}
++        {enabled === false && <p>项目助手尚未启用。启用 MCP 与 Agent 并保存后，这里的连接事实才代表可对话状态。</p>}
 +        {state && !state.backend.reachable && <p>生成服务未连接。请自行启动 ComfyUI（{state.backend.url}）；画布与项目保存仍可使用。</p>}
++        {configuration?.diagnostics?.map((d, i) => <p key={String(d.code) + i} className="cc-connections__hint">{d.message}</p>)}
 +      </div>
-+      <button type="button" className="cc-connections__refresh" disabled={loading || saving} onClick={() => void refresh()}>{loading ? '正在检测…' : '重新检测连接'}</button>
-+      {projectId ? <form onSubmit={e => void save(e)}>
-+        <label>工作区名称<input name="workspace-name" value={name} placeholder="例如：角色短片" maxLength={120} onChange={e => changed('name', e.target.value)} disabled={saving} /></label>
-+        <label>工作区绝对目录<input name="workspace-path" value={path} placeholder="E:/Projects/MyFilm" onChange={e => changed('path', e.target.value)} disabled={saving} spellCheck={false} /></label>
-+        <p>目录由你选择。保存仅绑定当前项目；目录不存在时会再请你确认创建。</p>
-+        {confirmation ? <div className="cc-connections__confirmation" role="alert"><strong>该目录尚不存在，确认创建？</strong><code>{confirmation.path}</code><div><button type="button" disabled={saving} onClick={() => void save(undefined, true)}>创建目录并使用</button><button type="button" disabled={saving} onClick={() => setConfirmation(null)}>取消创建</button></div></div> : <button type="submit" className="cc-connections__primary" disabled={saving || !name.trim() || !path.trim()}>{saving ? '正在保存…' : '使用此工作区'}</button>}
-+      </form> : <p>新建或打开项目后，可为该项目选择自己的工作区名称和目录。</p>}
++      <div className="cc-connections__actions">
++        <button type="button" onClick={openAgent}>打开 Agent 设置</button>
++        {projectId && <button type="button" onClick={openProject}>打开项目设置</button>}
++        <button type="button" disabled={loading} onClick={() => { void loadProviders().catch(() => {}); void refresh() }}>{loading ? '正在检测…' : '重新检测'}</button>
++      </div>
 +      {error && <p className="cc-connections__error" role="alert">{error}</p>}
-+      {notice && <p className="cc-connections__notice" role="status">{notice}</p>}
 +    </div>}
 +  </section>
 +}
@@ -3915,12 +4694,376 @@
 +  }
 +}
 --- /dev/null
++++ b/tests/project-settings.test.mjs
+@@ -0,0 +1,342 @@
++import assert from 'node:assert/strict'
++import { readFile } from 'node:fs/promises'
++import { posix } from 'node:path'
++import test from 'node:test'
++import vm from 'node:vm'
++import { transformWithOxc } from 'vite'
++
++function atom(_name, initial) {
++  let value = initial
++  return { get: () => value, set: next => { value = next } }
++}
++const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done }); return { promise, resolve } }
++const text = node => typeof node === 'string' || typeof node === 'number' ? String(node) : Array.isArray(node) ? node.map(text).join('') : text(node?.props?.children ?? '')
++
++// A host adapter for the public React render/event seam. It never inspects form state.
++function renderer(component, initialProps) {
++  const instances = new Map()
++  let current, hook = 0, dirty = false, root, props = initialProps, effects = [], seen
++  const react = {
++    useState(initial) {
++      const instance = current, index = hook++
++      if (!(index in instance.hooks)) instance.hooks[index] = typeof initial === 'function' ? initial() : initial
++      return [instance.hooks[index], next => { instance.hooks[index] = typeof next === 'function' ? next(instance.hooks[index]) : next; dirty = true }]
++    },
++    useRef(initial) {
++      const index = hook++
++      return current.hooks[index] ?? (current.hooks[index] = { current: initial })
++    },
++    useEffect(effect, deps) {
++      const instance = current, index = hook++, previous = instance.hooks[index]
++      if (!previous || !deps || deps.some((value, i) => !Object.is(value, previous.deps?.[i]))) {
++        instance.hooks[index] = { deps, cleanup: previous?.cleanup }
++        effects.push(() => { previous?.cleanup?.(); instance.hooks[index].cleanup = effect() })
++      }
++    },
++  }
++  function expand(node, path) {
++    if (Array.isArray(node)) return node.map((child, i) => expand(child, path + '.' + i))
++    if (!node || typeof node !== 'object') return node
++    if (typeof node.type === 'function') {
++      const id = path + ':' + node.type.name + ':' + (node.key ?? '')
++      seen.add(id)
++      const instance = instances.get(id) ?? { hooks: [] }
++      instances.set(id, instance)
++      current = instance; hook = 0
++      return expand(node.type(node.props), id)
++    }
++    return { ...node, props: { ...node.props, children: expand(node.props?.children, path + '.children') } }
++  }
++  function render(nextProps) {
++    if (nextProps) props = nextProps
++    for (let round = 0; round < 30; round++) {
++      dirty = false; effects = []; seen = new Set()
++      root = expand({ type: component, props }, 'root')
++      for (const [id, instance] of instances) if (!seen.has(id)) {
++        instance.hooks.forEach(value => value?.cleanup?.()); instances.delete(id)
++      }
++      effects.forEach(effect => effect())
++      if (!dirty) return root
++    }
++    throw new Error('render did not settle')
++  }
++  const nodes = () => {
++    const found = []
++    function visit(node) { if (Array.isArray(node)) node.forEach(visit); else if (node && typeof node === 'object') { found.push(node); visit(node.props?.children) } }
++    visit(root); return found
++  }
++  return {
++    react, render, nodes,
++    async flush() { for (let i = 0; i < 5; i++) { await new Promise(done => setImmediate(done)); render() } },
++    input(name, value) { const input = nodes().find(node => node.type === 'input' && node.props.name === name); assert(input, 'input ' + name); input.props.onChange({ target: { value } }); render() },
++    click(label) { const button = nodes().find(node => node.type === 'button' && text(node) === label); assert(button, 'button ' + label); assert(!button.props.disabled, label + ' is enabled'); button.props.onClick(); render() },
++    submit() { const form = nodes().find(node => node.type === 'form'); assert(form); form.props.onSubmit({ preventDefault() {} }); render() },
++    content: () => text(root),
++  }
++}
++
++async function harness({ workspace = { name: 'suggested', path: 'E:/Suggested', exists: true, chosen: false } } = {}) {
++  const requests = [], errors = [], events = []
++  const document = { name: 'Original title' }
++  const state = { project: 'P', agents: [], agent_ready: false, default_agent: '', backend: { url: 'http://127.0.0.1:1', reachable: false }, workspace }
++  const server = { read: async () => Response.json(state), save: async () => Response.json({ saved: true }), flush: async () => {} }
++  const saveStateAtom = atom('save state', { state: 'saved' })
++  let flushes = 0, updates = 0, ui
++  const editor = { getDocumentSettings: () => document, updateDocumentSettings: value => { Object.assign(document, value); updates++ } }
++  const api = async (path, init = {}) => {
++    const request = { path, method: init.method ?? 'GET', body: init.body ? JSON.parse(init.body) : undefined, signal: init.signal }
++    requests.push(request)
++    return request.method === 'POST' ? server.save(request) : server.read(request)
++  }
++  const jsx = (type, props, key) => ({ type, props, key })
++  const modules = {
++    react: { useState: (...args) => ui.react.useState(...args), useEffect: (...args) => ui.react.useEffect(...args), useRef: (...args) => ui.react.useRef(...args) },
++    tldraw: { atom, useValue: (...args) => typeof args[1] === 'function' ? args[1]() : args[0].get() },
++    'react/jsx-runtime': { jsx, jsxs: jsx, Fragment: 'fragment' },
++    './comfy': { api },
++    './autosave': { saveStateAtom, saveNow: async () => { flushes++; await server.flush() } },
++    './ui/Modal': { Modal: props => jsx('modal', props) },
++    './ui/ProjectSettings.css': {},
++  }
++  const context = vm.createContext({ console, AbortController, AbortSignal, encodeURIComponent, window: { dispatchEvent: event => { events.push(event); return true } }, CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init.detail } } })
++  const cache = new Map()
++  async function load(name, parent) {
++    if (name.startsWith('.') && parent) name = './' + posix.normalize(posix.join(posix.dirname(parent.identifier), name))
++    if (cache.has(name)) return cache.get(name)
++    let module
++    if (modules[name]) {
++      const values = modules[name]
++      module = new vm.SyntheticModule(Object.keys(values), function () { for (const [key, value] of Object.entries(values)) this.setExport(key, value) }, { context, identifier: name })
++    } else {
++      const filename = name === './ui/ProjectSettings' ? name + '.tsx' : name + '.ts'
++      const source = await readFile(new URL('../src/' + filename.slice(2), import.meta.url), 'utf8')
++      const output = await transformWithOxc(source, filename, { jsx: { runtime: 'automatic' } })
++      module = new vm.SourceTextModule(output.code, { context, identifier: name })
++    }
++    cache.set(name, module)
++    await module.link((specifier, parentModule) => load(specifier, parentModule))
++    return module
++  }
++  const module = await load('./ui/ProjectSettings')
++  await module.evaluate()
++  const { ProjectSettings, projectSettingsOpenAtom } = module.namespace
++  const props = { editor, projectId: 'P', onError: message => errors.push(message) }
++  ui = renderer(ProjectSettings, props)
++  projectSettingsOpenAtom.set(true)
++  ui.render(); await ui.flush()
++  return { ui, props, editor, document, server, state, requests, errors, events, saveStateAtom, projectSettingsOpenAtom, counts: () => ({ updates, flushes }), workspaceWrites: () => requests.filter(request => request.method === 'POST') }
++}
++
++test('project name alone saves the actual document without inventing a workspace', async () => {
++  const app = await harness()
++  assert.equal(app.ui.nodes().find(node => node.props?.name === 'workspace-name').props.value, '')
++  assert.equal(app.ui.nodes().find(node => node.props?.name === 'workspace-path').props.value, '')
++  app.ui.input('project-name', 'Film A')
++  assert.equal(app.document.name, 'Original title', 'draft editing performs no rename')
++  app.ui.submit(); await app.ui.flush()
++  assert.equal(app.document.name, 'Film A')
++  assert.deepEqual(app.counts(), { updates: 1, flushes: 1 })
++  assert.equal(app.workspaceWrites().length, 0)
++  assert.equal(app.projectSettingsOpenAtom.get(), false)
++})
++
++
++test('new directory needs an explicit second action before workspace acceptance and project rename', async () => {
++  const app = await harness()
++  app.server.save = async request => Response.json(request.body.create ? { saved: true, created: true } : { needs_confirmation: true, created: false })
++  app.ui.input('project-name', 'Film B')
++  app.ui.input('workspace-name', ' My assets ')
++  app.ui.input('workspace-path', ' E:/Projects/Film B ')
++  app.ui.submit(); await app.ui.flush()
++  assert.equal(app.projectSettingsOpenAtom.get(), true)
++  assert.equal(app.document.name, 'Original title', 'project rename waits for workspace acceptance')
++  assert.deepEqual(app.workspaceWrites().map(request => request.body), [{ project: 'P', name: 'My assets', path: 'E:/Projects/Film B', create: false }])
++  assert.match(app.ui.content(), /目录尚不存在/)
++  app.ui.click('创建目录并保存'); await app.ui.flush()
++  assert.deepEqual(app.workspaceWrites().map(request => request.body.create), [false, true])
++  assert.equal(app.document.name, 'Film B')
++  assert.equal(app.projectSettingsOpenAtom.get(), false)
++  assert.deepEqual(app.events.map(event => ({ type: event.type, project: event.detail.project })), [{ type: 'cocanvas-workspace-changed', project: 'P' }])
++  assert(app.requests.every(request => request.path.startsWith('/comfyart/workbench/')), 'settings neither create nor rebind chats')
++})
++
++
++test('replacing the editor aborts an old workspace save and opens the current document title', async () => {
++  const app = await harness()
++  const pending = deferred()
++  app.server.save = () => pending.promise
++  app.ui.input('project-name', 'Stale draft')
++  app.ui.input('workspace-name', 'Old workspace')
++  app.ui.input('workspace-path', 'E:/Old')
++  app.ui.submit(); await app.ui.flush()
++  const replacement = { name: 'Replacement title' }
++  const replacementEditor = { getDocumentSettings: () => replacement, updateDocumentSettings: value => Object.assign(replacement, value) }
++  app.ui.render({ ...app.props, editor: replacementEditor })
++  await app.ui.flush()
++  assert.equal(app.workspaceWrites()[0].signal.aborted, true)
++  assert.equal(app.ui.nodes().find(node => node.props?.name === 'project-name').props.value, 'Replacement title')
++  pending.resolve(Response.json({ saved: true })); await app.ui.flush()
++  assert.equal(app.document.name, 'Original title')
++  assert.equal(replacement.name, 'Replacement title')
++  assert.equal(app.projectSettingsOpenAtom.get(), true)
++  assert.equal(app.events.length, 0)
++})
++
++
++test('editing any draft field discards the old directory creation confirmation', async t => {
++  for (const [field, value] of [['project-name', 'Revised title'], ['workspace-name', 'Revised workspace'], ['workspace-path', 'E:/Revised']]) await t.test(field, async () => {
++    const app = await harness()
++    app.server.save = async () => Response.json({ needs_confirmation: true })
++    app.ui.input('workspace-name', 'Assets')
++    app.ui.input('workspace-path', 'E:/Missing')
++    app.ui.submit(); await app.ui.flush()
++    assert.match(app.ui.content(), /目录尚不存在/)
++    app.ui.input(field, value)
++    assert(!app.ui.content().includes('目录尚不存在'))
++    app.ui.submit(); await app.ui.flush()
++    assert.deepEqual(app.workspaceWrites().map(request => request.body.create), [false, false])
++    assert.equal(app.document.name, 'Original title')
++  })
++})
++
++test('canceling a draft or directory confirmation performs no project or workspace write', async () => {
++  const app = await harness()
++  app.ui.input('project-name', 'Canceled title')
++  app.ui.input('workspace-name', 'Canceled workspace')
++  app.ui.input('workspace-path', 'E:/Canceled')
++  app.ui.click('取消'); await app.ui.flush()
++  assert.equal(app.document.name, 'Original title')
++  assert.deepEqual(app.counts(), { updates: 0, flushes: 0 })
++  assert.equal(app.workspaceWrites().length, 0)
++  assert.equal(app.events.length, 0)
++  assert.equal(app.projectSettingsOpenAtom.get(), false)
++
++  app.projectSettingsOpenAtom.set(true); app.ui.render(); await app.ui.flush()
++  app.server.save = async () => Response.json({ needs_confirmation: true })
++  app.ui.input('workspace-name', 'Assets'); app.ui.input('workspace-path', 'E:/Missing')
++  app.ui.submit(); await app.ui.flush()
++  app.ui.click('取消创建'); await app.ui.flush()
++  assert.deepEqual(app.workspaceWrites().map(request => request.body.create), [false])
++  assert.equal(app.document.name, 'Original title')
++  assert(!app.ui.content().includes('目录尚不存在'))
++})
++
++test('closing during a workspace request aborts it and a late success cannot rename or close a reopened dialog', async () => {
++  const app = await harness()
++  const pending = deferred()
++  app.server.save = () => pending.promise
++  app.ui.input('project-name', 'Stale title'); app.ui.input('workspace-name', 'Assets'); app.ui.input('workspace-path', 'E:/Assets')
++  app.ui.submit(); await app.ui.flush()
++  app.ui.click('取消'); await app.ui.flush()
++  assert.equal(app.workspaceWrites()[0].signal.aborted, true)
++  app.projectSettingsOpenAtom.set(true); app.ui.render(); await app.ui.flush()
++  app.ui.input('project-name', 'Fresh draft')
++  pending.resolve(Response.json({ saved: true })); await app.ui.flush()
++  assert.equal(app.document.name, 'Original title')
++  assert.deepEqual(app.counts(), { updates: 0, flushes: 0 })
++  assert.equal(app.projectSettingsOpenAtom.get(), true)
++  assert.equal(app.ui.nodes().find(node => node.props?.name === 'project-name').props.value, 'Fresh draft')
++  assert.equal(app.events.length, 0)
++})
++
++test('changing projects ignores a late success from the previous project', async () => {
++  const app = await harness()
++  const pending = deferred()
++  app.server.save = () => pending.promise
++  app.ui.input('workspace-name', 'Old assets'); app.ui.input('workspace-path', 'E:/Old')
++  app.ui.submit(); await app.ui.flush()
++  const nextDocument = { name: 'Next project' }
++  const nextEditor = { getDocumentSettings: () => nextDocument, updateDocumentSettings: value => Object.assign(nextDocument, value) }
++  app.server.read = async () => Response.json({ ...app.state, project: 'Q', workspace: { name: 'Next assets', path: 'E:/Next', chosen: true, exists: true } })
++  app.ui.render({ ...app.props, editor: nextEditor, projectId: 'Q' }); await app.ui.flush()
++  pending.resolve(Response.json({ saved: true })); await app.ui.flush()
++  assert.equal(app.workspaceWrites()[0].signal.aborted, true)
++  assert.equal(app.document.name, 'Original title')
++  assert.equal(nextDocument.name, 'Next project')
++  assert.equal(app.ui.nodes().find(node => node.props?.name === 'workspace-path').props.value, 'E:/Next')
++  assert.equal(app.projectSettingsOpenAtom.get(), true)
++  assert.equal(app.events.length, 0)
++})
++
++test('late project reads after closing cannot overwrite a newly opened draft', async () => {
++  const app = await harness()
++  app.ui.click('取消'); await app.ui.flush()
++  const pending = deferred()
++  app.server.read = () => pending.promise
++  app.projectSettingsOpenAtom.set(true); app.ui.render(); await app.ui.flush()
++  const staleRead = app.requests.at(-1)
++  app.ui.click('取消'); await app.ui.flush()
++  assert.equal(staleRead.signal.aborted, true)
++  app.server.read = async () => Response.json({ ...app.state, workspace: { name: 'Fresh assets', path: 'E:/Fresh', exists: true, chosen: true } })
++  app.projectSettingsOpenAtom.set(true); app.ui.render(); await app.ui.flush()
++  pending.resolve(Response.json({ ...app.state, workspace: { name: 'Stale assets', path: 'E:/Stale', exists: true, chosen: true } })); await app.ui.flush()
++  assert.equal(app.ui.nodes().find(node => node.props?.name === 'workspace-name').props.value, 'Fresh assets')
++  assert.equal(app.projectSettingsOpenAtom.get(), true)
++  assert.equal(app.errors.length, 0)
++  assert.equal(app.workspaceWrites().length, 0)
++})
++
++test('backend field errors stay visible and do not rename the project', async () => {
++  const app = await harness()
++  app.server.save = async () => Response.json({ error: '工作区路径必须是绝对路径。' }, { status: 400 })
++  app.ui.input('project-name', 'New title'); app.ui.input('workspace-name', 'Assets'); app.ui.input('workspace-path', 'relative/path')
++  app.ui.submit(); await app.ui.flush()
++  assert.match(app.ui.content(), /工作区路径必须是绝对路径/)
++  assert.equal(app.errors.at(-1), '工作区路径必须是绝对路径。')
++  assert.equal(app.projectSettingsOpenAtom.get(), true)
++  assert.equal(app.document.name, 'Original title')
++  assert.deepEqual(app.counts(), { updates: 0, flushes: 0 })
++})
++
++test('partial workspace choices fail visibly before any workspace write', async () => {
++  const app = await harness()
++  app.ui.input('project-name', 'New title'); app.ui.input('workspace-name', 'Assets')
++  app.ui.submit(); await app.ui.flush()
++  assert.match(app.ui.content(), /工作区名称和绝对目录/)
++  assert.equal(app.workspaceWrites().length, 0)
++  assert.equal(app.document.name, 'Original title')
++  assert.equal(app.projectSettingsOpenAtom.get(), true)
++})
++
++test('an existing workspace is read and accepted without altering already-bound sessions', async () => {
++  const app = await harness({ workspace: { name: 'Existing assets', path: 'E:/Existing', exists: true, chosen: true } })
++  assert.equal(app.ui.nodes().find(node => node.props?.name === 'workspace-name').props.value, 'Existing assets')
++  app.ui.input('project-name', 'Renamed project')
++  app.ui.submit(); await app.ui.flush()
++  assert.deepEqual(app.workspaceWrites().map(request => request.body), [{ project: 'P', name: 'Existing assets', path: 'E:/Existing', create: false }])
++  assert.equal(app.document.name, 'Renamed project')
++  assert.equal(app.projectSettingsOpenAtom.get(), false)
++  assert(app.requests.every(request => request.path.startsWith('/comfyart/workbench/')))
++})
++
++test('autosave state errors keep the dialog open until a successful retry', async () => {
++  const app = await harness()
++  app.saveStateAtom.set({ state: 'error', error: 'Project storage is offline' })
++  app.ui.input('project-name', 'Retry title')
++  app.ui.submit(); await app.ui.flush()
++  assert.equal(app.projectSettingsOpenAtom.get(), true)
++  assert.match(app.ui.content(), /Project storage is offline/)
++  assert.equal(app.errors.at(-1), 'Project storage is offline')
++  app.saveStateAtom.set({ state: 'saved' })
++  app.ui.submit(); await app.ui.flush()
++  assert.equal(app.projectSettingsOpenAtom.get(), false)
++  assert.equal(app.document.name, 'Retry title')
++})
++
++test('read errors are visible but title-only save preserves the unknown workspace binding', async () => {
++  const app = await harness()
++  app.ui.click('取消'); await app.ui.flush()
++  app.server.read = async () => Response.json({ error: 'Workspace read failed' }, { status: 503 })
++  app.projectSettingsOpenAtom.set(true); app.ui.render(); await app.ui.flush()
++  assert.match(app.ui.content(), /Workspace read failed/)
++  app.ui.input('project-name', 'Offline title')
++  const pending = deferred()
++  app.server.flush = () => pending.promise
++  app.ui.submit(); await app.ui.flush()
++  const retry = app.ui.nodes().find(node => node.type === 'button' && text(node) === '重新读取工作区')
++  assert.equal(retry.props.disabled, true, 'retry cannot invalidate an in-progress project save')
++  pending.resolve(); await app.ui.flush()
++  assert.equal(app.projectSettingsOpenAtom.get(), false)
++  assert.equal(app.document.name, 'Offline title')
++  assert.equal(app.workspaceWrites().length, 0)
++})
+--- /dev/null
 +++ b/tests/run_workbench_reference_api.py
 @@ -0,0 +1,4 @@
 +"""Run the HTTP reference-context integration with the existing Python runtime."""
 +from pathlib import Path
 +import runpy
 +runpy.run_path(str(Path(__file__).with_name('test_workbench_reference_context.py')), run_name='__main__')
+--- a/tests/test_bot_api.py
++++ b/tests/test_bot_api.py
+@@ -20,7 +20,15 @@
+ 
+ async def test_everything_is_off_by_default(bot_client):
+     write_settings(**{"enable-mcp": False, "enable-bot": False})
+-    assert (await (await bot_client.get("/comfyart/bot/status")).json()) == {"enabled": False, "user": "default", "providers": []}
++    status = await (await bot_client.get("/comfyart/bot/status")).json()
++    assert status["enabled"] is False
++    assert status["agent_enabled"] is False
++    assert status["mcp_enabled"] is False
++    assert status["agent_ready"] is False
++    assert status["user"] == "default"
++    assert status["providers"]  # detection stays visible while saved activation is off
++    assert status["settings"]["enable-mcp"] is False
++    assert status["settings"]["enable-bot"] is False
+     resp = await bot_client.post("/comfyart/bot/chats", json={"project": "p", "provider": "codex"})
+     assert resp.status == 403
+     assert (await bot_client.post("/comfyart/bot/complete", json={"text": "hi"})).status == 403
 --- /dev/null
 +++ b/tests/test_workbench_reference_context.py
 @@ -0,0 +1,180 @@
@@ -4106,7 +5249,7 @@
 +    unittest.main()
 --- /dev/null
 +++ b/tests/test_workbench_state.py
-@@ -0,0 +1,556 @@
+@@ -0,0 +1,581 @@
 +"""Model-free workbench HTTP/store tests, runnable with plain unittest.
 +
 +Only folder_paths and PromptServer are host adapters. The routes receive real
@@ -4144,6 +5287,7 @@
 +    bot.get_provider = lambda _name: None
 +    folders = types.ModuleType("folder_paths")
 +    folders.get_user_directory = lambda: str(Path(tempfile.gettempdir()) / "unused-workbench-host")
++    folders.get_system_user_directory = lambda name: str(Path(folders.get_user_directory()) / ("__" + name))
 +
 +    class UserManager:
 +        def get_request_user_id(self, request):
@@ -4162,10 +5306,12 @@
 +    with patch.dict(sys.modules, {"folder_paths": folders, "server": server}):
 +        state = importlib.import_module(prefix + ".api.workbench_state")
 +        agents = importlib.import_module(prefix + ".bot.agents")
-+    return state, agents, folders
++        settings = importlib.import_module(prefix + ".api.settings")
++        registry = importlib.import_module(prefix + ".bot.providers")
++    return state, agents, folders, settings, registry
 +
 +
-+state, agents, host_folders = load_subject()
++state, agents, host_folders, host_settings, host_registry = load_subject()
 +
 +
 +class WorkbenchStateTests(unittest.IsolatedAsyncioTestCase):
@@ -4228,10 +5374,6 @@
 +        self.assertFalse(self.user_root.exists())
 +
 +    def install_offline_state(self):
-+        async def list_agents(_get_provider):
-+            return [{"id": "dsh-workbench", "available": False, "chat_supported": False,
-+                     "installed": False, "probe": "not_registered"}]
-+
 +        async def probe_backend(url):
 +            return {"url": url, "reachable": False, "version": "", "detail": "offline fixture"}
 +
@@ -4239,9 +5381,9 @@
 +            warnings.simplefilter("ignore")
 +            self.app[state.BACKEND_PROBE_KEY] = probe_backend
 +            self.app[state.COMFY_URL_KEY] = "http://127.0.0.1:9123"
-+        catalog_patch = patch.object(state.agent_catalog, "list_agents", list_agents)
-+        catalog_patch.start()
-+        self.addCleanup(catalog_patch.stop)
++        registry_patch = patch.dict(host_registry._REGISTRY, {}, clear=True)
++        registry_patch.start()
++        self.addCleanup(registry_patch.stop)
 +
 +    async def get_state(self, project="project-a", user="default"):
 +        return await self.client.get("/comfyart/workbench/state",
@@ -4434,28 +5576,54 @@
 +        self.assertFalse(body["agent_ready"])
 +        self.assertEqual(body["default_agent"], "")
 +        self.assertEqual(set(body), {"user", "project", "agents", "agent_ready",
-+                                     "default_agent", "backend", "workspace"})
++                                     "default_agent", "backend", "workspace", "providers", "settings",
++                                     "enabled", "agent_enabled", "mcp_enabled", "connection_ready",
++                                     "selected_provider", "diagnostics"})
++        self.assertFalse(body["agent_enabled"])
++        self.assertFalse(body["mcp_enabled"])
++        self.assertEqual(body["agents"], body["providers"])
 +        self.assertEqual(body["workspace"], {"name": "", "path": "", "exists": False, "chosen": False})
 +
 +    async def test_agent_ready_requires_an_available_chat_transport(self):
-+        async def rows(_get_provider):
-+            return [
-+                {"id": "dsh-workbench", "available": True, "chat_supported": True},
-+                {"id": "codex-cli", "available": True, "chat_supported": False},
-+            ]
++        registry = host_registry
++        settings = host_settings
 +
-+        with patch.object(state.agent_catalog, "list_agents", rows):
-+            body = await (await self.get_state()).json()
++        class Native:
++            id = "dsh-workbench"
++            label = "Native fixture"
++            supports_branch = False
++            available = True
++            def capabilities(self):
++                return registry.ProviderCaps()
++            async def probe(self):
++                return registry.ProviderStatus(available=self.available)
++            async def list_models(self):
++                return ["native-model"]
++            def model_options(self):
++                return []
++            async def send(self, *_args):
++                raise AssertionError("state must not send a turn")
++            async def stop(self, *_args):
++                raise AssertionError("state must not stop an Agent")
++
++        native = Native()
++        registry.register_provider(native)
++        body = await (await self.get_state()).json()
++        self.assertFalse(body["agent_ready"])
++        self.assertTrue(body["connection_ready"])
++        values = settings.all_settings()
++        values.update({"enable-mcp": True, "enable-bot": True, "bot-provider": "dsh-workbench"})
++        settings.write_json(settings._file(), values)
++        body = await (await self.get_state()).json()
 +        self.assertTrue(body["agent_ready"])
++        self.assertEqual(body["selected_provider"], "dsh-workbench")
 +        self.assertEqual(body["default_agent"], "dsh-workbench")
 +
-+        async def detected_only(_get_provider):
-+            return [{"id": "dsh-workbench", "available": False, "chat_supported": True},
-+                    {"id": "codex-cli", "available": False, "chat_supported": False}]
-+
-+        with patch.object(state.agent_catalog, "list_agents", detected_only):
-+            body = await (await self.get_state()).json()
++        native.available = False
++        body = await (await self.get_state()).json()
 +        self.assertFalse(body["agent_ready"])
++        self.assertFalse(body["connection_ready"])
++        self.assertEqual(body["selected_provider"], "dsh-workbench")
 +        self.assertEqual(body["default_agent"], "")
 +
 +    async def test_state_document_from_another_user_is_not_trusted(self):
@@ -4665,7 +5833,7 @@
 +        unittest.main(verbosity=2)
 --- /dev/null
 +++ b/tests/workbench-assistant.test.mjs
-@@ -0,0 +1,371 @@
+@@ -0,0 +1,419 @@
 +import assert from 'node:assert/strict'
 +import { readFile } from 'node:fs/promises'
 +import test from 'node:test'
@@ -4692,8 +5860,9 @@
 +    const body = init.body ? JSON.parse(init.body) : undefined
 +    requests.push({ path, method: init.method ?? 'GET', body })
 +    let value = {}
-+    if (path === '/comfyart/bot/status') value = { enabled: true, user: 'me', providers: state.providers }
-+    else if (path === '/comfyart/settings') value = state.settings
++    if (path === '/comfyart/bot/status') value = { enabled: state.settings['enable-mcp'] !== false && state.settings['enable-bot'] !== false, user: 'me', providers: clone(state.providers), settings: clone(state.settings), mcp_enabled: state.settings['enable-mcp'] !== false, agent_enabled: state.settings['enable-bot'] !== false, selected_provider: state.settings['bot-provider'] || 'dsh-workbench', connection_ready: true }
++    else if (path === '/comfyart/settings') { if (init.method === 'PUT') state.settings = { ...state.settings, ...body }; value = state.settings }
++    else if (path === '/comfyart/bot/probe') value = { enabled: false, user:'me', providers: clone(state.providers), settings: { ...state.settings, ...body.settings }, scope:'draft' }
 +    else if (path.startsWith('/comfyart/bot/chats?')) value = { chats: state.chats }
 +    else if (path === '/comfyart/bot/chats' && init.method === 'POST') {
 +      const created = chat('new-dsh-' + (state.chats.length + 1), body.provider, body.project)
@@ -4780,6 +5949,53 @@
 +    get shape() { return shape }, writes, history,
 +  }
 +}
++
++test('saved Agent flags and selected provider are hydrated from the original status response together', async () => {
++  const h = await harness(); await h.ready()
++  h.state.settings = { 'enable-mcp': false, 'enable-bot': false, 'bot-provider': 'local-llm' }
++  await h.bot.loadProviders()
++  assert.equal(h.bot.botEnabledAtom.get(), false)
++  assert.equal(h.bot.settingsAtom.get()['enable-mcp'], false)
++  assert.equal(h.bot.selectedProviderId(), 'local-llm')
++  assert.equal(h.bot.providersAtom.get()[0].id, 'dsh-workbench')
++  assert.match(h.bot.dshConnectionIssue(), /启用|设置/)
++})
++
++test('saving original settings refreshes enabled state and provider/model selection without a page reload', async () => {
++  const h = await harness(); await h.ready()
++  await h.bot.saveSettings({ 'enable-mcp': false, 'enable-bot': false })
++  assert.equal(h.bot.botEnabledAtom.get(), false)
++  await h.bot.saveSettings({ 'enable-mcp': true, 'enable-bot': true, 'bot-provider': 'local-llm', 'bot-model-local-llm':'chosen-model' })
++  assert.equal(h.bot.botEnabledAtom.get(), true)
++  assert.equal(h.bot.selectedProviderId(), 'local-llm')
++  assert.equal(h.bot.settingsAtom.get()['bot-model-local-llm'], 'chosen-model')
++})
++
++test('an old disabled detection response cannot undo newly saved original activation', async () => {
++  const h = await harness(); await h.ready()
++  h.state.settings = { ...h.state.settings, 'enable-mcp':false,'enable-bot':false }
++  let release, entered
++  const gate = new Promise(resolve => { release=resolve })
++  const started = new Promise(resolve => { entered=resolve })
++  let paused=false
++  h.state.beforeResponse = async path => { if (path==='/comfyart/bot/status'&&!paused) { paused=true;entered();await gate } }
++  const stale = h.bot.loadProviders()
++  await started
++  await h.bot.saveSettings({'enable-mcp':true,'enable-bot':true})
++  release(); await stale
++  assert.equal(h.bot.botEnabledAtom.get(),true)
++  assert.equal(h.bot.settingsAtom.get()['enable-bot'],true)
++})
++
++test('probing an unsaved original settings draft does not mutate active settings', async () => {
++  const h = await harness(); await h.ready()
++  const before = clone(h.bot.settingsAtom.get())
++  const result = await h.bot.probeSettings({ 'bot-dsh-bridge-descriptor':'E:/new/bridge.json', 'enable-mcp':true, 'enable-bot':true })
++  assert.equal(result.scope, 'draft')
++  assert.equal(result.settings['bot-dsh-bridge-descriptor'], 'E:/new/bridge.json')
++  assert.deepEqual(h.bot.settingsAtom.get(), before)
++  assert.equal(h.requests.filter(r => r.path === '/comfyart/settings' && r.method === 'PUT').length, 0)
++})
 +
 +test('history snapshot arriving after websocket turn start never erases live messages or busy state', async () => {
 +  const h = await harness(); await h.ready()

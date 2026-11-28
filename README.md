@@ -25,14 +25,14 @@ python -m cocanvas --host 127.0.0.1 --port 8190 --data-dir .cocanvas --comfy-url
 
 - 不启动 DSH、ComfyUI 或其它智能体进程，只检测并提醒；你自己决定何时启动。
 - ComfyUI 离线时仍能编辑画布、保存项目、管理本地素材和选择工作区。生成相关请求返回明确的离线状态，不提交假任务。
-- 顶部“连接与工作区”里有连接事实、版本、重新检测入口与工作区表单。
+- 顶部只显示同一配置的连接摘要；真正的配置仍在原“Agent 设置”和项目标题旁“项目与工作区”里。
 - 默认只监听本机。生成后端用 `--comfy-url` 指定，离线不影响工作台启动。
 
 > 已修改的分支源码就在 [vendor/ComfyArt@2f7de453](vendor/ComfyArt@2f7de453/)。正常安装不要运行 [fetch_upstream.py](scripts/fetch_upstream.py) 覆盖它；该脚本只用于获取 hash 校验过的上游基线。
 
 ## 工作区由你定义
 
-输入名称和绝对目录，点“使用此工作区”。如果目录尚不存在，第一次只显示确认；点“创建目录并使用”才创建。修改输入后，旧确认自动失效。
+在原项目标题旁打开“项目与工作区”，分别填写项目名称、工作区名称和绝对目录。点“保存更改”时若目录不存在，先显示确认；点“创建目录并保存”才创建。修改任一输入都会废弃旧确认。
 
 选择按当前用户与项目保存。新建 DSH 对话会快照工作区名称和目录，桥在 DSH 中注册或复用真实 Workspace 并挂入该原生 Session。已有对话保持其原来的目录，不因项目更换工作区而被迁移。工作区是智能体的工作目录；项目数据库和素材仍由 `--data-dir` 管理。
 
@@ -42,7 +42,7 @@ python -m cocanvas --host 127.0.0.1 --port 8190 --data-dir .cocanvas --comfy-url
 
 DSH 运行时需要加载本仓库的 [原生桥](bridge/host.mjs)，安装方法和协议见 [桥文档](bridge/protocol.md)。桥在现有 DSH 进程内挂完整预设，再追加项目级 MCP；喜鹊等模型网关仍由 DSH 配置。
 
-先在共绘设置中显式启用 MCP 与智能体；默认不开启外部控制。
+在原“Agent 设置”中检测 DSH 桥描述文件、选择提供方与模型；未启用时也会列出检测目录。勾选 MCP 与 Agent 并保存后才激活；“检测草稿连接”不会保存或激活。保存后原侧栏、模型选择和摘要自动同步。
 
 独立工作台默认 8190 端口；DSH 桥的 `mcpOrigins` 需显式允许 `http://127.0.0.1:8190`。桥更新后由你手动重启 DSH。旧版桥会提示待更新，不会把“仅设置 cwd”伪装为已完成工作区注册。
 
@@ -74,7 +74,7 @@ python scripts/install_assets.py --base-url http://127.0.0.1:8190 --project PROJ
 ```bash
 python -m unittest discover -s tests -p "test_standalone*.py"
 python tests/test_chat_workspaces.py
-python tests/test_native_chat_api.py
+python -m unittest discover -s tests -p test_native_chat_api.py
 python tests/test_workbench_dsh.py
 node --test bridge/host.test.mjs
 cd vendor/ComfyArt@2f7de453

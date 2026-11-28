@@ -11,6 +11,7 @@ import { Icons } from './icons'
 import { memoryOpenAtom } from './MemoryDialog'
 import { workflowsOpenAtom } from './WorkflowsDialog'
 import { Popover } from './Popover'
+import { projectSettingsOpenAtom } from './ProjectSettings'
 import { t } from '../i18n'
 import { isEnter } from './keys'
 
@@ -49,6 +50,7 @@ export function ProjectHeader({ editor, projectId, children }: { editor: Editor;
           <Item close={close} icon={Icons.home} label={t('home.home')} run={() => openView('home')} />
           <Item close={close} icon={Icons.folder} label={t('home.projectLibrary')} run={() => openView('projects')} />
           <Item close={close} icon={Icons.exit} label={t('home.backToComfyUI')} run={() => void saveNow().then(() => location.assign('/'))} />
+          <Item close={close} icon={Icons.settings} label="项目与工作区" run={() => projectSettingsOpenAtom.set(true)} />
           <Item close={close} icon={Icons.plus} label={t('projectHeader.newProject')} run={() => newProject()} />
           <Item close={close} icon={Icons.page} label={t('projectHeader.duplicateProject')} run={() => void saveNow().then(() => duplicateProject(projectId)).then(openProject)} />
           <Item close={close} icon={Icons.trash} label={t('home.deleteCurrentProject')} danger run={() => confirmDelete([projectId], () => openView('projects'))} />
@@ -91,6 +93,7 @@ export function ProjectHeader({ editor, projectId, children }: { editor: Editor;
         }}
       />
       <SaveStatus />
+      <button type="button" className="ca-head__settings" title="项目与工作区" aria-haspopup="dialog" onClick={() => projectSettingsOpenAtom.set(true)}><span className="ca-icon" aria-hidden="true">{Icons.folder}</span>项目与工作区</button>
       {children}
     </div>
   )

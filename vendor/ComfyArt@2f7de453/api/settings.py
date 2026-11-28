@@ -1,4 +1,6 @@
 import ipaddress
+from contextvars import ContextVar
+from typing import Optional
 
 from aiohttp import web
 
@@ -40,13 +42,45 @@ def _file() -> str:
     return app_path("settings.json")
 
 
+DRAFT_SETTINGS: ContextVar[Optional[dict]] = ContextVar("comfyart_draft_settings", default=None)
+
+
 def all_settings() -> dict:
     saved = read_json(_file(), {})
-    return {k: saved.get(k, default) for k, default in SETTINGS_SPEC.items()}
+    values = {k: saved.get(k, default) for k, default in SETTINGS_SPEC.items()}
+    draft = DRAFT_SETTINGS.get()
+    if draft:
+        values.update({k: value for k, value in draft.items() if k in SETTINGS_SPEC})
+    return values
 
 
 def get_setting(key: str):
+    draft = DRAFT_SETTINGS.get()
+    if draft and key in draft:
+        return draft[key]
     return all_settings()[key]
+
+
+def validate_draft(values: dict) -> None:
+    """Reject the same shapes PUT /settings would reject, before any probe runs."""
+    unknown = [key for key in values if key not in SETTINGS_SPEC]
+    if unknown:
+        raise ValueError("unknown settings: " + ", ".join(unknown))
+    for key, value in values.items():
+        if type(value) is not type(SETTINGS_SPEC[key]):
+            raise ValueError(key + " must be a " + type(SETTINGS_SPEC[key]).__name__)
+        if key in CHOICES and value not in CHOICES[key]:
+            raise ValueError(key + " must be one of " + ", ".join(CHOICES[key]))
+
+
+def local_only_error(request: web.Request, values: dict, current: dict) -> Optional[web.Response]:
+    """Keep descriptor/command/activation drafts under the original settings rule."""
+    if not ipaddress.ip_address(request.remote).is_loopback:
+        blocked = [key for key in LOCAL_ONLY if key in values and values[key] != current[key]]
+        if blocked:
+            return error(", ".join(blocked) +
+                         " can only be changed from the machine running ComfyUI", 403)
+    return None
 
 
 def mcp_enabled() -> bool:
@@ -69,19 +103,14 @@ async def get_settings(_request: web.Request) -> web.Response:
 @routes.put("/comfyart/settings")
 async def put_settings(request: web.Request) -> web.Response:
     body = await json_body(request)
-    unknown = [k for k in body if k not in SETTINGS_SPEC]
-    if unknown:
-        return error(f"unknown settings: {', '.join(unknown)}", 400)
-    for key, value in body.items():
-        if type(value) is not type(SETTINGS_SPEC[key]):
-            return error(f"{key} must be a {type(SETTINGS_SPEC[key]).__name__}", 400)
-        if key in CHOICES and value not in CHOICES[key]:
-            return error(f"{key} must be one of {', '.join(CHOICES[key])}", 400)
+    try:
+        validate_draft(body)
+    except ValueError as exc:
+        return error(str(exc), 400)
     current = all_settings()
-    if not ipaddress.ip_address(request.remote).is_loopback:
-        blocked = [k for k in LOCAL_ONLY if k in body and body[k] != current[k]]
-        if blocked:
-            return error(f"{', '.join(blocked)} can only be changed from the machine running ComfyUI", 403)
+    blocked = local_only_error(request, body, current)
+    if blocked is not None:
+        return blocked
     current.update(body)
     write_json(_file(), current)
     return web.json_response(current)

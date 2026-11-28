@@ -37,8 +37,9 @@ export interface BotUsage { input_tokens?: number; output_tokens?: number; cache
 export interface BotMessage { id: string; chat_id: string; parent_id: string | null; role: 'user' | 'assistant'; blocks: BotBlock[]; status: string; usage: BotUsage | null; created_at: number }
 export interface BotChat { id: string; user: string; project: string; title: string; provider: string; run_mode: 'auto' | 'ask'; pinned: boolean; archived: boolean; busy?: boolean; created_at: number; updated_at: number }
 export interface ModelOption { value: string; label: string; group: string }
-export interface ProviderInfo { id: string; label: string; available: boolean; version: string; detail: string; logged_in: boolean | null; stateful: boolean; attachments: boolean; reference_context?: boolean; branch: boolean; models: string[]; model_options?: ModelOption[] }
+export interface ProviderInfo { installed?: boolean; chat_supported?: boolean; probe?: string; id: string; label: string; available: boolean; version: string; detail: string; logged_in: boolean | null; stateful: boolean; attachments: boolean; reference_context?: boolean; branch: boolean; models: string[]; model_options?: ModelOption[] }
 export type BotSettings = Record<string, string | boolean | number>
+export interface BotConfiguration { enabled: boolean; user: string; providers: ProviderInfo[]; settings?: BotSettings; mcp_enabled?: boolean; agent_enabled?: boolean; connection_ready?: boolean; agent_ready?: boolean; selected_provider?: string; default_agent?: string; scope?: string; diagnostics?: { setting?: string; code?: string; message?: string }[] }
 
 export const TOOL_LABELS: Record<string, string> = {
   ToolSearch: t('bot.findTools'),
@@ -94,6 +95,7 @@ export const toolName = (name = '') => name.replace(/^mcp__\w+__/, '')
 export const toolLabel = (name?: string) => TOOL_LABELS[toolName(name)] ?? toolName(name)
 
 export const providersAtom = atom<ProviderInfo[]>('bot providers', [])
+export const botConfigurationAtom = atom<BotConfiguration | null>('saved Agent configuration and detection', null)
 export const botEnabledAtom = atom<boolean | null>('bot enabled', null)
 export const settingsAtom = atom<BotSettings>('bot settings', {})
 export const chatsAtom = atom<BotChat[]>('bot chats', [])
@@ -106,6 +108,7 @@ export const dshSessionAtom = atom<{ chatId: string; projectId: string; newSessi
 let project = ''
 let me = ''
 let chatReadEpoch = 0
+let configurationReadEpoch = 0
 const chatActivity = new Map<string, number>()
 
 async function json<T>(path: string, init?: RequestInit): Promise<T> {
@@ -118,16 +121,26 @@ async function json<T>(path: string, init?: RequestInit): Promise<T> {
 const send = (body: unknown, method = 'POST'): RequestInit => ({ method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
 
 export async function loadProviders() {
-  const status = await json<{ enabled: boolean; user: string; providers: ProviderInfo[] }>('/comfyart/bot/status')
+  const epoch = ++configurationReadEpoch
+  const status = await json<BotConfiguration>('/comfyart/bot/status', { cache: 'no-store' })
+  if (epoch !== configurationReadEpoch) return
   me = status.user
+  if (status.settings) applySettings(status.settings)
+  botConfigurationAtom.set(status)
   botEnabledAtom.set(status.enabled)
   providersAtom.set(status.providers)
+}
+
+/** Read a draft through the original configuration seam without saving or activating it. */
+export async function probeSettings(settings: BotSettings): Promise<BotConfiguration> {
+  return json<BotConfiguration>('/comfyart/bot/probe', send({ settings }))
 }
 
 function applySettings(settings: BotSettings) {
   setCloud(settings['generation-backend'] === 'cloud')
   setTarget(String(settings['generation-target'] ?? 'auto'))
   settingsAtom.set(settings)
+  if (!currentChat()) newProviderAtom.set(String(settings['bot-provider'] || DSH_PROVIDER))
 }
 
 export async function loadSettings() {
@@ -135,7 +148,10 @@ export async function loadSettings() {
 }
 
 export async function saveSettings(patch: BotSettings) {
+  configurationReadEpoch++
   applySettings(await json<BotSettings>('/comfyart/settings', send(patch, 'PUT')))
+  await loadProviders()
+  if (typeof window.dispatchEvent === 'function' && typeof CustomEvent !== 'undefined') window.dispatchEvent(new CustomEvent('cocanvas-configuration-changed'))
 }
 
 export const DSH_PROVIDER = 'dsh-workbench'
@@ -174,10 +190,13 @@ export async function loadDshProjectSkills(chatId: string, expectedProject = pro
 export const REFERENCE_CONTEXT_NOTICE = '画布引用仅传递名称、shape ID 和 URL 元数据，不是二进制附件。助手需用项目 MCP view_canvas / view_video 查看素材。'
 
 export function dshConnectionIssue(): string | null {
+  if (botEnabledAtom.get() === false) return '项目助手尚未启用，请在原 Agent 设置中启用 MCP 与 Agent 并保存。'
   const provider = providersAtom.get().find((p) => p.id === DSH_PROVIDER)
-  return botEnabledAtom.get() === false || !provider?.available
-    ? 'DSH 连接模块未就绪，请检查项目助手连接；此次任务未发送。'
-    : null
+  if (!provider?.available) return 'DSH 连接模块未就绪，请检查项目助手连接；此次任务未发送。' + (provider?.detail ? ' ' + provider.detail : '')
+  const config = botConfigurationAtom.get()
+  const modelIssue = config?.selected_provider === DSH_PROVIDER && config.diagnostics?.find(d => d.code === 'stale_model')
+  if (modelIssue) return '当前模型不在 DSH 检测目录中，请在 Agent 设置重新选择；不会静默换模型。'
+  return null
 }
 
 function requireDshConnection() {
@@ -389,8 +408,9 @@ function watchDirectTasks() {
 }
 
 export async function refreshBot() {
-  await Promise.all([loadProviders(), loadSettings()])
-  if (botEnabledAtom.get()) await loadChats()
+  await loadProviders()
+  if (!botConfigurationAtom.get()?.settings) await loadSettings()
+  if (botEnabledAtom.get() && project) await loadChats()
   else chatsAtom.set([])
 }
 

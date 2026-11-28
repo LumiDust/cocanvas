@@ -16,9 +16,8 @@ from typing import Any, Callable
 
 from aiohttp import ClientSession, web
 
-from ..bot import get_provider
-from ..bot import agents as agent_catalog
 from ..bot import workspace_store
+from .agent_configuration import collect_agent_configuration
 from ._common import bad_request, error, json_body, request_user, routes
 
 DEFAULT_COMFY = os.environ.get("COMFY_URL", "http://127.0.0.1:8188")
@@ -77,8 +76,7 @@ def _normalize_backend(url: str, result: Any) -> dict[str, Any]:
 async def workbench_state(request: web.Request) -> web.Response:
     user = request_user(request)
     project = request.query.get("project", "")
-    rows = await agent_catalog.list_agents(get_provider)
-    chat_ready = [row for row in rows if row.get("available") and row.get("chat_supported")]
+    configuration = await collect_agent_configuration()
 
     backend_url = _backend_url(request)
     probe = request.app.get(BACKEND_PROBE_KEY, probe_backend)
@@ -90,9 +88,8 @@ async def workbench_state(request: web.Request) -> web.Response:
     return web.json_response({
         "user": user,
         "project": project,
-        "agents": rows,
-        "agent_ready": bool(chat_ready),
-        "default_agent": chat_ready[0]["id"] if chat_ready else "",
+        **configuration,
+        "agents": configuration["providers"],
         "backend": backend,
         "workspace": workspace_store.get_workspace(project, user),
     })

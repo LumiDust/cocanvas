@@ -6,7 +6,7 @@
 
 [运行时探测](../vendor/ComfyArt@2f7de453/bot/agents.py) 区分 installed、chat_supported、available。DSH 通过本机命名管道读取 hello；Codex/Claude 只执行固定 --version 探测，不启动 app-server，不宣称已经能聊天。
 
-[状态接口](../vendor/ComfyArt@2f7de453/api/workbench_state.py) 一次返回工作区、智能体事实和 ComfyUI 可达性。生成 URL 来自 host app 配置，而不是硬编码本机安装路径。顶部 [连接栏](../vendor/ComfyArt@2f7de453/src/ui/WorkbenchBar.tsx) 允许重新检测和用户自定义工作区，离线时仍保留画布编辑。
+[状态接口](../vendor/ComfyArt@2f7de453/api/workbench_state.py) 一次返回工作区、智能体事实和 ComfyUI 可达性。生成 URL 来自 host app 配置，而不是硬编码本机安装路径。顶部 [连接栏](../vendor/ComfyArt@2f7de453/src/ui/WorkbenchBar.tsx) 只读显示来自原 Agent 配置的启用/连接事实，并跳转原 Agent 设置或原项目设置；离线时仍保留画布编辑。
 
 ## 独立存储与代理
 

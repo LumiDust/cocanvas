@@ -18,3 +18,9 @@
 - P1：HTTP原生历史读在await期间有WS新回合，会覆盖busy与streaming消息。已以最终DB/ACTIVE重校验+前端per-chat activity epoch修复；HTTP真实fixture+前端deferred snapshot红绿验证。
 - P2：原生history仅筛event.type会暴露model-only的surfaceOp=replace压缩摘要；限定append-human transcript，已修复并经append/replace红绿回归。
 - 浏览器交互13项通过（新增首页检测）（独立8190、后端不可达）：确认前不绑定、改输入废弃确认、确认创建、MCP离线编辑、保存重载，/prompt=0。headless截图表面黑屏，改用独立普通浏览器视觉检查，交互数据与图片证据分开记录。
+
+## 原页面配置适配（用户两张截图，2026-11-29）
+- 实测原 settings 保存 enable-mcp=false/enable-bot=false；原bot/status早退返回providers=[]，新增state却独立probe桥并agent_ready=true。这是两套业务事实，不是用户路径配置失误。
+- 修复 seam：原bot/status、draft probe、workbench/state和agents统一collector；前端loadProviders同时hydrate settings/providers，保存后刷新同一snapshot，原BotSettings接DSH描述文件/原提供方模型和未保存草稿检测。
+- 顶部原“连接与工作区”可编辑浮层已移除，改只读摘要打开原Agent设置/原项目设置；工作区加入ProjectHeader单挂Modal，项目名称与工作区名称各自持久化。
+- 新增前端原入口3个RED已GREEN，并补迟到disabled检测不得覆盖新保存激活回归。首页原Agent设置之前只有触发器而未挂Modal，已补同原有组件与错误展示。

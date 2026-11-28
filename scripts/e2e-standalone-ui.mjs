@@ -25,7 +25,7 @@ try{
  browser=await connect((await (await fetch(cdp+'/json/version')).json()).webSocketDebuggerUrl)
  target=(await browser.send('Target.createTarget',{url:'about:blank',background:true})).targetId
  page=await connect((await (await fetch(cdp+'/json/list')).json()).find(t=>t.id===target).webSocketDebuggerUrl)
- page.on=m=>{if(m.method==='Runtime.exceptionThrown')receipt.errors.push(m.params.exceptionDetails.text);if(m.method==='Network.requestWillBeSent'){const r=m.params.request;if(r.method==='POST'&&/\/prompt$/.test(new URL(r.url).pathname))receipt.promptRequests++;if(r.method==='POST'&&r.url.includes('/workbench/workspace'))receipt.workspacePosts.push(JSON.parse(r.postData||'{}'))}}
+ page.on=m=>{if(m.method==='Runtime.exceptionThrown')receipt.errors.push(m.params.exceptionDetails.exception?.description||m.params.exceptionDetails.text);if(m.method==='Network.requestWillBeSent'){const r=m.params.request;if(r.method==='POST'&&/\/prompt$/.test(new URL(r.url).pathname))receipt.promptRequests++;if(r.method==='POST'&&r.url.includes('/workbench/workspace'))receipt.workspacePosts.push(JSON.parse(r.postData||'{}'))}}
  await page.send('Page.enable');await page.send('Runtime.enable');await page.send('Network.enable');await page.send('Network.setCacheDisabled',{cacheDisabled:true})
  await page.send('Emulation.setDeviceMetricsOverride',{width:1440,height:1000,deviceScaleFactor:1,mobile:false});await page.send('Page.bringToFront')
  await page.send('Page.navigate',{url:origin+'/comfyart/'})
@@ -35,19 +35,18 @@ try{
  await wait('document.querySelector(".tl-container")&&document.querySelector(".cc-connections")','offline canvas')
  const facts=await request('/api/comfyart/workbench/state?project='+project)
  check('generation-backend-offline',!facts.backend.reachable)
- await click('连接与工作区');await wait('document.querySelector(".cc-connections__runtimes")?.innerText.includes("待适配")','installed CLI marked as pending adapter')
+ await ev('document.querySelector(".ca-head__settings").click()');await wait('document.querySelector(".ca-project-settings [name=workspace-path]")&&!document.querySelector(".ca-project-settings [name=workspace-path]").disabled','original project workspace dialog')
  await set('workspace-name','离线短片');await set('workspace-path',workspace+'/'+project)
- await click('使用此工作区');await wait('document.querySelector(".cc-connections__confirmation")','creation confirmation')
+ await click('保存更改');await wait('document.querySelector(".ca-project-settings__confirmation")','creation confirmation')
  check('not-bound-before-confirmation',!(await request('/api/comfyart/workbench/state?project='+project)).workspace.chosen)
  await set('workspace-name','离线短片新名称')
- check('editing-invalidates-confirmation',!await ev('!!document.querySelector(".cc-connections__confirmation")'))
- await click('使用此工作区');await wait('document.querySelector(".cc-connections__confirmation")','new confirmation')
- await click('创建目录并使用');await wait('document.querySelector(".cc-connections__notice")?.textContent.includes("已保存工作区")','workspace stored')
+ check('editing-invalidates-confirmation',!await ev('!!document.querySelector(".ca-project-settings__confirmation")'))
+ await click('保存更改');await wait('document.querySelector(".ca-project-settings__confirmation")','new confirmation')
+ await click('创建目录并保存');await wait('!document.querySelector(".ca-project-settings")&&document.querySelector(".cc-connections__workspace").textContent.includes("离线短片新名称")','workspace stored')
  const chosen=(await request('/api/comfyart/workbench/state?project='+project)).workspace
  check('confirmed-directory-stored',chosen.chosen&&chosen.exists&&chosen.name==='离线短片新名称')
  check('explicit-create-sequence',receipt.workspacePosts.length===3&&receipt.workspacePosts[0].create===false&&receipt.workspacePosts[1].create===false&&receipt.workspacePosts[2].create===true)
  if(process.env.SCREENSHOTS!=='0') await page.send('Page.bringToFront'); if(process.env.SCREENSHOTS!=='0') await writeFile(new URL('../receipts/standalone-workspace.png',import.meta.url),Buffer.from((await page.send('Page.captureScreenshot',{format:'png',fromSurface:true})).data,'base64'))
- await ev('document.querySelector(".cc-connections__panel header button").click()')
  const added=await tool('add_text',{text:'离线共绘可以编辑与保存',x:100,y:100,width:500,font_size:28})
  check('local-mcp-edits-without-comfy',!!added.id)
  const canvas=await tool('get_canvas');check('local-canvas-readback',canvas.shapes.some(s=>s.id===added.id))

@@ -20,7 +20,15 @@ async def _chat(client, provider="fake-test", headers=None):
 
 async def test_everything_is_off_by_default(bot_client):
     write_settings(**{"enable-mcp": False, "enable-bot": False})
-    assert (await (await bot_client.get("/comfyart/bot/status")).json()) == {"enabled": False, "user": "default", "providers": []}
+    status = await (await bot_client.get("/comfyart/bot/status")).json()
+    assert status["enabled"] is False
+    assert status["agent_enabled"] is False
+    assert status["mcp_enabled"] is False
+    assert status["agent_ready"] is False
+    assert status["user"] == "default"
+    assert status["providers"]  # detection stays visible while saved activation is off
+    assert status["settings"]["enable-mcp"] is False
+    assert status["settings"]["enable-bot"] is False
     resp = await bot_client.post("/comfyart/bot/chats", json={"project": "p", "provider": "codex"})
     assert resp.status == 403
     assert (await bot_client.post("/comfyart/bot/complete", json={"text": "hi"})).status == 403

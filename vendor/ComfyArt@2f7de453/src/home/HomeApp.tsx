@@ -6,6 +6,8 @@ import { Confirm } from '../ui/Confirm'
 import { Icons } from '../ui/icons'
 import { SettingsMenu } from '../ui/SettingsMenu'
 import { WorkbenchBar } from '../ui/WorkbenchBar'
+import { BotSettings } from '../ui/BotSettings'
+import { ErrorNotice, reportError } from '../ui/ErrorToasts'
 import '../styles/home.css'
 import { Home } from './Home'
 import { NotFound } from './NotFound'
@@ -31,6 +33,8 @@ export function HomeApp({ view }: { view: View }) {
       </nav>
       <main className="ca-home__main"><WorkbenchBar projectId="" />{view === 'home' ? <Home /> : view === 'projects' ? <Projects /> : <NotFound id={view.missing} />}</main>
       <Confirm />
+      <BotSettings onError={reportError} />
+      <ErrorNotice />
     </div>
   )
 }

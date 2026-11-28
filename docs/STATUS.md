@@ -35,3 +35,7 @@
 插件兼容模式使用 [部署脚本](../scripts/deploy_fork.py)：默认预演，显式apply且需要停服；保留disabled备份和收据，rollback只换插件代码，不修改用户数据/权重。
 
 2026-11-28的ComfyUI插件A/B/C/D测试是旧版本历史，不是本轮独立架构的GPU复测。本轮零GPU任务。
+
+## 原页面配置适配回归
+
+用户截图指出旧“Agent设置”早退隐藏目录、侧栏关闭与新增摘要假就绪的问题。已统一原bot/status、原settings草稿检测、state和agents事实；工作区移回原ProjectHeader设置。原入口真实浏览器17项通过（未启用也检测、错误descriptor草稿不污染保存值、模型选择和保存即时生效、项目/工作区确认、重载保持、再次禁用同步），Agent/GPU派发0。原项目弹窗16项、原助手/配置client22项、新配置后端14项通过。联合回归前端80/80、root后端47/47、workspace25/25；首页/离线原项目13项重新通过。线上原settings保持用户保存的开关，与原bot/status、摘要的启用事实一致。
