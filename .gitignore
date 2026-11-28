@@ -1,0 +1,7 @@
+vendor/
+__pycache__/
+*.pyc
+*.log
+.venv/
+receipts/*.json
+node_modules/

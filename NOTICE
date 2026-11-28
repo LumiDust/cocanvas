@@ -1,0 +1,15 @@
+This repository builds on ComfyArt.
+
+  ComfyArt — https://github.com/jtydhr88/ComfyArt
+  commit 2f7de453b0412e713b9641974a0f7fdded4411fa (v1.3.1), MIT
+  archive sha256 1aaa4ee96943c8ee5b8e62715b93f5934d78e3d73bfeb5868fd04abeeb42c2af
+
+Upstream media assets (docs/media, docs-site/images) are not redistributed here;
+fetch_upstream.py downloads them with the pinned archive and verifies that hash.
+
+ComfyArt ships licenses/tldraw-LICENSE.md. tldraw production use has separate
+terms; this repository neither grants nor implies them.
+
+Bundled assets carry their own model terms:
+  Qwen-Image 2.1 — Qwen Research License
+  MiniMax H3 — MiniMax model terms

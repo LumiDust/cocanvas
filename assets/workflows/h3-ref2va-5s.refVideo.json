@@ -1,0 +1,363 @@
+{
+  "92": {
+    "inputs": {
+      "filename_prefix": "video/H3_Performance_Test_20261128_Turbo",
+      "format": "mp4",
+      "format.codec": "h264",
+      "format.codec.encoding": "auto",
+      "codec": "auto",
+      "video": [
+        "130",
+        0
+      ]
+    },
+    "class_type": "SaveVideo",
+    "_meta": {
+      "title": "保存视频 @save"
+    }
+  },
+  "115": {
+    "inputs": {
+      "aspect_ratio": "16:9 (Widescreen)",
+      "megapixels": 0.4,
+      "multiple": 32
+    },
+    "class_type": "ResolutionSelector",
+    "_meta": {
+      "title": "分辨率选择（尺寸）"
+    }
+  },
+  "119": {
+    "inputs": {
+      "vae_name": "minimax_h3_video_vae_fp16.safetensors"
+    },
+    "class_type": "VAELoader",
+    "_meta": {
+      "title": "加载VAE"
+    }
+  },
+  "120": {
+    "inputs": {
+      "vae_name": "minimax_h3_audio_vae_fp32.safetensors"
+    },
+    "class_type": "VAELoader",
+    "_meta": {
+      "title": "加载VAE"
+    }
+  },
+  "121": {
+    "inputs": {
+      "samples": [
+        "125",
+        0
+      ],
+      "vae": [
+        "120",
+        0
+      ]
+    },
+    "class_type": "VAEDecodeAudio",
+    "_meta": {
+      "title": "VAE解码（音频）"
+    }
+  },
+  "122": {
+    "inputs": {
+      "samples": [
+        "125",
+        0
+      ],
+      "vae": [
+        "119",
+        0
+      ]
+    },
+    "class_type": "VAEDecode",
+    "_meta": {
+      "title": "VAE解码"
+    }
+  },
+  "123": {
+    "inputs": {
+      "sampler_name": "res_multistep"
+    },
+    "class_type": "KSamplerSelect",
+    "_meta": {
+      "title": "K采样器选择"
+    }
+  },
+  "124": {
+    "inputs": {
+      "scheduler": "simple",
+      "steps": [
+        "142",
+        0
+      ],
+      "denoise": 1,
+      "model": [
+        "127",
+        0
+      ]
+    },
+    "class_type": "BasicScheduler",
+    "_meta": {
+      "title": "基本调度器"
+    }
+  },
+  "125": {
+    "inputs": {
+      "noise": [
+        "129",
+        0
+      ],
+      "guider": [
+        "126",
+        0
+      ],
+      "sampler": [
+        "123",
+        0
+      ],
+      "sigmas": [
+        "124",
+        0
+      ],
+      "latent_image": [
+        "136",
+        1
+      ]
+    },
+    "class_type": "SamplerCustomAdvanced",
+    "_meta": {
+      "title": "自定义采样器（高级）"
+    }
+  },
+  "126": {
+    "inputs": {
+      "model": [
+        "141",
+        0
+      ],
+      "conditioning": [
+        "136",
+        0
+      ]
+    },
+    "class_type": "BasicGuider",
+    "_meta": {
+      "title": "基本引导器"
+    }
+  },
+  "127": {
+    "inputs": {
+      "unet_name": "minimax_h3_ref2va_pruned_int8_convrot.safetensors",
+      "weight_dtype": "default"
+    },
+    "class_type": "UNETLoader",
+    "_meta": {
+      "title": "UNet加载器"
+    }
+  },
+  "128": {
+    "inputs": {
+      "clip_name": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+      "type": "minimax",
+      "device": "default"
+    },
+    "class_type": "CLIPLoader",
+    "_meta": {
+      "title": "加载CLIP"
+    }
+  },
+  "129": {
+    "inputs": {
+      "noise_seed": 2026112801
+    },
+    "class_type": "RandomNoise",
+    "_meta": {
+      "title": "随机噪波"
+    }
+  },
+  "130": {
+    "inputs": {
+      "fps": 24,
+      "bit_depth": 8,
+      "color_space": "sRGB",
+      "codec": "none",
+      "images": [
+        "122",
+        0
+      ],
+      "audio": [
+        "121",
+        0
+      ]
+    },
+    "class_type": "CreateVideo",
+    "_meta": {
+      "title": "创建视频"
+    }
+  },
+  "131": {
+    "inputs": {
+      "expression": "max(5, round(a * 24)) + (5 - (max(5, round(a * 24)) % 17)) % 17",
+      "values.a": [
+        "132",
+        0
+      ]
+    },
+    "class_type": "ComfyMathExpression",
+    "_meta": {
+      "title": "数学表达式"
+    }
+  },
+  "132": {
+    "inputs": {
+      "value": 5
+    },
+    "class_type": "PrimitiveFloat",
+    "_meta": {
+      "title": "视频时长（秒） @seconds"
+    }
+  },
+  "136": {
+    "inputs": {
+      "prompt": [
+        "138",
+        0
+      ],
+      "width": [
+        "115",
+        0
+      ],
+      "height": [
+        "115",
+        1
+      ],
+      "length": [
+        "131",
+        1
+      ],
+      "ref_image_size": "match",
+      "clip": [
+        "128",
+        0
+      ],
+      "vae": [
+        "119",
+        0
+      ],
+      "audio_vae": [
+        "120",
+        0
+      ],
+      "ref_images.ref_image_0": [
+        "137",
+        0
+      ]
+    },
+    "class_type": "MiniMaxH3ReferenceToVideo",
+    "_meta": {
+      "title": "MiniMax H3 参考转视频"
+    }
+  },
+  "137": {
+    "inputs": {
+      "image": "h3_performance_test_20261128_reference.png"
+    },
+    "class_type": "LoadImage",
+    "_meta": {
+      "title": "参考图 <Picture 1> @image"
+    }
+  },
+  "138": {
+    "inputs": {
+      "value": "subject_definitions:\n<Subject 1> is the adult woman in <Picture 1>, preserving her facial proportions, dark brown hair swept back into a low bun, and white ribbed sleeveless high-neck top. The picture supplies her identity and clothing, not its studio background or crossed-arm pose.\n\nsummary:\n[reference generation] A single continuous, approximately five-second close shot shows <Subject 1> addressing a silent listener just outside the left edge of the frame. A held challenge changes through a short breath into one spoken question, then settles into a quieter, exposed posture. The reference guides the same woman's appearance throughout; the porch setting and performance are newly generated.\n\nretention_analysis:\n<Subject 1> (appears in [Shot 1]): fully_preserved - her face, swept-back brown hair, low bun, white ribbed high-neck sleeveless top, and natural body proportions remain consistent. Only her pose, setting, and moment-to-moment performance change.\n\ndetailed_description:\nThe target video uses live-action cinematic realism, soft dusk lighting, restrained skin texture, and natural facial motion. The palette stays neutral, with a warm edge of light separating the woman from the cooler background.\n[Shot 1] A steady eye-level, chest-up close shot frames <Subject 1>, the woman from <Picture 1>, slightly right of center on a quiet wooden backyard porch. Her swept-back brown hair ends in the same low bun, and her white ribbed high-neck sleeveless top is clearly visible. A softly blurred porch post and dark garden occupy the background. Soft light from the open doorway reveals both eyes and the corners of her mouth. Her face stays large enough to read small changes in her brows and lower eyelids. The listener remains outside the left edge throughout, and her gaze consistently addresses that position rather than the lens. The camera holds its position and framing for the entire performance.\nFrom 00:00.000 to 00:01.400, she presses her lips into a narrow line, gently tightens her lower eyelids, and tips her chin slightly forward. Her shoulders stay lifted and her torso leans a little toward the unseen listener, as if waiting for an answer. Her hands stay below the frame and her head remains almost still. The opening is a sustained, contained posture rather than a shout; her mouth stays closed while she listens.\nFrom 00:01.400 to 00:03.700, she takes one short, audible inhale. Her gaze drops for less than half a second, then returns to the same listener. After the breath, <Subject 1> (S1) says in a natural adult female mid-pitched English voice, with the opening words firm and the final words lighter and slower: <d>[English] What about my life?</d> Her mouth shapes the spoken syllables in sync with the voice. As the final word arrives, her lower eyelids relax and the corners of her mouth begin to sink. The small gaze movement, breath, and single sentence remain one continuous action.\nFrom 00:03.700 to the final frame at approximately 00:05.167, her lips close, the inner ends of her brows slowly rise, and her chin tightens while her shoulders lower slightly, with AU1, AU15, and AU17 as slight auxiliary cues. She lets her gaze slip downward and holds the quieter posture through the ending. Moisture remains along the lower lids while both cheeks stay dry. Her bun, neckline, face shape, and screen position remain stable as faint fabric movement follows the settling shoulders. The final hold leaves a brief audible exhale and porch ambience after the question. The image stays a clean, continuous filmed scene with no added captions, logos, or graphic overlays.\n\noverall_soundscape:\nQuiet outdoor evening air and distant leaf rustling continue beneath the performance. One brief inhale precedes the question, followed by a faint fabric rustle and a small exhale as her shoulders settle. Speech remains foreground and intelligible.\n\nnon_diegetic_music:\nN/A\n"
+    },
+    "class_type": "PrimitiveStringMultiline",
+    "_meta": {
+      "title": "Performance test: hold / breath and line / settle @prompt"
+    }
+  },
+  "141": {
+    "inputs": {
+      "switch": [
+        "146",
+        0
+      ],
+      "on_false": [
+        "127",
+        0
+      ],
+      "on_true": [
+        "145",
+        0
+      ]
+    },
+    "class_type": "ComfySwitchNode",
+    "_meta": {
+      "title": "模型模式切换"
+    }
+  },
+  "142": {
+    "inputs": {
+      "switch": [
+        "146",
+        0
+      ],
+      "on_false": [
+        "143",
+        0
+      ],
+      "on_true": [
+        "144",
+        0
+      ]
+    },
+    "class_type": "ComfySwitchNode",
+    "_meta": {
+      "title": "采样步数切换"
+    }
+  },
+  "143": {
+    "inputs": {
+      "value": 20
+    },
+    "class_type": "PrimitiveInt",
+    "_meta": {
+      "title": "完整质量步数"
+    }
+  },
+  "144": {
+    "inputs": {
+      "value": 4
+    },
+    "class_type": "PrimitiveInt",
+    "_meta": {
+      "title": "闪电 LoRA 步数"
+    }
+  },
+  "145": {
+    "inputs": {
+      "lora_name": "minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors",
+      "strength_model": 1,
+      "model": [
+        "127",
+        0
+      ]
+    },
+    "class_type": "LoraLoaderModelOnly",
+    "_meta": {
+      "title": "LoRA加载器（仅模型）"
+    }
+  },
+  "146": {
+    "inputs": {
+      "value": true
+    },
+    "class_type": "PrimitiveBoolean",
+    "_meta": {
+      "title": "启用 4 步闪电加速"
+    }
+  }
+}

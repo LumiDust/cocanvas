@@ -1,0 +1,212 @@
+{
+  "1": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": "a59bf4f155095fbdb084ca7fe948b12f_720.jpg"
+    },
+    "_meta": {
+      "title": "@image"
+    }
+  },
+  "2": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": "qwen_turnaround_layout_1536x1024.png"
+    },
+    "_meta": {
+      "title": "@image2"
+    }
+  },
+  "3": {
+    "class_type": "UNETLoader",
+    "inputs": {
+      "unet_name": "qwen_image_2.1_int8_convrot.safetensors",
+      "weight_dtype": "default"
+    }
+  },
+  "4": {
+    "class_type": "CLIPLoader",
+    "inputs": {
+      "clip_name": "qwen3vl_8b_int8_convrot.safetensors",
+      "type": "qwen_image",
+      "device": "default"
+    }
+  },
+  "5": {
+    "class_type": "VAELoader",
+    "inputs": {
+      "vae_name": "qwen_image_2.1_vae_bf16.safetensors"
+    }
+  },
+  "6": {
+    "class_type": "QwenImage21Cache",
+    "inputs": {
+      "model": [
+        "3",
+        0
+      ],
+      "device": "off",
+      "dtype": "int4"
+    }
+  },
+  "7": {
+    "class_type": "TextEncodeQwenImage21",
+    "inputs": {
+      "clip": [
+        "4",
+        0
+      ],
+      "prompt": "Create an orthographic character turnaround sheet. Use <image1> as the only authoritative source for the character's identity, face, body proportions, hairstyle, exact hair color placement, outfit construction, colors, patterns, accessories, materials, and complete rendering style. Use <image2> only as the four-panel pose and composition layout; do not copy its mannequin appearance, line style, or colors. Generate exactly four equal vertical panels in this order: full-body front view, strict left-facing side profile, strict right-facing side profile, and full-body back view. Show the same character at equal scale and height in every panel, in a neutral symmetric A-pose with arms slightly away from the torso. Preserve all visible character-specific details without redesigning, simplifying, covering, recoloring, or replacing anything. Infer only unseen side and back details conservatively from the visible design. Plain white studio background, even neutral lighting, no scene, no props, no labels, no text, no perspective, no extra people, no duplicated or translucent figures.",
+      "negative_prompt": "",
+      "resolution": 768,
+      "images.image_1": [
+        "1",
+        0
+      ],
+      "images.image_2": [
+        "2",
+        0
+      ],
+      "vae": [
+        "5",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "@prompt"
+    }
+  },
+  "8": {
+    "class_type": "EmptyLatentImage",
+    "inputs": {
+      "width": 1376,
+      "height": 768,
+      "batch_size": 1
+    },
+    "_meta": {
+      "title": "@size"
+    }
+  },
+  "9": {
+    "class_type": "KSampler",
+    "inputs": {
+      "model": [
+        "6",
+        0
+      ],
+      "positive": [
+        "7",
+        0
+      ],
+      "negative": [
+        "7",
+        1
+      ],
+      "latent_image": [
+        "8",
+        0
+      ],
+      "seed": 197086986481157,
+      "steps": 20,
+      "cfg": 1,
+      "sampler_name": "euler",
+      "scheduler": "simple",
+      "denoise": 1
+    }
+  },
+  "10": {
+    "class_type": "VAEDecode",
+    "inputs": {
+      "samples": [
+        "9",
+        0
+      ],
+      "vae": [
+        "5",
+        0
+      ]
+    }
+  },
+  "11": {
+    "class_type": "ImageCrop",
+    "inputs": {
+      "image": [
+        "10",
+        0
+      ],
+      "width": 344,
+      "height": 768,
+      "x": 0,
+      "y": 0
+    }
+  },
+  "12": {
+    "class_type": "ImageCrop",
+    "inputs": {
+      "image": [
+        "10",
+        0
+      ],
+      "width": 344,
+      "height": 768,
+      "x": 344,
+      "y": 0
+    }
+  },
+  "13": {
+    "class_type": "ImageCrop",
+    "inputs": {
+      "image": [
+        "10",
+        0
+      ],
+      "width": 344,
+      "height": 768,
+      "x": 1032,
+      "y": 0
+    }
+  },
+  "14": {
+    "class_type": "ImageConcanate",
+    "inputs": {
+      "image1": [
+        "11",
+        0
+      ],
+      "image2": [
+        "12",
+        0
+      ],
+      "direction": "right",
+      "match_image_size": true
+    }
+  },
+  "15": {
+    "class_type": "ImageConcanate",
+    "inputs": {
+      "image1": [
+        "14",
+        0
+      ],
+      "image2": [
+        "13",
+        0
+      ],
+      "direction": "right",
+      "match_image_size": true
+    }
+  },
+  "16": {
+    "class_type": "SaveImage",
+    "inputs": {
+      "images": [
+        "15",
+        0
+      ],
+      "filename_prefix": "Qwen2.1_Character_Turnaround"
+    },
+    "_meta": {
+      "title": "@save"
+    }
+  }
+}
