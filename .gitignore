@@ -1,7 +1,18 @@
-vendor/
+# Dependencies and build output stay local
+node_modules/
+vendor/*/node_modules/
+vendor/*/dist/
+vendor/*/.venv/
+.venv/
+python-deps/
 __pycache__/
 *.pyc
 *.log
-.venv/
-receipts/*.json
-node_modules/
+
+# Local runtime state and evidence captured while testing
+.runtime/
+.scratch/
+receipts/
+browser-profile*/
+*.tmp
+

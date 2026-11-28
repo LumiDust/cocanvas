@@ -1,6 +1,8 @@
-# comfyart-workbench
+# 共绘 · CoCanvas
 
-以 [ComfyArt](https://github.com/jtydhr88/ComfyArt) 为基座的 **DSH + ComfyUI 共创工作台**：对话和画布共享同一份项目状态，生成走本机已有的 ComfyUI 工作流。
+一个可以独立运行、自带 Web 页面的共创工作台：画布、素材、工作流与智能体对话共享同一份项目状态。
+
+技术上以 [ComfyArt](https://github.com/jtydhr88/ComfyArt) 为基座（fork + 补丁），智能体侧通过运行时适配器接入（DSH 原生桥为一等公民，CLI 类智能体可扩展），生成侧走本机已有的 ComfyUI 工作流。
 
 ## 为什么不是再造一个画布
 
@@ -42,7 +44,8 @@ assets/skills/      两份自包含提示词包（导入 ComfyArt 用）
 docs/decisions.md   架构决策与理由
 docs/STATUS.md      现场实测记录、边界、回退
 patches/            对上游的补丁及验收条件
-scripts/            拉取上游 / 安装资产 / 只读校验 / 资源控制
+scripts/            拉取上游 / 安装资产 / 只读校验 / 资源控制 / 可回退部署 / 页面与助手回归
+bridge/             DSH 进程内项目桥（完整预设 + 项目级 MCP）
 upstream.lock.json  上游仓库、commit、归档 SHA-256、文件数
 ```
 
@@ -69,6 +72,36 @@ python scripts/comfyui_ctl.py start           # 起服务（默认跟随调用�
 ```
 
 前置：ComfyUI 已装 ComfyArt（`custom_nodes/ComfyArt`）、`enable-mcp` 打开、目标项目页在浏览器里开着（画布命令由页面执行，没开页就超时）。
+
+
+
+## 统一助手（同页，完整 DSH）
+
+页面里的对话与生成卡按钮送到**同一个项目 DSH Agent**，不是另建一个直连模型的简化聊天：
+
+- Agent 由 DSH 进程内桥（`bridge/host.mjs`）用原生 `agentPresets.mount` 挂**完整预设**，再追加项目级 MCP（`serverName=workbench`）。系统提示词、原生 Skill、文件工具一律保留，不套用旧适配那套禁用清单。
+- 喜鹊只作底层模型网关；桥不接受 Web token、不复制系统提示词。
+- 每个 `project+chat` 一个 session；重复 `request.id` 不会重复入队；新项目即新会话，**不冒充**已有 Desktop 聊天历史。
+- 生成类工具仍走聊天既有 `run_mode=ask` 审批；实测新建 DSH chat 默认 `ask`。
+- 未连上时明确失败：`GET /bot/chats/{cid}/skills` 返回 503 并给出原因，**不回退扁平 Skill 包**。
+
+提案链路（都不触发生成、不覆盖原文件）：
+
+```
+generator(read)          → 读卡的描述与工作流
+generator(propose_prompt)→ 存草稿到卡元数据，卡内对照
+[用户点采用]              → 只改描述，可 Ctrl+Z
+custom_workflow(read → propose → read_draft) → 节点差异
+[用户点另存并使用]        → 新文件 + 卡级绑定，不改全局槽
+```
+
+验收与运维：
+
+```bash
+node scripts/repro-unified-ui.mjs        # 页面回归（本机工作流可选、AI 入口、零生成）
+node scripts/e2e-dsh-assistant.mjs --project <PID>   # 桥挂载后：原生 Skill 目录与 session
+python scripts/deploy_fork.py            # 预演部署；--apply 需先停服；--rollback <receipt>
+```
 
 ## 已知缺口（都是实测出来的，不是猜的）
 

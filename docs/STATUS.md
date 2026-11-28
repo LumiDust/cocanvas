@@ -28,6 +28,14 @@
 ## 回退
 1. 队列空闲后停当前进程；2. `ComfyArt` 目录改名 `.disabled`（core `nodes.py:2369` 跳过该后缀），保留 `user/__comfyart` 项目数据；3. 用原始参数启回；4. 隔离依赖目录可直接删，无需卸载全局包；5. DSH 侧删除 `>>> comfyart-trial >>>` 块并重启。
 
+
+## 原生 DSH 助手（未激活，需要一次重启）
+
+- profile 里已插入 `comfyart-workbench-bridge`，name 用绝对路径（app-boot 会转成 file URL；`file:///` 字面量不在它的锚定分支里）。
+- 未重启前：`.runtime/dsh-bridge.json` 不存在，``\\.\pipe\dsh-comfyart-*`` 不存在，页面 provider 明确报 “Bridge is not mounted”，不降级。
+- 已给模块加落盘诊断：启动成功写 `.runtime/bridge-status.json` 的 `{stage:'listening',ok:true,pipe,pid}`，失败写 `{stage:'startup failed',code,message}`——重启后即使失败也能直接看到卡在哪一步。
+- 收尾验收一条命令：`node scripts/e2e-dsh-assistant.mjs --project 06bebaf4`（未挂载时 exit 3 并给出原因；挂载后校验 hello.nativeAgent 与原生 Skill 目录非空）。
+
 ## 未验证
 - 自定义 refVideo 经 MCP 选择（上游缺口，见 patches/0001）。
 - 三视图工作流经 MCP 出图（只做到 check+install；内部尺寸硬编码 344×768 拼三格）。

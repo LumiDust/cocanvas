@@ -108,6 +108,7 @@ def cmd_start(a) -> int:
         print(json.dumps({"started": False, "reason": "missing python or main.py", "root": str(root)}))
         return 2
     env = dict(os.environ)
+    env["COMFYART_WORKBENCH_ROOT"] = str(pathlib.Path(__file__).resolve().parents[1])
     if a.overlay:
         env["PYTHONPATH"] = os.pathsep.join([a.overlay, env.get("PYTHONPATH", "")]).rstrip(os.pathsep)
     argv = [python, "-s", str(main_py), "--port", str(a.port), "--listen", a.listen,

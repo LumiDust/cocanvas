@@ -1,0 +1,21 @@
+const CDP='http://127.0.0.1:9224'
+const list=await (await fetch(CDP+'/json/list')).json()
+const page=list.find(p=>p.type==='page'&&/comfyart/.test(p.url))
+if(!page){console.log(JSON.stringify({ok:false,reason:'card page gone'}));process.exit(2)}
+const ws=new WebSocket(page.webSocketDebuggerUrl)
+let seq=0;const pending=new Map()
+ws.addEventListener('message',e=>{const m=JSON.parse(e.data);if(m.id&&pending.has(m.id)){const p=pending.get(m.id);pending.delete(m.id);m.error?p.reject(new Error(m.error.message)):p.resolve(m.result)}})
+await new Promise((r,j)=>{ws.addEventListener('open',r,{once:true});ws.addEventListener('error',j,{once:true})})
+const send=(method,params={})=>new Promise((res,rej)=>{const id=++seq;pending.set(id,{resolve:res,reject:rej});ws.send(JSON.stringify({id,method,params}))})
+const ev=async(expression)=>{const r=await send('Runtime.evaluate',{expression,awaitPromise:true,returnByValue:true});if(r.exceptionDetails)throw new Error(r.exceptionDetails.text);return r.result.value}
+await send('Runtime.enable')
+const before=await ev("document.querySelector('.ca-gen__prompt')?.value||''")
+const clicked=await ev("(()=>{const b=[...document.querySelectorAll('.ca-workbench__review button')].find(e=>e.textContent.trim()==='采用描述');if(!b)return false;b.click();return true})()")
+await new Promise(r=>setTimeout(r,1500))
+const after=await ev("document.querySelector('.ca-gen__prompt')?.value||''")
+const state=await ev("(()=>{const r=document.querySelector('.ca-workbench__review');return {reviewPresent:!!r,status:[...document.querySelectorAll('.ca-workbench__status,.ca-workbench__hint')].map(e=>e.textContent.trim()).slice(-2),adoptButton:!!document.querySelector('.ca-workbench__review button')}})()")
+const shot=await send('Page.captureScreenshot',{format:'png'})
+const {writeFileSync}=await import('node:fs')
+writeFileSync('E:/dsh/workspace/comfyart-workbench/receipts/card-adopted.png',Buffer.from(shot.data,'base64'))
+console.log(JSON.stringify({clicked,changed:before!==after,before:before.slice(0,40),after:after.slice(0,80),...state,screenshot:'receipts/card-adopted.png'},null,2))
+ws.close()
