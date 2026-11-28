@@ -44,6 +44,14 @@ function setup(overrides: Partial<WorkflowDraftDependencies> = {}) {
 
 const proposal = (workflow: unknown = sourceGraph()) => ({ feature: 'generate' as const, file: 'source.json', name: 'Lake study', workflow, targetId: 'shape:card-a', projectId: 'project-a' })
 
+test('autogrow reads minimum from the nested template and never drops a positive minimum', async () => {
+  for (const min of [0, 1]) {
+    const { repo } = setup({ inventory: async () => ({ ...inventory, Save: { ...inventory.Save, input: { required: { ...inventory.Save.input.required, images: ['COMFY_AUTOGROW_V3', { template: { min, input: { required: { image: ['IMAGE', {}] } } } }] } } } }) })
+    const draft = await repo.proposeWorkflowDraft(proposal())
+    assert.equal(draft.review.errors.some(e => e.code === 'input_required' && e.input === 'images'), min > 0)
+  }
+})
+
 test('propose persists pending review with node/input diff while preserving source and global slot', async () => {
   const { repo, storage, deps, files, writes } = setup()
   files.set('comfyart/workflow-config.json', { generate: 'source.json' })

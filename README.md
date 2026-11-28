@@ -1,115 +1,109 @@
 # 共绘 · CoCanvas
 
-一个可以独立运行、自带 Web 页面的共创工作台：画布、素材、工作流与智能体对话共享同一份项目状态。
+独立运行、自带 Web 页面的共创工作台。把画布、素材、提示词、工作流提案与智能体对话放在同一个项目里；ComfyUI 和 DSH 都是可连接的外部能力，不是打开画布的前提。
 
-技术上以 [ComfyArt](https://github.com/jtydhr88/ComfyArt) 为基座（fork + 补丁），智能体侧通过运行时适配器接入（DSH 原生桥为一等公民，CLI 类智能体可扩展），生成侧走本机已有的 ComfyUI 工作流。
+基于 [ComfyArt](https://github.com/jtydhr88/ComfyArt) 的受管分支。分支源码已纳入此仓库，保留原有许可与 tldraw 提示；原生 DSH 预设、Skill 和工具不由共绘裁剪或替换。
 
-## 为什么不是再造一个画布
+## 快速启动（独立模式）
 
-ComfyArt 已经解决了最难的一半：一个真正的设计画布 + 一套 MCP（44 个工具），让外部 agent 能读写同一批 shape。我们要补的是**它和本机 ComfyUI 之间那段没接好的线**——现有工作流、提示词 Skill、喜鹊模型、H3 视频。
+需要 Python 3.10+、Node.js 与 npm。Python 核心依赖只有 aiohttp、SQLAlchemy；图片/视频/PDF 处理需要对应可选库，缺包时会返回明确错误。
 
-所以这个仓库是 **fork-with-patches + workbench 资产层**，不是重写：
+在仓库根目录执行：
 
-- 上游固定 commit，用脚本拉取并校验 SHA-256，不把宣传视频塞进 git；
-- 我们对上游的修改以 `patches/` 里的独立补丁存在，可审查、可回退；
-- 三份工作流、两份 Skill 作为资产在本仓库受管；
-- 安装、校验、回退都是脚本，不是手敲。
-
-## 已实测到什么程度（2026-11-28）
-
-| 关 | 结论 |
-|---|---|
-| A 共操 | 空项目里经 MCP 建文字 → 选中 → 改字；数据库快照、重开页面后的 `get_canvas` 与 DOM 三处一致 |
-| B 接入 | 喜鹊 24 个模型真实目录进模型选择器；2 份派生 Skill 导入并回读一致；3 份现有图 `check`→`install` 全绿；原生 `mcp__comfyart__*` 44 工具注册 |
-| C 生成 | 图像 17.0s（Qwen2.1 Turbo 8 步 INT8）、视频 88.1s（H3 5s） |
-| D 返工 | 同槽位改提示词重出 12.6s，旧图保留 |
-
-## 资源策略
-
-ComfyUI 默认**跟着 agent 作业活**：DSH 关掉或重启，它一起走——这是有意的，不留后台进程占显卡。想让它活得更久才用 `start --detach`。
-
-在这个默认之上给了三档释放手段，实测数字：空闲时 `free` 把显存从 2412 MiB 降到 2071 MiB，`stop` 再降到 1927 MiB（约等于桌面基线，说明模型确实卸载了）。真正吃显存的是生成中（本机峰值接近 11 GB 可用上限），所以 `watch` 的价值是**生成完自动把显存还给你**，而不是等你想起来手动关。
-
-## 不做什么
-
-- **不静默换模型**：任何图里没有的模型都不引入；缺就报错，不下载权重。
-- **不自动生成**：写提示词 ≠ 已出图；出片要用户确认。
-- **不改上游的许可证行为**：tldraw 生产授权是 ComfyArt 自己的条款（见 `licenses/tldraw-LICENSE.md`），本仓库不绕过。
-
-## 结构
-
-```
-assets/workflows/   三份 API 格式图（Qwen Turbo / Qwen 三视图 / H3 Ref2VA）
-assets/skills/      两份自包含提示词包（导入 ComfyArt 用）
-docs/decisions.md   架构决策与理由
-docs/STATUS.md      现场实测记录、边界、回退
-patches/            对上游的补丁及验收条件
-scripts/            拉取上游 / 安装资产 / 只读校验 / 资源控制 / 可回退部署 / 页面与助手回归
-bridge/             DSH 进程内项目桥（完整预设 + 项目级 MCP）
-upstream.lock.json  上游仓库、commit、归档 SHA-256、文件数
+```powershell
+python -m venv .venv
+.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+cd vendor/ComfyArt@2f7de453
+npm ci
+npm run build
+cd ../..
+python -m cocanvas --host 127.0.0.1 --port 8190 --data-dir .cocanvas --comfy-url http://127.0.0.1:8188
 ```
 
-## 快速开始
+打开 <http://127.0.0.1:8190/comfyart/>。macOS/Linux 可用 `source .venv/bin/activate` 激活环境，后续命令相同。也可用 [启动脚本](scripts/run_cocanvas.py) 从任意目录启动并传入相同参数。
+
+- 不启动 DSH、ComfyUI 或其它智能体进程，只检测并提醒；你自己决定何时启动。
+- ComfyUI 离线时仍能编辑画布、保存项目、管理本地素材和选择工作区。生成相关请求返回明确的离线状态，不提交假任务。
+- 顶部“连接与工作区”里有连接事实、版本、重新检测入口与工作区表单。
+- 默认只监听本机。生成后端用 `--comfy-url` 指定，离线不影响工作台启动。
+
+> 已修改的分支源码就在 [vendor/ComfyArt@2f7de453](vendor/ComfyArt@2f7de453/)。正常安装不要运行 [fetch_upstream.py](scripts/fetch_upstream.py) 覆盖它；该脚本只用于获取 hash 校验过的上游基线。
+
+## 工作区由你定义
+
+输入名称和绝对目录，点“使用此工作区”。如果目录尚不存在，第一次只显示确认；点“创建目录并使用”才创建。修改输入后，旧确认自动失效。
+
+选择按当前用户与项目保存。新建 DSH 对话会快照工作区名称和目录，桥在 DSH 中注册或复用真实 Workspace 并挂入该原生 Session。已有对话保持其原来的目录，不因项目更换工作区而被迁移。工作区是智能体的工作目录；项目数据库和素材仍由 `--data-dir` 管理。
+
+独立模式拥有自己的项目、聊天索引、设置和素材存储，不会擅自读写 ComfyUI 安装目录中的旧项目。需要旧内容时用页面导出/导入，不把两套存储混在一起。
+
+## 接入 DSH（可选）
+
+DSH 运行时需要加载本仓库的 [原生桥](bridge/host.mjs)，安装方法和协议见 [桥文档](bridge/protocol.md)。桥在现有 DSH 进程内挂完整预设，再追加项目级 MCP；喜鹊等模型网关仍由 DSH 配置。
+
+先在共绘设置中显式启用 MCP 与智能体；默认不开启外部控制。
+
+独立工作台默认 8190 端口；DSH 桥的 `mcpOrigins` 需显式允许 `http://127.0.0.1:8190`。桥更新后由你手动重启 DSH。旧版桥会提示待更新，不会把“仅设置 cwd”伪装为已完成工作区注册。
+
+- 页面主对话与生成卡 AI 优化/改工作流共用当前项目 DSH 对话。
+- 新建对话与复用已绑定的会话会区分；不会导入你正在使用的任意 DSH 聊天历史。
+- “同步 DSH 记录”读回已绑定 Session 的原生用户/助手文本，工具细节保留在 DSH；归档与恢复都是显式动作。读消息、重新检测和退出共绘不会自动解档或归档。
+- 桥尚未连接时只显示状态和原因；不会退回简化直连模型来冒充 DSH。
+- Codex/Claude CLI 目前仅探测安装状态，显示“已安装，待适配”，不代表已经具备聊天通道。Codex app-server 资料只是后续适配参考。
+
+## 提案与生成分开
+
+描述：读卡 → 提案原/新对照 → 点“采用描述” → 只改文字，可撤销。
+
+工作流：读取当前已保存的图 → 节点修改提案 → 校验 → 点“另存并使用” → 新文件绑定当前卡；原文件与全局槽位保持不变。优先提供输入编辑列表以保留其余连线。
+
+提案阶段不提交生成。DSH 新对话默认 `ask`；实际出图/出片仍由独立的生成动作发起。后端需有工作流对应节点和权重，不自动下载或换模型。
+
+## 可选：导入受管本机工作流
+
+保持目标项目在共绘中打开、手动连接 ComfyUI 后，可使用 [资产安装器](scripts/install_assets.py) 先预演，再显式导入本仓库的三份工作流；它只读校验/安装，不提交生成。原有用户图不会被默认替换。
+
+~~~bash
+python scripts/install_assets.py --base-url http://127.0.0.1:8190 --project PROJECT_ID --dry-run
+python scripts/install_assets.py --base-url http://127.0.0.1:8190 --project PROJECT_ID
+~~~
+
+## 验证与运维
 
 ```bash
-# 1. 拉取并校验固定的上游源码（不进 git）
-python scripts/fetch_upstream.py
-
-# 2. 先只校验（要目标项目页开着）
-python scripts/install_assets.py --project <PROJECT_ID> --dry-run
-
-# 3. 真装：工作流 check→install，Skill save（已存在且一致则跳过）
-python scripts/install_assets.py --project <PROJECT_ID>
-
-# 4. 只读校验：服务/项目/槽位/Skill/队列
-python scripts/verify.py --project <PROJECT_ID>
-
-# 5. 用完释放资源（三档，按需要选一档就够）
-python scripts/comfyui_ctl.py free            # 卸模型、放显存，服务还在
-python scripts/comfyui_ctl.py watch           # 空闲 10 分钟自动 free，45 分钟自动 stop
-python scripts/comfyui_ctl.py stop            # 直接停；队列忙会拒绝，除非 --force
-python scripts/comfyui_ctl.py start           # 起服务（默认跟随调用方作业，DSH 关掉它也跟着走）
+python -m unittest discover -s tests -p "test_standalone*.py"
+python tests/test_chat_workspaces.py
+python tests/test_native_chat_api.py
+python tests/test_workbench_dsh.py
+node --test bridge/host.test.mjs
+cd vendor/ComfyArt@2f7de453
+python tests/test_workbench_state.py
+npm run typecheck
+npm run build
+node --experimental-strip-types --experimental-vm-modules --test tests/workbench-assistant.test.mjs tests/workbench-state.test.ts
 ```
 
-前置：ComfyUI 已装 ComfyArt（`custom_nodes/ComfyArt`）、`enable-mcp` 打开、目标项目页在浏览器里开着（画布命令由页面执行，没开页就超时）。
+浏览器验收可运行 `SCREENSHOTS=0 CDP_URL=http://127.0.0.1:9228 node scripts/e2e-standalone-ui.mjs`（先手动开启隔离的 CDP 浏览器与离线配置的共绘）；交互13项，截图为可选证据，不提交GPU。
 
+更多实测状态见 [STATUS](docs/STATUS.md)；架构见 [智能体](docs/architecture-agents.md)、[双端会话](docs/architecture-sessions.md)。
 
+ComfyUI 插件兼容模式仍保留：先构建，再用 [deploy_fork.py](scripts/deploy_fork.py) 预演/部署。部署前需要由你停服；脚本保留备份和收据，支持 `--rollback <receipt>`，不覆盖用户数据或模型。独立运行不需要执行该部署脚本。
 
-## 统一助手（同页，完整 DSH）
+[comfyui_ctl.py](scripts/comfyui_ctl.py) 是单独的可选资源管理工具，共绘不会调用它来自动拉起、停止或卸载生成服务。
 
-页面里的对话与生成卡按钮送到**同一个项目 DSH Agent**，不是另建一个直连模型的简化聊天：
+## 仓库结构
 
-- Agent 由 DSH 进程内桥（`bridge/host.mjs`）用原生 `agentPresets.mount` 挂**完整预设**，再追加项目级 MCP（`serverName=workbench`）。系统提示词、原生 Skill、文件工具一律保留，不套用旧适配那套禁用清单。
-- 喜鹊只作底层模型网关；桥不接受 Web token、不复制系统提示词。
-- 每个 `project+chat` 一个 session；重复 `request.id` 不会重复入队；新项目即新会话，**不冒充**已有 Desktop 聊天历史。
-- 生成类工具仍走聊天既有 `run_mode=ask` 审批；实测新建 DSH chat 默认 `ask`。
-- 未连上时明确失败：`GET /bot/chats/{cid}/skills` 返回 503 并给出原因，**不回退扁平 Skill 包**。
-
-提案链路（都不触发生成、不覆盖原文件）：
-
+```text
+cocanvas/                    独立 aiohttp host、存储和 ComfyUI 代理
+vendor/ComfyArt@2f7de453/     受管分支前后端源码（非自动恢复的上游副本）
+bridge/                     DSH 进程内项目桥与协议测试
+assets/                     可选工作流与提示词资产
+scripts/                    启动、回归、部署、上游补丁导出
+patches/                    与固定上游版本的可审查差异
+tests/                      独立运行、工作区、迁移与 provider 回归
 ```
-generator(read)          → 读卡的描述与工作流
-generator(propose_prompt)→ 存草稿到卡元数据，卡内对照
-[用户点采用]              → 只改描述，可 Ctrl+Z
-custom_workflow(read → propose → read_draft) → 节点差异
-[用户点另存并使用]        → 新文件 + 卡级绑定，不改全局槽
-```
-
-验收与运维：
-
-```bash
-node scripts/repro-unified-ui.mjs        # 页面回归（本机工作流可选、AI 入口、零生成）
-node scripts/e2e-dsh-assistant.mjs --project <PID>   # 桥挂载后：原生 Skill 目录与 session
-python scripts/deploy_fork.py            # 预演部署；--apply 需先停服；--rollback <receipt>
-```
-
-## 已知缺口（都是实测出来的，不是猜的）
-
-1. **自定义视频图在 MCP 侧选不中**：`src/models.ts:99` 是 `return video ? builtin : [...builtin, ...customModels()]`，视频只列内置。自定义 ID 只有 `custom:generate`/`custom:music`/`custom:model3d`。画布 UI 下拉可用，`generate_video` 无参数可选。补丁规格见 `patches/0001-video-custom-workflows.md`。
-2. **`@prompt` 标在 linked 节点上会被静默重定向**：`textKey` 回退到「唯一剩余字符串输入」，Qwen 会写进 `negative_prompt`，H3 会写进 `ref_image_size`，而 `check` 仍返回 `errors: []`。验收必须带 linked 负向用例。
-3. **自定义 refVideo 上限 2 图/1 视频/1 音频**，内置 r2v 是 9/3/3。两条路不能混写。
-4. **同一项目多标签**会把旧页标 stale 并静默忽略命令——表现为 20s 超时。只留一个活动标签。
 
 ## 许可
 
-本仓库自有代码 MIT（见 `LICENSE`）。上游 ComfyArt MIT，其 `licenses/tldraw-LICENSE.md` 对 tldraw 生产使用另有条款；本仓库只做本地试用与二次开发，不替上游承诺生产授权。资产里的 Qwen-Image 2.1 权重适用 Qwen Research License；MiniMax H3 权重适用其自身条款，商用前自行核对。
+自有代码见 [MIT 许可](LICENSE)，上游许可清单见 [licenses](vendor/ComfyArt@2f7de453/licenses/)。tldraw 的生产使用条款独立于 MIT，本分支保留其原有行为与提示。权重需遵循各自条款；本仓库不分发权重、个人凭证、本地会话或生成媒体。

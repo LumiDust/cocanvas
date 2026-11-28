@@ -33,6 +33,8 @@ class Chat(Base):
     project:      Mapped[str] = mapped_column(String)
     title:        Mapped[str] = mapped_column(String, default="", server_default="")
     provider:     Mapped[str] = mapped_column(String)
+    workspace_path: Mapped[str] = mapped_column(String, default="", server_default="")
+    workspace_name: Mapped[str] = mapped_column(String, default="", server_default="")
     resume_token: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     run_mode:     Mapped[str] = mapped_column(String, default="auto", server_default="auto")
     pinned:       Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
@@ -114,6 +116,12 @@ def _engine() -> Engine:
                 cur.close()
 
             Base.metadata.create_all(engine)
+            # Additive migration: existing chats keep their original native Session directory.
+            with engine.begin() as connection:
+                columns = {row[1] for row in connection.exec_driver_sql("PRAGMA table_info(comfyart_chats)")}
+                for column in ("workspace_path", "workspace_name"):
+                    if column not in columns:
+                        connection.exec_driver_sql(f"ALTER TABLE comfyart_chats ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
             _engines[path] = engine
         return engine
 

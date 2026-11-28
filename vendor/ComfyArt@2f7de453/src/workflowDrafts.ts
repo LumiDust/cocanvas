@@ -175,8 +175,6 @@ function validateGraph(graph: PromptGraph, inventory: WorkflowNodeInventory | nu
     const required = record(info?.input?.required) ? info.input.required : {}
     const optional = record(info?.input?.optional) ? info.input.optional : {}
     const specs = { ...required, ...optional }
-    // Dotted inputs (`images.image_1`, `values.a`) are dynamic collection slots the backend
-    // enumerates for the UI, not obligations: a text-to-image graph legitimately omits them.
     // A required entry shaped as an object (not a [type, options] tuple) is a nested collection
     // such as `images`; graphs routinely omit it when the feature is unused.
     for (const input of Object.keys(required)) {
@@ -185,7 +183,8 @@ function validateGraph(graph: PromptGraph, inventory: WorkflowNodeInventory | nu
       // COMFY_AUTOGROW_V3 declares a growable list; with min 0 an empty/absent list is legal.
       const grow = Array.isArray(spec) && typeof spec[0] === 'string' && spec[0].startsWith('COMFY_AUTOGROW')
       const options = Array.isArray(spec) && record(spec[1]) ? spec[1] as Record<string, unknown> : undefined
-      const optionalGrow = grow && (options?.min ?? 0) === 0
+      const template = record(options?.template) ? options.template : undefined
+      const optionalGrow = grow && (template?.min ?? options?.min ?? 0) === 0
       if (!group && !optionalGrow && !own(node.inputs, input)) issues.push({ code: 'input_required', nodeId, input, message: `Node ${nodeId}.${input}: required input is missing.` })
     }
     for (const [input, value] of Object.entries(node.inputs)) {

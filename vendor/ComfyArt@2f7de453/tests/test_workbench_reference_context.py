@@ -91,7 +91,7 @@ class NativePipe:
         request = self.sent[-1]
         if request['op'] == 'hello':
             return {'v': 1, 'id': request['id'], 'event': 'hello', 'version': 1,
-                    'capabilities': {'nativeAgent': True, 'scopedMcp': True}}
+                    'capabilities': {'nativeAgent': True, 'scopedMcp': True, 'workspaces': True, 'version':'bridge-v2'}}
         return {'v': 1, 'id': request['id'], 'event': 'done', 'seq': self.reads,
                 'resume_token': 'native-fixture', 'aborted': False}
 
@@ -146,6 +146,9 @@ class ReferenceContextApiTests(unittest.IsolatedAsyncioTestCase):
             raise AssertionError('reference_context must not read or prepare binary attachments')
 
         bot_api.send_core.prepare_attachments = forbidden_binary_preparation
+        from ComfyArt.bot.workspace_store import choose_workspace
+        chosen = self.root / 'chosen-workspace'
+        choose_workspace('project-a', 'default', 'HTTP fixture', str(chosen), create=True)
         response = await self.client.post('/comfyart/bot/chats', json={'project': 'project-a', 'provider': provider.id})
         self.assertEqual(response.status, 200, await response.text())
         chat = (await response.json())['chat']
@@ -169,6 +172,8 @@ class ReferenceContextApiTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn(value, send['input'])
         self.assertEqual(send['projectId'], 'project-a')
         self.assertEqual(send['chatId'], chat['id'])
+        self.assertEqual(send['workspacePath'], str(chosen))
+        self.assertEqual(send['workspaceName'], 'HTTP fixture')
 
 
 if __name__ == '__main__':

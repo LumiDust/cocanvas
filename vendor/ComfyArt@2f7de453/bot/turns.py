@@ -173,6 +173,8 @@ class TurnRunner:
                 TurnRequest(
                     chat_id=chat_id,
                     project_id=str(chat.get("project") or ""),
+                    workspace_path=str(chat.get("workspace_path") or ""),
+                    workspace_name=str(chat.get("workspace_name") or ""),
                     request_id=state.message_id,
                     user_text=provider_text if provider_text is not None else text,
                     resume_token=chat.get("resume_token"),

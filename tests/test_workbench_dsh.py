@@ -157,4 +157,40 @@ class ProviderTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(status.available)
         self.assertIn('not mounted or connected', status.detail)
 
+    async def test_legacy_bridge_cannot_silently_claim_native_workspace_registration(self):
+        pipe = FakePipe([{'event':'hello','version':1,'capabilities':{'nativeAgent':True}}])
+        async def connector(_descriptor): return pipe
+        provider = module.WorkbenchDshProvider(self.descriptor, connector=connector)
+        with self.assertRaisesRegex(module.WorkbenchBridgeError, "工作区接口"):
+            await provider.require_workspace_support()
+        pipe.responses = [{'event':'hello','version':1,'capabilities':{'nativeAgent':True,'workspaces':True,'version':'bridge-v2'}}]
+        self.assertEqual((await provider.probe()).version, 'bridge-v2')
+        pipe.responses = [{'event':'hello','version':1,'capabilities':{'workspaces':True}}]
+        await provider.require_workspace_support()
+
+    async def test_workspace_snapshot_is_forwarded_for_new_turn_and_skills(self):
+        pipe = FakePipe([{'event':'done','seq':0}])
+        async def connector(_descriptor): return pipe
+        provider = module.WorkbenchDshProvider(self.descriptor, connector=connector)
+        async def emit(_event): pass
+        turn = providers.TurnRequest(chat_id='C', user_text='hi', project_id='P', workspace_path='E:/Film',workspace_name='Film')
+        await provider.send(turn,emit,providers.TurnHandle())
+        self.assertEqual(pipe.sent[0]['workspacePath'],'E:/Film')
+        self.assertEqual(pipe.sent[0]['workspaceName'],'Film')
+        pipe.responses = [{'event':'skills','skills':[]}]
+        await provider.native_skills('P','C','http://127.0.0.1:8190/comfyart/mcp?bot_chat=C',workspace_path='E:/Film',workspace_name='Film')
+        self.assertEqual(pipe.sent[-1]['workspacePath'],'E:/Film')
+
+    async def test_archive_and_history_queries_use_scoped_ops_without_waking_chat(self):
+        pipe = FakePipe([{'event':'session_state','archived':True}])
+        async def connector(_descriptor): return pipe
+        provider = module.WorkbenchDshProvider(self.descriptor, connector=connector)
+        self.assertTrue((await provider.session_state('P','C'))['archived'])
+        pipe.responses = [{'event':'unarchive','archived':False}]
+        await provider.set_archived('P','C',False)
+        pipe.responses = [{'event':'session_history','messages':[]}]
+        await provider.native_history('P','C')
+        self.assertEqual([r['op'] for r in pipe.sent],['session_state','unarchive','session_history'])
+        self.assertTrue(all(r['projectId']=='P' and r['chatId']=='C' for r in pipe.sent))
+
 if __name__ == '__main__': unittest.main()

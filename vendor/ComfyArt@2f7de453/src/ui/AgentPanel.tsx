@@ -20,6 +20,7 @@ import { ProjectHeader } from './ProjectHeader'
 import { detailsAtom } from './TaskDetails'
 import { CopyButton } from './CopyButton'
 import { t } from '../i18n'
+import { NativeSessionControls } from './NativeSessionControls'
 
 const NEAR_BOTTOM = 80
 
@@ -62,7 +63,7 @@ function History({ onError }: { onError: (msg: string) => void }) {
         {shown.length === 0 && <div className="ca-menu__empty">{t('agentPanel.noChatsYet')}</div>}
         {shown.map((c) => (
           <div key={c.id} className="ca-menu__item ca-history__item" data-on={c.id === current || undefined} onClick={() => { void openChat(c.id).catch(fail); setOpen(false) }}>
-            <span className="ca-menu__grow">{c.title || t('agentPanel.newChat')}</span>
+            <span className="ca-menu__grow">{c.archived ? '[已归档] ' : ''}{c.title || t('agentPanel.newChat')}</span>
             <span className="ca-menu__key">{c.busy ? t('agentPanel.inProgress') : providers.find((p) => p.id === c.provider)?.label ?? c.provider}</span>
             <button type="button" className="ca-history__del" title={t('common.delete')} onClick={(e) => { e.stopPropagation(); void deleteChat(c.id).catch(fail) }}>{Icons.trash}</button>
           </div>
@@ -158,6 +159,7 @@ export function AgentPanel({ editor, projectId, max, onMax, onCollapse, onError 
         <strong>{dshSession?.newSession && dshSession.projectId === projectId && dshSession.chatId === chat?.id ? 'DSH 项目助手（新会话）' : 'DSH 项目助手'}</strong>
         <span>{dshIssue ?? '生成卡优化与工作流提案均在此会话处理。也可直接输入修改要求。'}</span>
         {contextOnly && <span>{REFERENCE_CONTEXT_NOTICE}</span>}
+        {chat && <NativeSessionControls chat={chat} />}
       </div>}
       <div ref={list} className="ca-chat" onScroll={onScroll}>
         {enabled === false && (

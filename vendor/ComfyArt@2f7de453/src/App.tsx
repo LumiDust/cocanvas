@@ -85,6 +85,7 @@ import { TopBar } from './ui/TopBar'
 import { VideoEditor } from './ui/VideoEditor'
 import { VideoToolbar } from './ui/VideoToolbar'
 import { Zoom } from './ui/Zoom'
+import { WorkbenchBar } from './ui/WorkbenchBar'
 import { lang, t } from './i18n'
 import { uuid } from './id'
 
@@ -245,6 +246,7 @@ export function App({ id }: { id: string }) {
             )}
           />
         )}
+        <WorkbenchBar projectId={id} />
         <div className="ca-body">
           {editor && <SidePanel editor={editor} left onError={setError} />}
           <div className="ca-canvas">

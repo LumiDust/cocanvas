@@ -5,3 +5,16 @@
 - 现有部署固定 ComfyArt 1.3.1；本轮保留许可行为、现有项目数据和资源释放语义。
 - 用户澄清核心价值是 DSH 的原生 Skill 与系统指令，而不是单纯调用同一大模型。最终主路径应为 ComfyArt 页面 → 项目 DSH Agent → 喜鹊/模型与画布工具；停止把新增 AI 能力设计成另一套独立直连模型的简化聊天。
 - 旧调研已发现 ComfyArt 的 DSH 适配会创建 MCP-only overlay；接入时需验证有效 Skill/工具目录，而不只看 provider 名称。
+
+## 2026-11-29 发布改造
+- 独立 host 正在以显式 adapter 复用 vendor 路由，/api/comfyart 必须留在本地；生成相关才反代。
+- 原型把 Codex --version 成功当聊天可用是错误信号：需拆 installed/chat_supported/available。
+- 原型工作区读会 mkdir、跨用户共用project键、create真假不严格，正在修存储与接口测试。
+- DSH桥的 session_state/archive/unarchive 虽有分支但不在 op whitelist，实际永远 Unknown operation；自动 unarchive 会覆盖用户归档意图，改为明确恢复动作。
+- 前端将连接状态与工作区设置收在顶部窄栏，二次确认绑定当前名称/目录，输入变化取消旧确认，不使用假状态点。
+
+## 发布前独立审计
+- P1：Desktop先激活CoCanvas既有Session时借用live Agent不重装动态workbench MCP，会失去画布工具；已用独立MCP lease修复，真实Cordis双桥27/27测试与独立审查通过。
+- P1：HTTP原生历史读在await期间有WS新回合，会覆盖busy与streaming消息。已以最终DB/ACTIVE重校验+前端per-chat activity epoch修复；HTTP真实fixture+前端deferred snapshot红绿验证。
+- P2：原生history仅筛event.type会暴露model-only的surfaceOp=replace压缩摘要；限定append-human transcript，已修复并经append/replace红绿回归。
+- 浏览器交互13项通过（新增首页检测）（独立8190、后端不可达）：确认前不绑定、改输入废弃确认、确认创建、MCP离线编辑、保存重载，/prompt=0。headless截图表面黑屏，改用独立普通浏览器视觉检查，交互数据与图片证据分开记录。

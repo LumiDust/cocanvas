@@ -1,59 +1,21 @@
-# 智能体运行时架构（2026-11-29）
+# 多智能体与独立运行
 
-## 结论先说
+## 两个已存在的适配接缝
 
-画布不再假设"智能体 = DSH"。它先问一句"这台机器上谁能跑对话"，再从里面挑一个。
-DSH 只是其中一个适配器；本机已装 Codex CLI 0.163.0，可以直接当第二个。
+共绘有独立 [aiohttp host](../cocanvas/app.py)；ComfyUI 是可离线的生成后端，DSH 是一个智能体适配器。工作台打开和本地项目保存不以它们在线为前提。
 
-## 运行时注册表（已实现）
+[运行时探测](../vendor/ComfyArt@2f7de453/bot/agents.py) 区分 installed、chat_supported、available。DSH 通过本机命名管道读取 hello；Codex/Claude 只执行固定 --version 探测，不启动 app-server，不宣称已经能聊天。
 
-`GET /comfyart/bot/agents` 实测返回：
+[状态接口](../vendor/ComfyArt@2f7de453/api/workbench_state.py) 一次返回工作区、智能体事实和 ComfyUI 可达性。生成 URL 来自 host app 配置，而不是硬编码本机安装路径。顶部 [连接栏](../vendor/ComfyArt@2f7de453/src/ui/WorkbenchBar.tsx) 允许重新检测和用户自定义工作区，离线时仍保留画布编辑。
 
-```json
-{"agents":[
- {"id":"dsh-workbench","kind":"dsh","available":true,"version":"bridge-v1",
-  "detail":"Connected to the resident native DSH project Bridge"},
- {"id":"codex-cli","kind":"cli","command":"codex","available":true,"version":"codex-cli 0.163.0"},
- {"id":"claude-cli","kind":"cli","command":"claude","available":false,"detail":"claude is not on PATH"}
-],"default":"dsh-workbench"}
-```
+## 独立存储与代理
 
-探测逻辑在 `bot/agents.py`：DSH 走桥的 `hello`；CLI 走 `shutil.which` + `--version`，8 秒超时，失败不外抛。
-新增运行时只需加一条 spec + 一个 transport，页面不受影响。
+本地 userdata、项目、聊天索引和输入素材由 --data-dir 管理；/api/comfyart 请求在本地执行，不反代回 ComfyUI 来伪装独立。生成 endpoints/生成 WebSocket 才走 ComfyUI；离线时返回明确状态。上传输入在真正提交生成前同步到后端，失败不提交。
 
-## 工作区由用户定（不做隐式默认）
+无 torch/comfy/server 的轻量 Python 环境只需 aiohttp 与 SQLAlchemy 即可启动。原插件的媒体处理库是可选项，真正调用时缺包报告错误，而非伪造结果。宿主兼容代码保持私有，不把假 ComfyUI 模块注入整个进程。
 
-和 DSH「新建工作区」一个语义：用户在画布上选一个目录作为会话工作区，画布把它作为会话 cwd 传下去。
-- 已存在的目录：直接可用
-- 不存在的目录：页面提示"是否创建"，确认后 mkdir，再作为工作区
-- 不自动把任何目录注册成工作区；DSH 侧看到的就是普通会话 cwd
+## 生命周期
 
-这意味着画布侧要存一个「本项目的 agent + 工作区」配置，而不是写死 `<repo>/.workbench-sessions`。
+共绘不自动启动 DSH、ComfyUI、Codex 或 Claude。可用性不等于用户同意运行任务。后续增加新智能体需实现持续会话/工具/MCP transport 和协议测试；本批没有把 Codex one-shot 子代理冒充为画布多轮助手。
 
-## 独立运行形态
-
-目标：这个分支仓库自己就是一个可运行程序，自带 web 页面，不再依赖"必须是 ComfyUI 插件"。
-
-分层：
-
-```
-comfyart-server（aiohttp）
-  ├─ 静态页面 dist/
-  ├─ 现有 api/* 路由（bot/chats、mcp、canvas 命令）
-  └─ /api/* 反代到 ComfyUI（可用 COMFY_URL 指定）
-```
-
-三种启动方式都要支持：ComfyUI 插件内、独立进程（`python -m <pkg>`）、未来桌面壳。
-需要 ComfyUI 的能力（出图、workflow）通过 HTTP 调，不再直接 import ComfyUI 模块。
-
-## 顺序
-
-1. 运行时选择：页面顶部显示可用运行时与版本，未可用时给出具体原因（已完成探测，待接 UI）
-2. 工作区选择：项目配置持久化 + 目录不存在时提示创建
-3. 独立 server：抽出 aiohttp app，静态托管 + /api 反代
-4. 第二运行时：Codex CLI 适配器（非交互 exec 或 app-server 协议），验证同一套提案链路
-
-## 安全边界
-
-- 画布不自行拉起任意进程；"请求启动"只在用户点击后执行，且命令与参数都来自固定白名单
-- CLI 运行时的工作目录只允许用户显式选择过的路径
+DSH 仍由其自身管理预设、原生 Skill、模型网关和工具。项目工作区由用户选择，已绑定会话保留快照；两端会话管理见 [双端会话](architecture-sessions.md)。

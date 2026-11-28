@@ -1,4 +1,6 @@
 import logging
+import asyncio
+from datetime import datetime
 
 from aiohttp import web
 
@@ -56,14 +58,54 @@ def _owned_chat(request: web.Request) -> dict:
     return chat
 
 
+def _native_timestamp(value, fallback):
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return float(value)
+    if isinstance(value, str):
+        try:
+            return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            pass
+    return fallback
+
+
+async def _sync_dsh_chat(chat: dict) -> tuple[dict, str]:
+    """Read facts for this owned binding; reads never wake or unarchive it."""
+    if chat["provider"] != "dsh-workbench":
+        return chat, ""
+    provider = get_provider(chat["provider"])
+    if provider is None or not hasattr(provider, "session_state"):
+        return chat, "DSH 会话状态尚未连接。"
+    try:
+        state = await asyncio.wait_for(provider.session_state(chat["project"], chat["id"]), 3)
+        patch = {}
+        if isinstance(state.get("archived"), bool) and state["archived"] != chat["archived"]:
+            patch["archived"] = state["archived"]
+        if isinstance(state.get("title"), str) and state["title"] and state["title"] != chat["title"]:
+            patch["title"] = state["title"]
+        if patch:
+            chat = chat_store.update_chat(chat["id"], **patch)
+        chat["native_session_id"] = state.get("sessionId")
+        return chat, ""
+    except Exception as exc:
+        return chat, "DSH 状态待同步：" + str(exc)[:240]
+
+
 @routes.get("/comfyart/bot/chats")
 async def bot_list_chats(request: web.Request) -> web.Response:
     if not bot_enabled():
         return bot_disabled()
     chats = chat_store.list_chats(request_user(request), request.query.get("project", ""),
                                   include_archived=request.query.get("archived") == "1")
-    for c in chats:
-        c["busy"] = c["id"] in ACTIVE_TURNS
+    limit = asyncio.Semaphore(4)
+    async def refresh(chat):
+        async with limit:
+            synced, issue = await _sync_dsh_chat(chat)
+            synced["busy"] = synced["id"] in ACTIVE_TURNS
+            if issue:
+                synced["native_sync_error"] = issue
+            return synced
+    chats = await asyncio.gather(*(refresh(c) for c in chats))
     return web.json_response({"chats": chats})
 
 
@@ -81,8 +123,21 @@ async def bot_create_chat(request: web.Request) -> web.Response:
     run_mode = body.get("run_mode") or ("ask" if provider_id == "dsh-workbench" else "auto")
     if run_mode not in ("auto", "ask"):
         return error("run_mode must be 'auto' or 'ask'", 400)
+    workspace = {"path": "", "name": ""}
+    if provider_id == "dsh-workbench":
+        from ..bot.workspace_store import get_workspace
+        workspace = get_workspace(project, request_user(request))
+        if not workspace.get("chosen") or not workspace.get("exists"):
+            return error("请先在顶部连接与工作区设置中选择工作区，再创建项目助手对话。", 409)
+        provider = get_provider(provider_id)
+        if hasattr(provider, "require_workspace_support"):
+            try:
+                await provider.require_workspace_support()
+            except Exception as exc:
+                return error(str(exc), 409)
     chat = chat_store.create_chat(user=request_user(request), project=project, provider=provider_id,
-                                  title=str(body.get("title") or ""), run_mode=run_mode)
+                                  title=str(body.get("title") or ""), run_mode=run_mode,
+                                  workspace_path=workspace["path"], workspace_name=workspace["name"])
     broadcast("chat_created", {"chat": chat})
     return web.json_response({"chat": chat})
 
@@ -93,13 +148,48 @@ async def bot_get_chat(request: web.Request) -> web.Response:
         return bot_disabled()
     chat = _owned_chat(request)
     messages = chat_store.list_messages(chat["id"])
+    read_ids = [m["id"] for m in messages]
     state = ACTIVE_TURNS.get(chat["id"])
     if state is not None:
         for m in messages:
             if m["id"] == state.message_id:
                 m["blocks"] = state.blocks
+    chat, issue = await _sync_dsh_chat(chat)
     chat["busy"] = state is not None
-    return web.json_response({"chat": chat, "messages": messages})
+    sync = {"source": "comfyart-local", "error": issue}
+    provider = get_provider(chat["provider"])
+    if chat["provider"] == "dsh-workbench" and state is None and hasattr(provider, "native_history"):
+        try:
+            native = await asyncio.wait_for(provider.native_history(chat["project"], chat["id"]), 3)
+            patch = {}
+            if isinstance(native.get("title"), str) and native["title"] and native["title"] != chat["title"]:
+                patch["title"] = native["title"]
+            if isinstance(native.get("archived"), bool) and native["archived"] != chat["archived"]:
+                patch["archived"] = native["archived"]
+            if patch:
+                chat = chat_store.update_chat(chat["id"], **patch)
+                chat["busy"] = False
+            rows = native.get("messages")
+            if isinstance(rows, list):
+                messages = [{"id": str(row["id"]), "chat_id": chat["id"], "parent_id": None,
+                             "role": row["role"], "blocks": [{"type": "text", "text": row["text"]}],
+                             "status": "done", "usage": None, "created_at": _native_timestamp(row.get("createdAt"), chat["created_at"])}
+                            for row in rows if row.get("role") in ("user", "assistant") and isinstance(row.get("text"), str)]
+            sync = {"source": "dsh-native-text", "limited": bool(native.get("limited") or native.get("hasMore")), "error": ""}
+        except Exception as exc:
+            sync["error"] = "原生消息待同步：" + str(exc)[:240]
+    latest = chat_store.list_messages(chat["id"])
+    now = ACTIVE_TURNS.get(chat["id"])
+    if now is not None or [m["id"] for m in latest] != read_ids:
+        # A turn started while history was read: return the live projection, never a stale snapshot.
+        for message in latest:
+            if now is not None and message["id"] == now.message_id:
+                message["blocks"] = now.blocks
+        chat = chat_store.get_chat(chat["id"]) or chat
+        chat["busy"] = now is not None
+        sync = {"source": "comfyart-local", "error": "", "reason": "turn_changed"}
+        messages = latest
+    return web.json_response({"chat": chat, "messages": messages, "native_sync": sync})
 
 
 @routes.patch("/comfyart/bot/chats/{cid}")
@@ -111,6 +201,15 @@ async def bot_update_chat(request: web.Request) -> web.Response:
     run_mode = body.get("run_mode")
     if run_mode is not None and run_mode not in ("auto", "ask"):
         return error("run_mode must be 'auto' or 'ask'", 400)
+    if "archived" in body:
+        if not isinstance(body["archived"], bool):
+            return error("archived must be a boolean", 400)
+        if chat["provider"] == "dsh-workbench":
+            provider = get_provider(chat["provider"])
+            try:
+                await provider.set_archived(chat["project"], chat["id"], body["archived"])
+            except Exception as exc:
+                return error("DSH Session archive failed: " + str(exc), 503)
     title = body.get("title")
     updated = chat_store.update_chat(
         chat["id"],
@@ -152,7 +251,9 @@ async def bot_native_skills(request: web.Request) -> web.Response:
         return error("Native Skill discovery belongs to the DSH project assistant", 400)
     try:
         result = await provider.native_skills(str(chat["project"]), str(chat["id"]),
-                                             _mcp_endpoint(chat["id"]), chat.get("resume_token"))
+                                             _mcp_endpoint(chat["id"]), chat.get("resume_token"),
+                                              workspace_path=chat.get("workspace_path", ""),
+                                              workspace_name=chat.get("workspace_name", ""))
     except Exception as exc:
         return error("DSH native Skill discovery failed: " + str(exc), 503)
     if result.get("resume_token"):
@@ -195,8 +296,10 @@ async def bot_dsh_archive(request: web.Request) -> web.Response:
     if not bot_enabled():
         return bot_disabled()
     chat = _owned_chat(request)
-    body = await request.json() if request.can_read_body else {}
-    archived = bool(body.get("archived"))
+    body = await json_body(request)
+    if not isinstance(body.get("archived"), bool):
+        return error("archived must be a boolean", 400)
+    archived = body["archived"]
     provider = get_provider(chat["provider"])
     if provider is None or provider.id != "dsh-workbench" or not hasattr(provider, "set_archived"):
         return error("Session archiving belongs to the DSH project assistant", 400)
@@ -204,15 +307,19 @@ async def bot_dsh_archive(request: web.Request) -> web.Response:
         result = await provider.set_archived(str(chat["project"]), str(chat["id"]), archived)
     except Exception as exc:
         return error("DSH Session archive failed: " + str(exc), 503)
+    updated = chat_store.update_chat(chat["id"], archived=archived)
+    broadcast("chat_updated", {"chat": updated})
     return web.json_response({"session_id": result.get("sessionId"), "archived": result.get("archived"),
-                              "project_id": chat["project"], "source": "dsh-native"})
+                              "project_id": chat["project"], "source": "dsh-native", "chat": updated})
 
 
 @routes.post("/comfyart/bot/chats/{cid}/send")
 async def bot_send(request: web.Request) -> web.Response:
     if not bot_enabled():
         return bot_disabled()
-    chat = _owned_chat(request)
+    chat, _issue = await _sync_dsh_chat(_owned_chat(request))
+    if chat["archived"]:
+        return error("会话已归档，请先显式恢复后继续。", 409)
     body = await json_body(request)
     text = str(body.get("text") or "").strip()
     try:

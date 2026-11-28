@@ -1,4 +1,6 @@
-# ComfyArt ↔ DSH 项目 Agent 接口核查
+# ComfyArt ↔ DSH 项目 Agent 接口核查（历史研究）
+
+> 本文保留2026-11-28的只读研究与旧HTTP路径证据；当前发布实现、工作区/归档/历史同步规则以 [bridge-v2协议](../bridge/protocol.md)、[当前状态](STATUS.md) 和 [双端会话架构](architecture-sessions.md) 为准。
 
 核查时间：2026-11-28，安装版本 0.2.2-rc.5。目标 Host：`http://127.0.0.1:61376`。
 

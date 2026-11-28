@@ -177,20 +177,35 @@ class WorkbenchDshProvider(AgentProvider):
             hello = await self._unary("hello")
             if hello.get("version") != _VERSION or not hello.get("capabilities", {}).get("nativeAgent"):
                 raise WorkbenchBridgeError("Mounted Bridge does not expose the full native Agent Interface")
-            return ProviderStatus(available=True, version="bridge-v1", logged_in=None,
-                                  detail="Connected to the resident native DSH project Bridge")
+            caps = hello.get("capabilities", {})
+            version = str(caps.get("version") or "bridge-v1")
+            detail = "Connected to the resident native DSH project Bridge"
+            if not caps.get("workspaces"):
+                detail += "; workspace synchronization needs bridge-v2 (reload DSH manually)"
+            return ProviderStatus(available=True, version=version, logged_in=None, detail=detail)
         except (OSError, ValueError, WorkbenchBridgeError, asyncio.TimeoutError) as exc:
             return ProviderStatus(available=False, detail="DSH Bridge is not mounted or connected: " + str(exc))
 
+    async def require_workspace_support(self) -> None:
+        hello = await self._unary("hello")
+        if not hello.get("capabilities", {}).get("workspaces"):
+            raise WorkbenchBridgeError("当前 DSH 桥尚未加载工作区接口，请先手动重启 DSH 后重新检测；原会话保持不变。")
+
     async def native_skills(self, project_id: str, chat_id: str, mcp_endpoint: str,
-                            resume_token: Optional[str] = None) -> dict:
+                            resume_token: Optional[str] = None, workspace_path: str = "",
+                            workspace_name: str = "") -> dict:
         fields = {"projectId": project_id, "chatId": chat_id, "mcpEndpoint": mcp_endpoint}
+        if workspace_path:
+            fields.update({"workspacePath": workspace_path, "workspaceName": workspace_name})
         if resume_token:
             fields["resume_token"] = resume_token
         return await self._unary("skills", **fields)
 
     async def session_state(self, project_id: str, chat_id: str) -> dict:
         return await self._unary("session_state", projectId=project_id, chatId=chat_id)
+
+    async def native_history(self, project_id: str, chat_id: str) -> dict:
+        return await self._unary("session_history", projectId=project_id, chatId=chat_id)
 
     async def set_archived(self, project_id: str, chat_id: str, archived: bool) -> dict:
         op = "archive" if archived else "unarchive"
@@ -222,6 +237,8 @@ class WorkbenchDshProvider(AgentProvider):
         handle._workbench_request_id = request_id
         request = {"v": _VERSION, "id": request_id, "op": "send",
                    "projectId": project_id, "chatId": turn.chat_id, "input": turn.user_text}
+        if getattr(turn, "workspace_path", ""):
+            request.update({"workspacePath": turn.workspace_path, "workspaceName": turn.workspace_name})
         if turn.resume_token:
             request["resume_token"] = turn.resume_token
         if turn.model:

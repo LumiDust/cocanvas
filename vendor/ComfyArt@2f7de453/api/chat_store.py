@@ -8,7 +8,7 @@ from sqlalchemy import delete, select, update
 from . import db
 from .db import Chat, Message
 
-_CHAT_FIELDS = ("id", "user", "project", "title", "provider", "resume_token", "run_mode", "pinned", "archived", "created_at", "updated_at")
+_CHAT_FIELDS = ("id", "user", "project", "title", "provider", "workspace_path", "workspace_name", "resume_token", "run_mode", "pinned", "archived", "created_at", "updated_at")
 _MESSAGE_FIELDS = ("id", "chat_id", "parent_id", "role", "blocks", "status", "resume_token_after", "usage", "created_at")
 _JSON_FIELDS = ("blocks", "usage")
 
@@ -48,9 +48,11 @@ def get_chat(chat_id: str) -> Optional[dict]:
         return _chat(row) if row else None
 
 
-def create_chat(*, user: str, project: str, provider: str, title: str = "", run_mode: str = "auto") -> dict:
+def create_chat(*, user: str, project: str, provider: str, title: str = "", run_mode: str = "auto",
+                workspace_path: str = "", workspace_name: str = "") -> dict:
     now = time.time()
     row = Chat(id=uuid.uuid4().hex, user=user, project=project, title=title, provider=provider, resume_token=None,
+               workspace_path=workspace_path, workspace_name=workspace_name,
                run_mode=run_mode, pinned=False, archived=False, created_at=now, updated_at=now)
     with db.session() as s:
         s.add(row)

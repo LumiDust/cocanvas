@@ -100,10 +100,13 @@ export const chatsAtom = atom<BotChat[]>('bot chats', [])
 export const chatIdAtom = atom<string | null>('bot chat id', null)
 export const messagesAtom = atom<BotMessage[]>('bot messages', [])
 export const newProviderAtom = atom<string>('bot new provider', 'dsh-workbench')
+export const dshSyncAtom = atom<{ source: string; error?: string; limited?: boolean } | null>('DSH native history synchronization', null)
 export const dshSessionAtom = atom<{ chatId: string; projectId: string; newSession: boolean } | null>('DSH project assistant session', null)
 
 let project = ''
 let me = ''
+let chatReadEpoch = 0
+const chatActivity = new Map<string, number>()
 
 async function json<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await api(path, init)
@@ -190,6 +193,7 @@ export async function ensureDshProjectChat(expectedProject = project): Promise<B
   newProviderAtom.set(DSH_PROVIDER)
   requireDshConnection()
   const current = currentChat()
+  if (current?.project === expectedProject && current.provider === DSH_PROVIDER && current.archived) throw new Error('当前 DSH 会话已归档，请先恢复，或明确新建对话。')
   if (current?.project === expectedProject && current.provider === DSH_PROVIDER && !current.archived) return current
   if (dshChatOpening?.projectId === expectedProject) return dshChatOpening.promise
   const promise = (async () => {
@@ -217,16 +221,22 @@ export async function ensureDshProjectChat(expectedProject = project): Promise<B
 
 export async function loadChats() {
   const requestedProject = project
-  const result = await json<{ chats: BotChat[] }>(`/comfyart/bot/chats?project=${encodeURIComponent(requestedProject)}`)
-  if (project === requestedProject) chatsAtom.set(result.chats)
+  const activity = new Map(chatActivity)
+  const result = await json<{ chats: BotChat[] }>(`/comfyart/bot/chats?project=${encodeURIComponent(requestedProject)}&archived=1`)
+  if (project !== requestedProject) return
+  const live = new Map(chatsAtom.get().map(chat => [chat.id, chat]))
+  chatsAtom.set(result.chats.map(chat => (chatActivity.get(chat.id) ?? 0) !== (activity.get(chat.id) ?? 0) ? live.get(chat.id) ?? chat : chat))
 }
 
 export async function openChat(id: string | null) {
+  const epoch = ++chatReadEpoch
+  const version = id ? chatActivity.get(id) ?? 0 : 0
   chatIdAtom.set(id)
-  if (!id) return messagesAtom.set([])
-  const { chat, messages } = await json<{ chat: BotChat; messages: BotMessage[] }>(`/comfyart/bot/chats/${id}`)
-  if (chatIdAtom.get() !== id) return
+  if (!id) { dshSyncAtom.set(null); return messagesAtom.set([]) }
+  const { chat, messages, native_sync } = await json<{ chat: BotChat; messages: BotMessage[]; native_sync?: { source: string; error?: string; limited?: boolean } }>(`/comfyart/bot/chats/${id}`)
+  if (epoch !== chatReadEpoch || chatIdAtom.get() !== id || chat.project !== project || (chatActivity.get(id) ?? 0) !== version) return
   upsertChat(chat)
+  dshSyncAtom.set(native_sync ?? null)
   messagesAtom.set(messages)
 }
 
@@ -255,6 +265,7 @@ export async function sendMessage(input: SendInput, target?: { chatId: string; p
   const chat = target ? chatsAtom.get().find((c) => c.id === target.chatId && c.project === target.projectId) : await ensureChat()
   if (!chat || chat.project !== project || (target && target.projectId !== project)) throw new Error('当前项目会话已变化，请重新发起任务。')
   if (target?.provider && chat.provider !== target.provider) throw new Error('项目助手会话不匹配；此次任务未发送。')
+  if (chat.archived) throw new Error('此会话已归档，请先显式恢复后继续。')
   if (chat.provider === DSH_PROVIDER) requireDshConnection()
   await json(`/comfyart/bot/chats/${chat.id}/send`, send(input))
 }
@@ -389,13 +400,20 @@ export function startBot(projectId: string, isStale: () => boolean) {
     messagesAtom.set([])
     chatsAtom.set([])
     dshSessionAtom.set(null)
+    dshSyncAtom.set(null)
+    chatActivity.clear()
+    chatReadEpoch++
     newProviderAtom.set(DSH_PROVIDER)
   }
   project = projectId
   void refreshBot()
   const stops = [
-    onComfyEvent('comfyart-bot', (e: { event: string }) => {
-      if (!isStale()) reducers[e.event]?.(e)
+    onComfyEvent('comfyart-bot', (e: { event: string; chat_id?: string; chat?: BotChat }) => {
+      if (!isStale()) {
+        const id = e.chat_id ?? e.chat?.id
+        if (id) chatActivity.set(id, (chatActivity.get(id) ?? 0) + 1)
+        reducers[e.event]?.(e)
+      }
     }),
     watchDirectTasks(),
     onReconnect(() => {

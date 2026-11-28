@@ -1,42 +1,30 @@
-# 交接：还差一次 DSH 重启
+# 共绘发布交接
 
-## 现状（2026-11-28 22:4x）
+## 独立程序
 
-ComfyUI 侧已部署完成并在跑（`http://127.0.0.1:8188/comfyart/?project=06bebaf4`）。页面回归 `[GREEN]` 两次：本机 H3 可选、AI 入口在、零生成请求。
+在仓库根安装 [requirements](../requirements.txt)，构建受管分支前端后运行：
 
-DSH 侧的桥模块**已写入 profile 但尚未被 Loader 装载**：
+~~~sh
+python -m cocanvas --host 127.0.0.1 --port 8190 --data-dir .cocanvas --comfy-url http://127.0.0.1:8188
+~~~
 
-- `C:/Users/li205/.dsh/profiles/desktop/cordis.patch.yml` 有 `# >>> comfyart-workbench native DSH bridge >>>` 段，name 为绝对路径 `E:/dsh/workspace/comfyart-workbench/bridge/host.mjs`
-- `.runtime/dsh-bridge.json` 不存在，`\\.\pipe\dsh-comfyart-*` 不存在
-- 页面 provider 明确报 “Bridge is not mounted”，`/bot/chats/{cid}/skills` 返回 503，**不降级为扁平 Skill**
+访问 <http://127.0.0.1:8190/comfyart/>。后端离线不影响画布与本地项目；顶部“连接与工作区”显示状态、重新检测和手动工作区选择。目录不存在时明确二次确认。不自动启动DSH/ComfyUI。
 
-## 重启后按顺序做
+## DSH桥更新
 
-1. `node scripts/e2e-dsh-assistant.mjs --project 06bebaf4`
-   - 期望：`ok:true`、`hello.nativeAgent:true`、`nativeSkills.count > 0`、`session.resumeToken:true`
-   - 失败时读 `.runtime/bridge-status.json`：`{stage,code,message}` 会指出卡在 loadNativeModules / listen / publication 哪一步
-2. 页面里选 `DSH 完整项目助手`，在同一页发一句“优化这张卡的描述”，确认：
-   - 走的是原生 Skill（不是 WB 扁平包）
-   - 只在卡内出现提案，未自动出图
-3. 点“采用描述”后确认可 Ctrl+Z；再让它“把步数改成 6”，走 read→propose→另存→卡上切换
+[桥协议](../bridge/protocol.md) 给出绝对路径profile insert及8190 mcpOrigins示例。源码已具备bridge-v2；当前DSH仍跑旧模块时页面会显示待更新，选择工作区后的新对话也会检查能力。
 
-## 回退
+用户择机手动重启DSH后：
 
-- 插件代码：`python scripts/deploy_fork.py --rollback receipts/deploy-<stamp>.json`（原目录保留为 `ComfyArt.before-workbench-*.disabled`）
-- DSH 桥：删掉 profile 里 `# >>> comfyart-workbench native DSH bridge >>>` 到 `# <<< ... <<<` 之间整段，重启
-- 已装工作流/Skill 用 `scripts/install_assets.py` 可重放；无关用户数据与模型未被改动
+1. 重新检测应显示bridge-v2。
+2. 在共绘选择名称和目录，新建DSH对话，确认DSH侧出现真正Workspace及该Session。
+3. 两侧归档/恢复应对同一个Session起效。读消息/同步/退出不自动解档或归档。
+4. 共绘“同步DSH记录”读已绑定的原生用户/助手文本；完整工具详情在DSH。
 
-## 历史记录隔离（新增，需下一次重启生效）
+旧会话沿用原cwd，不迁移到新选择目录，也不会导入任意当前Desktop对话。旧“专用cwd等于分组”“退出即归档”“任何读取先解档”策略均已废弃。
 
-桥创建的会话会出现在 DSH 历史里，因为它们是真正的 DSH Session。当前代码已做两件事：
+## 验收与代码
 
-- 会话工作目录改为 `<repo>/.workbench-sessions`，与项目聊天分组分开；
-- DSH 退出/重载时，由桥把自己拥有的会话 `archiveSession` 归档；`resume` 前先解档，旧画布对话仍能继续。
+实证与边界见 [STATUS](STATUS.md)，可重复命令见 [README](../README.md)。浏览器回归脚本为 [e2e-standalone-ui.mjs](../scripts/e2e-standalone-ui.mjs)，运行时需独立CoCanvas和本机CDP浏览器；它只对新测试项目进行操作、结束关闭自建标签、生成请求为0。
 
-已存在的四条旧记录（“工作流保存前缀修改提案”等）不会自动消失：可在 DSH 会话列表里右键归档，或等桥在下次退出时归档它本次碰过的会话。
-
-## 已知仍需验收
-
-- 桥在真实 Host 里 mount 完整预设后的 Skill 执行（不是目录枚举）
-- `ask` 审批在真实生成请求上的拦截
-- ComfyUI 重启后 MCP 有限重连（配置 maxAttempts:100）
+已创建私有仓库 [LumiDust/cocanvas](https://github.com/LumiDust/cocanvas)。推送使用仓库级127.0.0.1:7897代理；本地凭证和测试data/截图不进入git。

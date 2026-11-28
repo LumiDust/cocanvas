@@ -32,6 +32,8 @@ class TurnRequest:
     comfy_mcp_argv: list[str] = field(default_factory=list)
     project_id: str = ""
     request_id: str = ""
+    workspace_path: str = ""
+    workspace_name: str = ""
 
 
 @dataclass

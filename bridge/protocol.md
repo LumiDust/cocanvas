@@ -1,102 +1,67 @@
-# DSH Workbench Bridge — JSONL v1
+# DSH Workbench Bridge：JSONL v1，能力版本 bridge-v2
 
-## Module / Interface
+## 宿主和安装
 
-[host.mjs](<E:/dsh/workspace/comfyart-workbench/bridge/host.mjs>) is a Cordis namespace plugin (`name`, `inject`, `apply`). It runs **inside the existing DSH Host**, never boots a second Host and never reads BrowserAuth, cookies, credentials or system prompt. Config: `workspace` (absolute repo root), `desktopRuntimeRoot` (installed DSH root containing `node_modules`), optional `preset` (an existing complete preset; omitted follows `agentPresets.defaultId`).
+[host.mjs](host.mjs) 是现有 DSH Host 内的 Cordis 插件，不另起 Host，不复制系统提示词或读取认证信息。完整预设通过原生 agentPresets.mount 载入，项目 MCP 在其后挂载；文件工具、Skills 和原有上下文编排保持原生。
 
-Startup derives a local pipe name from current user + normalized repo path and publishes the non-secret descriptor at `REPO/.runtime/dsh-bridge.json`: `{version:1,pipe,path,pid,workspace,preset}`. Windows uses `\\.\pipe\dsh-comfyart-HASH` and `readableAll:false,writableAll:false`. No TCP listener. Disposal closes its sockets/server and cancels/drains/disposes only AgentHandles the Module created.
+profile 顶层插入示例（替换本机绝对路径）：
 
-## Session placement and history hygiene
-
-Canvas chats are real DSH Sessions, so they show up in the app's history unless handled. Two measures:
-
-- every Session is created with `meta.cwd = <workspace>/.workbench-sessions` (override with config `sessionCwd`), so they group apart from project chats instead of mixing into the default workspace;
-- when the Bridge itself tears down (`dispose`, i.e. DSH exit/reload) it archives the Sessions it owns through `workspaceRegistry.archiveSession(sessionId,{stopActivity:true})` when that service is available and `archiveOnClose` is not `false`; `resume` unarchives a Session first, so reopening an old canvas chat still works.
-
-Archiving is best effort: a missing service or a refused call never blocks the Host.
-
-## Requests
-
-One UTF-8 JSON object per LF (CRLF accepted), at most 1 MiB per frame; fragmented reads and several frames per read are supported.
-
-```json
-{"v":1,"id":"stable-action-id","op":"send","projectId":"P1","chatId":"C1","input":"Refine this card","context":{"cardId":"K1"},"model":{"provider":"ROUTE","model":"MODEL"},"mcpEndpoint":"http://127.0.0.1:8188/comfyart/mcp?bot_chat=C1","resume_token":"OPAQUE"}
-```
-
-Ops: `hello`, `status`, `models`, `skills`, `send`, `cancel`. All use `v:1,id,op`. `send` and `skills` require projectId/chatId. `cancel` additionally uses `requestId` for an already-owned send, and projectId/chatId must match it. `status` only exposes this Module's records (optionally filter projectId/chatId), never enumerates native Host sessions.
-
-`model` may also be the model-menu JSON string `[provider,model]`. Empty/omitted model preserves the Agent's original live default or recorded selection. Models come solely from `ctx.llm.listProviders/listModels`; no API-key inspection. Input/context are ordinary user content, never system sections. Attachments are not silently admitted as arbitrary native paths.
-
-MCP is mounted after the original preset, via the official `dsh-mcp-client` namespace under scoped `serverName=workbench`. Default URL: `http://127.0.0.1:8188/comfyart/mcp?project=PID`. If mcpEndpoint is supplied it must be exactly loopback 127.0.0.1:8188, path `/comfyart/mcp`, without userinfo/fragment; only project/bot_chat query keys are allowed, present project must equal PID and present bot_chat must equal CID. This preserves BotChat `ask` approval. The official supervisor has explicit finite reconnect `{enabled:true,initialDelayMs:500,maxDelayMs:10000,maxAttempts:100}`; initial discovery is awaited and `failOnStartupError:true`. A chat's binding stays fixed for its Agent lifecycle; provide the intended endpoint on its first `skills`/`send` request.
-
-## Events
-
-Every response has `v:1,id,event`. Unary ops return `hello/status/models/skills/cancel`, or `error`. A send has monotonically increasing `seq` and emits:
-
-- `accepted`: `sessionId,resume_token`, queue state. Receipt means queued, not completed; the early token also survives a later connection loss.
-- `text_delta`: `text`, `channel` (`text`/`thinking`), native attemptId/revision/index where available.
-- `tool_start`: `callId,name,input` (parsed JSON or raw argument text).
-- `tool_result`: `callId,name,text,is_error`; only this owned Session's result.
-- `error`: stable `code,message`; no stack, system/message, request/header, prompt assembly, replay state or model configuration dump.
-- `done`: `sessionId,resume_token,usage,aborted,error?`.
-
-On connection loss the turn remains owned and running. Reconnect with the **same id and same action payload** to replay its journal, never enqueue it twice. `resume_token` is validated recovery metadata, not part of action identity. Reusing an id with different scope/payload fails `request_id_conflict`. Replay has an explicit bounded journal and returns `replay_unavailable` if exceeded; even then the id is never executed again. Dedupe is Bridge-process lifetime, not a cross-process exactly-once claim. Busy sends serialize per project+chat; unrelated scopes run independently. Cancel only aborts the specified active request, or removes that request from the Bridge queue; it never cancels another chat or native Desktop Agent.
-
-`resume_token` binds namespace/project/chat/session/preset. Live reconnect reuses the held AgentHandle. After Module disposal/reload, an explicit matching token uses native `ctx.agents.resume` and validates the persisted Session's cwd/preset before composition. Tokens never authorize adopting an arbitrary Desktop session. Persisted resume requires the Host's normal session persistence. Without a token this Module creates a fresh project-owned identity; no Desktop history is imported.
-
-## Exact native seam
-
-Installed 0.2.2-rc.5 source verified: `agentPresets.resolve(id?)`; `agents.create({sessionId,meta:{cwd,agentPreset},agentOptions,setup})`; `agents.resume({resumeSessionId,agentOptions,setup})`; `AgentHandle={agent,dispose():Promise<void>}`. Setup calls `installModelSelection(agentCtx)`, `await agentPresets.mount(agentCtx,id)` (its private retain/effect handles revision lifetime), then `await agentCtx.plugin(mcpNamespace,config)`. `agent.followup(createUserMessage({content,source:{kind:'user'}}))`; `agent.whenIdle()`; `agent.cancel({kind:'user'},{keepInbox:true})`. Event sources are scoped `agent/assistant-stream`, `agent/error`, and `session/event`, always checked by exact Agent/Session object identity. Native prompt, Skills, FS and agent-instructions are not replaced or disabled.
-
-## Integration state
-
-This file specifies the implementation Interface; deployment is parent-owned. Native Agent lifecycle/interface tests are mock-backed and execute no model/GPU. The actual Windows named pipe, fragmented/coalesced UTF-8 framing, atomic descriptor and Python-to-Node hello/models roundtrip were also exercised with a fake native registry; these read-only requests created zero Agents. The installed official module exports and immutable user-message constructor passed a pure import self-test. None of this establishes the existing Host's live preset/tool availability, MCP server reachability or cross-account Windows pipe ACL behavior. A first load needs an explicit Host profile insert at its top level (not inside an Agent preset), configured installed runtime root, existing complete preset, native persistence for cold resume, and the project MCP endpoint. No running Host/profile is edited by this work.
-
-## Minimal Host profile insert (parent integration only)
-
-The existing selected **default** is `agentPresets.defaultId` (includes `selectedDefault`). Omit `preset` to resolve that native default on each newly-created chat. If the selected Desktop chat uses a non-default existing preset, pass that known preset ID explicitly; this Module never reads/adopts that chat or copies its system prompt. Each project's model follows Host live defaults until its own native model selection is recorded.
-
-```yaml
+~~~yaml
 - insert:
     - id: comfyart-workbench-bridge
-      name: 'file:///E:/dsh/workspace/comfyart-workbench/bridge/host.mjs'
+      name: E:/Projects/cocanvas/bridge/host.mjs
       config:
-        workspace: 'E:/dsh/workspace/comfyart-workbench'
-        desktopRuntimeRoot: 'E:/dsh/desktop/resources/app/dsh'
+        workspace: E:/Projects/cocanvas
+        desktopRuntimeRoot: E:/dsh/desktop/resources/app/dsh
+        mcpOrigins:
+          - http://127.0.0.1:8190
         # preset: EXISTING_COMPLETE_PRESET_ID
-```
+~~~
 
-Host startup is bounded at 15000 ms. Invalid runtime/workspace configuration, official-module import failure, or a pipe/listen/publication error is contained in this Module: `apply` logs `comfyart-workbench-bridge startup failed: CODE: MESSAGE`, starts owned cleanup and returns rather than rejecting the Host load. A late initialization still converges to cleanup; another instance's occupied pipe and descriptor are untouched. A missing descriptor then produces a visible unavailable Provider, not a second process or model fallback.
+插件 name 使用绝对路径，不使用 file URL 字面量。省略 preset 跟随 DSH 的有效默认预设。配置/桥更新后由用户手动重新加载 DSH；共绘不启动或重启它。
 
-Exports: `name='comfyart-workbench-bridge'`, `inject=['agents','agentPresets','agentDefaultModel','llm']`, `apply(ctx,config):Promise<void>`; the implementation's test seam is `createProjectBridge(ctx,config,native)` plus `listenProjectBridge(bridge,{publishDescriptor?})`. Only the real plugin's default publication path is intended for deployment. Remove this insert to unload through Cordis; the disposer waits for in-flight pipe startup and closes only its own Agent handles. No patch to DSH installed source is required.
+桥发布非秘密 descriptor：REPO/.runtime/dsh-bridge.json，含 version=1、pipe/path、pid、workspace、preset；Windows pipe 仅当前用户可访问。启动诊断写入同目录 bridge-status.json，成功 stage=listening；失败带明确阶段和错误，不偷偷开第二个 Host。
 
-Python registration (performed by parent, not this Module):
+## Interface
 
-```python
-from .workbench_dsh import WorkbenchDshProvider
-register_provider(WorkbenchDshProvider(descriptor_path=lambda: configured_descriptor_setting))
-```
+每 LF 一条 UTF-8 JSON，v=1、稳定 id、op；上限1MiB，支持fragmented/coalesced帧。
 
-`descriptor_path` accepts str/Path or a zero-argument callable. Empty source uses `COMFYART_WORKBENCH_ROOT/.runtime/dsh-bridge.json`, otherwise the Adapter's repository root. `connector` is an optional async transport dependency for offline tests. `TurnRequest.project_id` and `request_id` must be supplied from the real chat/project and stable assistant message ID; `mcp_endpoint` is forwarded exactly. `supports_branch=False`, `attachments=False`: native attachment receipts/branch semantics are not fabricated. A missing descriptor or disconnection is an explicit error, never a local LLM fallback or a new DSH process.
+~~~json
+{"v":1,"id":"stable-action-id","op":"send","projectId":"P1","chatId":"C1","workspacePath":"E:/Projects/Film","workspaceName":"Film","mcpEndpoint":"http://127.0.0.1:8190/comfyart/mcp?project=P1&bot_chat=C1","input":"Only propose a prompt edit"}
+~~~
 
-## Reproduction / verification
+操作：hello、status、models、skills、send、cancel、session_state、session_history、archive、unarchive。hello 的 capabilities.version 是 bridge-v2；workspaces、sessionState、sessionHistory 按实际宿主能力返回，不因为模块存在就假设可用。
 
-```bash
-node --check bridge/host.mjs
-node --check scripts/probe-native-bridge.mjs
-WORKBENCH_TEST_PYTHON=/absolute/path/to/python node --test bridge/host.test.mjs
-python -B -m unittest discover -s tests -p test_workbench_dsh.py -v
-python -B scripts/probe-native-bridge.py --compile-only
-node scripts/probe-native-bridge.mjs --self-test --runtime-root E:/dsh/desktop/resources/app/dsh
-# After parent mounts the insert, read-only checks (no model turn):
-node scripts/probe-native-bridge.mjs --op hello
-node scripts/probe-native-bridge.mjs --op status
-# Creates/mounts only the dedicated project Agent; no model turn, requires live MCP:
-node scripts/probe-native-bridge.mjs --op skills --project PID --chat CID --mcp-endpoint 'http://127.0.0.1:8188/comfyart/mcp?bot_chat=CID'
-python -B scripts/probe-native-bridge.py --models
-```
+workspacePath 必须为绝对路径。新建时通过原生 WorkspaceRegistry.create(path,name) 注册/复用并 attachSession；Skills 使用该 Session 的实际 header.cwd。更改项目工作区不会迁移旧会话。
 
-Limits: 1 MiB JSONL frame; 4096 retained request IDs per Bridge lifetime; 8 MiB replay journal per request (overflow is explicit, never re-executed). Cross-process action dedupe is not claimed; native Session persistence is required for cold resume. Live Skill *execution*, FS tools, model response, ComfyArt approval and service-restart reconnect need first-load verification by the integrator; this work did not run those actions.
+mcpEndpoint 必须为已允许的本机 HTTP origin/path，scope query 与项目/聊天一致。默认兼容8188；mcpOrigins 可显式增加8190或完整endpoint URL。增加白名单不改变旧fallback，独立工作台需传明确的8190 endpoint。项目MCP的连接和回连有超时预算；绑定不在一个活动Agent生命周期内偷偷更换。
 
-Execution evidence (2026-11-28, Node v22.23.1, bundled Python): Node suite **15/15 passed, 0 skipped** with `DSH_DESKTOP_RUNTIME_ROOT` and `WORKBENCH_TEST_PYTHON` set; Python Provider suite **6/6 passed**; main Module/test/probe `node --check` passed; Python in-memory compilation passed for all 3 Python deliverables (`pycacheWritten:false`); official import self-test reported `networkRequests:0,modelRequests:0,profilesBooted:0,nativeAgentsCreated:0`; `git diff --check` passed. The namespace-plugin tests exercised contained bad-configuration startup and unload during actual pipe/descriptor startup; a separate occupied-pipe test preserved the first owner's descriptor byte-for-byte. Existing 61376 Host was not queried or reconfigured by these tests.
+## 身份、恢复和所有权
 
+project+chat 派生确定Session id，resume_token绑定 namespace/project/chat/session/preset/cwd/endpoint。不接管任意 Desktop 会话，不重放整个网页历史。
+
+恢复顺序：已活动的ctx.agents.get(id) → known-id Session/header/stat → resume已有持久化身份 → 仅缺失时create。已有Agent只借用，不重新挂preset、不取得第二个writer；桥释放仅dispose自己创建的handle。旧Session沿用原cwd，不能用attachSession迁移。
+
+send id+payload在一个桥进程内去重/回放；重复id换payload报request_id_conflict；回放超预算报replay_unavailable而不重跑。这里不承诺跨进程exactly-once。
+
+## 归档和历史
+
+session_state/history只读，不create/resume，不解档，不枚举全局会话。归档的send/skills报session_archived；只有显式unarchive调用解档。bridge teardown不自动归档。
+
+archive使用原生registry.archiveSession(id,{stopActivity:true})；unarchive使用原生恢复方法；状态成功后由HTTP层更新本地投影。
+
+session_history返回sessionId、messages、title可选、archived、cursor、hasMore、limited、truncated、nextBeforeSeq、projection。消息只有稳定id/seq、role=user或assistant、text、可选createdAt。请求maxMessages默认100，上限200，beforeSeq可分页；每条32Ki字符、整页128Ki字符。limited=true表示这只是文本投影：不透传system、reasoning或原始tool payload，完整详情仍在DSH。
+
+共绘当前是打开/返回页面/明确点击后同步的快照，不声称双端逐事件完整UI实时镜像。原生观察器总在finally释放。
+
+## 流式发送
+
+事件均含v/id/event。send按seq递增：accepted(sessionId,resume_token)、text_delta、tool_start、tool_result、error、done(usage,aborted,error可选)。取消仅作用于匹配requestId的本项目回合；不取消其它会话。
+
+连接断开不等于任务结束；恢复需复用相同id与payload。错误返回稳定code/message，不输出堆栈、原始提示词装配或凭证。电脑交互能力不由桥另开一条通道，保持原生预设的原样能力。
+
+## 验证与边界
+
+[host.test.mjs](host.test.mjs) 覆盖workspace注册、真实cwd传给Skills、归档/恢复、同id持久化恢复、live借用、writer竞争、MCP origins、有限文本投影和owner-only清理。可用DSH_DESKTOP_RUNTIME_ROOT启用已安装官方模块加载测试，Python跨语言pipe测试需另设Python解释器。
+
+这些测试不请求模型或GPU；也不替代重载后对真实宿主新工作区/归档操作的现场验收。共绘会检测旧能力版本并提示手动更新，而不是默默忽略用户所选工作区。

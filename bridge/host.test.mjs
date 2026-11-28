@@ -6,13 +6,17 @@ import os from 'node:os';
 import { mkdtemp, rm, access, readFile } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { createProjectBridge, listenProjectBridge, apply as applyBridge } from './host.mjs';
+import { createRequire } from 'node:module';
+import { pathToFileURL } from 'node:url';
+import { createServer } from 'node:http';
+import { createProjectBridge, listenProjectBridge, loadNativeModules, apply as applyBridge } from './host.mjs';
 
-function fixture({manual=false,workspace='E:/dsh/workspace/comfyart-workbench'}={}) {
+function fixture({manual=false,workspace='E:/dsh/workspace/comfyart-workbench',registry,config={}}={}) {
   const calls = []; const made = []; const listeners = new Map();
   const completions=new Map(), starts=[],waiters=[];
   const nextStart=()=>starts.length?Promise.resolve(starts.shift()):new Promise(resolve=>waiters.push(resolve));
   const ctx = {
+    workspaceRegistry:registry,
     agentDefaultModel: { currentSelection: () => ({provider:'native',model:'original'}) },
     agentPresets: { defaultId:'complete', resolve: async id => ({id:id ?? 'complete'}),
       mount: async (_ctx,id) => { calls.push(['mount',id]); return {id}; },
@@ -40,10 +44,188 @@ function fixture({manual=false,workspace='E:/dsh/workspace/comfyart-workbench'}=
     }},get:()=>undefined
   };
   const native={installModelSelection:()=>calls.push(['selection']),createUserMessage:input=>({id:'message-id',role:'user',...input}),mcpClient:{name:'mcp-client',apply(){}}};
-  const bridge=createProjectBridge(ctx,{workspace,preset:'complete'},native);
+  const bridge=createProjectBridge(ctx,{workspace,preset:'complete',...config},native);
   return {bridge,calls,made,ctx,listeners,native,nextStart,complete:id=>completions.get(id)?.()};
 }
 const request=(id,projectId='P1',chatId='C1')=>({v:1,id,op:'send',projectId,chatId,input:'hello'});
+const operation=(op,id=op,extra={})=>({v:1,id,op,projectId:'P1',chatId:'C1',...extra});
+async function invoke(bridge,input){const events=[];await bridge.handle(input,event=>events.push(event));return events;}
+
+test('real Cordis runtime installs and shares native MCP tools for a Desktop-first Agent',{skip:!process.env.DSH_DESKTOP_RUNTIME_ROOT,timeout:20000},async t=>{
+  const require=createRequire(path.join(process.env.DSH_DESKTOP_RUNTIME_ROOT,'package.json'));
+  const load=specifier=>import(pathToFileURL(require.resolve(specifier)).href);
+  const [cordis,scopeModule,promptModule,toolsModule,native]=await Promise.all([load('@deepseek-ai/cordis'),load('@deepseek-ai/dsh-scope'),load('@deepseek-ai/dsh-system-prompt'),load('@deepseek-ai/dsh-tools'),loadNativeModules(process.env.DSH_DESKTOP_RUNTIME_ROOT)]);
+  const rpc=[];const server=createServer(async(req,res)=>{
+    if(req.method!=='POST'){res.writeHead(req.method==='DELETE'?200:405);res.end();return;}
+    let body='';for await(const chunk of req)body+=chunk;
+    const message=JSON.parse(body);rpc.push(message.method);
+    if(message.id===undefined){res.writeHead(202);res.end();return;}
+    let result;
+    if(message.method==='initialize')result={protocolVersion:message.params.protocolVersion,capabilities:{tools:{}},serverInfo:{name:'canvas-runtime-fixture',version:'1.0.0'}};
+    else if(message.method==='tools/list')result={tools:[{name:'canvas_probe',description:'Synthetic canvas test tool',inputSchema:{type:'object',properties:{}}}]};
+    else if(message.method==='tools/call')result={content:[{type:'text',text:'canvas runtime fixture'}]};
+    else {res.writeHead(200,{'Content-Type':'application/json'});res.end(JSON.stringify({jsonrpc:'2.0',id:message.id,error:{code:-32601,message:'Not implemented in fixture'}}));return;}
+    res.writeHead(200,{'Content-Type':'application/json'});res.end(JSON.stringify({jsonrpc:'2.0',id:message.id,result}));
+  });
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  const origin='http://127.0.0.1:'+server.address().port,root=new cordis.Context();let scope,first,second;
+  t.after(async()=>{await first?.dispose();await second?.dispose();await scope?.dispose();await root.fiber.dispose();server.closeAllConnections();await new Promise(resolve=>server.close(resolve));});
+  await root.plugin(promptModule.default,{});await root.plugin(toolsModule.default,{});
+  const f=fixture({registry:{archivedSessionIds:[]}});const id=(await invoke(f.bridge,operation('session_state','runtime-id')))[0].sessionId;await f.bridge.dispose();
+  let enqueued=0;const agent={id,session:{header:{id,cwd:path.resolve('E:/dsh/workspace/comfyart-workbench'),agentPreset:'complete'}},status:'idle',model:{select(){}},followup(){assert.ok(root.tools.get('mcp__workbench__canvas_probe',agent),'native scoped MCP tool must be registered before enqueue');enqueued++;},whenIdle:async()=>{},cancel(){}};
+  scope=scopeModule.createScope(root,agent);agent.ctx=scope.ctx;f.ctx.agents.get=value=>value===id?agent:undefined;
+  f.ctx.agents.create=async()=>assert.fail('borrow must not create an Agent');f.ctx.agents.resume=async()=>assert.fail('borrow must not acquire a second writer');
+  const config={workspace:'E:/dsh/workspace/comfyart-workbench',preset:'complete',mcpOrigins:[origin]};
+  first=createProjectBridge(f.ctx,config,native);second=createProjectBridge(f.ctx,config,native);
+  const mcpEndpoint=origin+'/comfyart/mcp?bot_chat=C1';
+  const a=await invoke(first,{...request('runtime-first'),mcpEndpoint});assert.equal(a.at(-1).error,undefined);
+  const b=await invoke(second,{...request('runtime-second'),mcpEndpoint});assert.equal(b.at(-1).error,undefined);
+  assert.equal(enqueued,2);assert.equal(rpc.filter(method=>method==='initialize').length,1);assert.equal(rpc.filter(method=>method==='tools/list').length,1);
+  assert.equal(f.calls.some(row=>row[0]==='mount'),false);assert.equal(root.tools.get('mcp__workbench__canvas_probe'),undefined);
+  await first.dispose();assert.ok(root.tools.get('mcp__workbench__canvas_probe',agent));
+  await second.dispose();assert.equal(root.tools.get('mcp__workbench__canvas_probe',agent),undefined);assert.notEqual(scope.ctx.fiber.uid,null,'borrower cleanup must leave the native Agent scope alive');
+});
+
+test('Desktop-first live Session receives scoped canvas MCP once without remounting its preset',async t=>{
+  const f=fixture();const initial=await invoke(f.bridge,request('before-desktop-restart'));const token=initial.at(-1).resume_token,previous=f.made[0];await f.bridge.dispose();
+  let activated=false,plugins=0;const desktopCtx={...previous.ctx,plugin:async(module,config)=>{plugins++;assert.equal(module,f.native.mcpClient);assert.equal(config.serverName,'workbench');await module.apply(desktopCtx,config);}};
+  f.native.mcpClient={name:'canvas-live-fixture',apply:async()=>{activated=true;}};
+  const desktopAgent={...previous,ctx:desktopCtx,followup(message){assert.equal(activated,true,'canvas MCP must be ready before enqueue');return previous.followup.call(this,message);}};
+  f.ctx.agents.get=id=>id===desktopAgent.id?desktopAgent:undefined;f.ctx.agents.create=async()=>{assert.fail('live Session must not be recreated');};f.ctx.agents.resume=async()=>{assert.fail('live Session must not take another writer');};
+  const mounts=f.calls.filter(row=>row[0]==='mount').length;
+  const first=createProjectBridge(f.ctx,{workspace:'E:/dsh/workspace/comfyart-workbench',preset:'complete'},f.native),second=createProjectBridge(f.ctx,{workspace:'E:/dsh/workspace/comfyart-workbench',preset:'complete'},f.native);t.after(async()=>{await first.dispose();await second.dispose();});
+  const a=await invoke(first,{...request('desktop-live-first'),resume_token:token});assert.equal(a.at(-1).error,undefined);assert.equal(plugins,1);
+  const b=await invoke(second,{...request('desktop-live-second'),resume_token:token});assert.equal(b.at(-1).error,undefined);assert.equal(plugins,1);assert.equal(f.calls.filter(row=>row[0]==='mount').length,mounts);
+  const disposals=f.calls.filter(row=>row[0]==='dispose').length;await first.dispose();await second.dispose();assert.equal(f.calls.filter(row=>row[0]==='dispose').length,disposals);
+});
+
+test('a create/session collision recovers by resume while a foreign writer never gets a second writer',async t=>{
+  const f=fixture();f.ctx.sessions={get:()=>undefined};f.ctx.sessionPersistence={stat:async()=>undefined};
+  const resumes=[];
+  f.ctx.agents.create=async options=>{
+    const agent={id:options.sessionId,session:{header:{cwd:options.meta.cwd,agentPreset:options.meta.agentPreset}},ctx:{on:()=>()=>{},plugin:async()=>{},get:()=>undefined},model:{select:()=>{}},followup(){},whenIdle:()=>Promise.resolve(),cancel(){}};
+    resumes.push(agent);throw Object.assign(new Error('session already exists'),{name:'SessionAlreadyExistsError'});};
+  f.ctx.agents.resume=async options=>{const agent=resumes.shift();await options.setup(agent.ctx,agent);return {agent,dispose:async()=>f.calls.push(['race-resume-dispose',agent.id])};};
+  const raced=await invoke(f.bridge,request('created-elsewhere'));assert.equal(raced.at(-1).error,undefined);assert.equal(f.ctx.agents.get?.(raced[0].sessionId),undefined);
+  const other=fixture();const known={header:{id:f.ctx.agents.get?f.ctx.agents.get()?.id:'comfyart-known',cwd:path.join(os.tmpdir(),'known-session-cwd'),agentPreset:'complete'}};other.ctx.agents.get=()=>undefined;other.ctx.sessionPersistence={stat:async()=>known};other.ctx.agents.resume=async()=>{throw Object.assign(new Error('owned'),{name:'SessionAlreadyOwnedError'});};
+  const busy=await invoke(other.bridge,{...request('writer-busy'),resume_token:null});assert.equal(busy[0].code,'session_writer_busy');assert.equal(other.made.length,0);await other.bridge.dispose();
+});
+
+test('resume metadata with a malformed cwd is rejected on every passive and active operation',async t=>{
+  const registry={archivedSessionIds:[]};const f=fixture({registry});t.after(()=>f.bridge.dispose());
+  const original=await invoke(f.bridge,request('token-original'));
+  const claims=JSON.parse(Buffer.from(original.at(-1).resume_token,'base64url').toString('utf8'));claims.cwd={path:'not-a-string'};
+  const resume_token=Buffer.from(JSON.stringify(claims)).toString('base64url');
+  for(const op of ['session_state','session_history','skills','send']){
+    const result=await invoke(f.bridge,{...request('malformed-'+op),op,resume_token});assert.equal(result[0].code,'invalid_resume_token');
+  }
+  assert.equal(f.calls.filter(row=>row[0]==='followup').length,1);
+});
+
+test('an archive arriving during asynchronous setup still blocks Skills admission',async t=>{
+  const registry={archivedSessionIds:[]};const f=fixture({registry});t.after(()=>f.bridge.dispose());
+  const id=(await invoke(f.bridge,operation('session_state','race-id')))[0].sessionId;
+  f.ctx.agentPresets.resolve=async()=>{registry.archivedSessionIds.push(id);return {id:'complete'};};
+  const events=await invoke(f.bridge,operation('skills','raced-skills'));
+  assert.equal(events[0].code,'session_archived');
+});
+
+test('missing native capabilities are explicit and teardown never archives implicitly',async()=>{
+  const missing=fixture();
+  assert.equal((await invoke(missing.bridge,operation('session_state')))[0].code,'archive_unavailable');
+  assert.equal((await invoke(missing.bridge,operation('archive')))[0].code,'archive_unavailable');
+  assert.equal((await invoke(missing.bridge,{...request('missing-workspace'),workspacePath:'E:/dsh/workspace/selected'}))[0].code,'workspace_unavailable');
+  const hello=(await invoke(missing.bridge,{v:1,id:'missing-capabilities',op:'hello'}))[0];assert.equal(hello.capabilities.workspaces,false);assert.equal(hello.capabilities.sessionState,false);assert.equal(hello.capabilities.sessionHistory,false);await missing.bridge.dispose();
+  const archives=[];const f=fixture({registry:{archivedSessionIds:[],archiveSession:async id=>archives.push(id)},config:{archiveOnClose:true}});
+  assert.equal((await invoke(f.bridge,operation('session_history')))[0].code,'history_unavailable');
+  await invoke(f.bridge,request('teardown-preserves-visible'));await f.bridge.dispose();assert.deepEqual(archives,[]);
+});
+
+test('native human transcript omits model-only surface replacement summaries',async t=>{
+  const f=fixture({registry:{archivedSessionIds:[]}});t.after(()=>f.bridge.dispose());const id=(await invoke(f.bridge,operation('session_state','surface-id')))[0].sessionId;
+  const message=(seq,type,text,surfaceOp)=>({seq,time:1700000000000+seq,type,surfaceOp,data:{message:{content:[{type:'text',text}]}}});
+  const events=[message(0,'user/message','human input','append'),message(1,'assistant/message','human reply','append'),message(2,'user/message','INTERNAL SUMMARY',{op:'replace',startSeq:0,endSeq:1})];
+  f.ctx.sessionQuery={observeSession:async()=>({header:{id,cwd:'E:/dsh/workspace/comfyart-workbench'},events,cursor:2,[Symbol.dispose](){}})};
+  const history=(await invoke(f.bridge,operation('session_history','human-surface')))[0];
+  assert.deepEqual(history.messages.map(row=>row.text),['human input','human reply']);assert.equal(JSON.stringify(history).includes('INTERNAL SUMMARY'),false);assert.equal(history.hasMore,false);
+});
+
+test('native history is bounded, sequenced, passive and excludes non-message data',async t=>{
+  const registry={archivedSessionIds:[]};const f=fixture({registry});t.after(()=>f.bridge.dispose());
+  const id=(await invoke(f.bridge,operation('session_state','history-id')))[0].sessionId;registry.archivedSessionIds.push(id);
+  const entry=(seq,type,text,extra={})=>({seq,time:1700000000000+seq,type,surfaceOp:'append',data:{message:{content:[{type:'text',text}]},...extra}});
+  const events=[entry(0,'system/message','SYSTEM SECRET'),entry(1,'user/message','first user'),entry(2,'assistant/message','first answer'),entry(3,'tool/result','TOOL SECRET'),entry(4,'user/message','second user'),entry(5,'assistant/message','second answer',{message:{content:[{type:'reasoning',text:'REASONING SECRET'},{type:'text',text:'second answer'}]}}),{seq:6,time:1700000000006,type:'session/title',data:{title:'Native title'}}];
+  let disposed=0,reads=0;f.ctx.sessionQuery={observeSession:async value=>{reads++;assert.equal(value,id);return {header:{id,cwd:'E:/dsh/workspace/old-cwd'},events,cursor:6,projections:{values:{title:'Native title'}},[Symbol.dispose](){disposed++;}};}};
+  const history=(await invoke(f.bridge,operation('session_history','history',{maxMessages:2})))[0];
+  assert.equal(history.event,'session_history');assert.equal(history.sessionId,id);assert.equal(history.title,'Native title');assert.equal(history.archived,true);
+  assert.deepEqual(history.messages.map(row=>[row.id,row.role,row.text]),[[id+':4','user','second user'],[id+':5','assistant','second answer']]);
+  assert.equal(history.hasMore,true);assert.equal(history.limited,true);assert.equal(history.cursor,6);assert.equal(history.nextBeforeSeq,4);
+  assert.equal(JSON.stringify(history).includes('SECRET'),false);assert.equal(disposed,1);assert.equal(f.made.length,0);assert.deepEqual(registry.archivedSessionIds,[id]);
+  const older=(await invoke(f.bridge,operation('session_history','older',{maxMessages:2,beforeSeq:4})))[0];assert.deepEqual(older.messages.map(row=>row.text),['first user','first answer']);assert.equal(older.hasMore,false);
+  const invalid=(await invoke(f.bridge,operation('session_history','invalid-limit',{maxMessages:201})))[0];assert.equal(invalid.code,'invalid_request');assert.equal(reads,2);
+  const token=(await invoke(f.bridge,operation('session_history','invalid-scope',{resume_token:'e30'})))[0];assert.equal(token.code,'invalid_resume_token');assert.equal(reads,2);
+  assert.equal((await invoke(f.bridge,{v:1,id:'history-capability',op:'hello'}))[0].capabilities.sessionHistory,true);
+});
+
+test('MCP origins explicitly admit independent ports and configured endpoint paths only',async t=>{
+  const f=fixture({config:{mcpOrigins:['http://127.0.0.1:8190','http://127.0.0.1:8191/custom/mcp']}});t.after(()=>f.bridge.dispose());
+  const allowed=await invoke(f.bridge,{...request('independent-port'),mcpEndpoint:'http://127.0.0.1:8190/comfyart/mcp?bot_chat=C1'});
+  assert.equal(allowed.at(-1).error,undefined);assert.equal(f.calls.find(row=>row[0]==='plugin')[1].url,'http://127.0.0.1:8190/comfyart/mcp?bot_chat=C1');
+  const custom=await invoke(f.bridge,{...request('custom-path','P2','C2'),mcpEndpoint:'http://127.0.0.1:8191/custom/mcp?bot_chat=C2'});assert.equal(custom.at(-1).error,undefined);
+  for(const [suffix,url] of [['wrong-port','http://127.0.0.1:8192/comfyart/mcp?project=P3'],['wrong-path','http://127.0.0.1:8190/other?project=P3'],['wrong-origin','http://example.com:8190/comfyart/mcp?project=P3'],['duplicate','http://127.0.0.1:8190/comfyart/mcp?project=P3&project=P3']]){
+    assert.equal((await invoke(f.bridge,{...request(suffix,'P3','C3'),mcpEndpoint:url}))[0].code,'invalid_mcp_endpoint');
+  }
+});
+
+test('persisted identity resumes its original cwd and live reuse never takes a second writer',async t=>{
+  const f=fixture();const first=await invoke(f.bridge,request('original-before-restart'));const id=first[0].sessionId,agent=f.made[0],cwd=agent.session.header.cwd;await f.bridge.dispose();
+  const registrations=[],attached=[];f.ctx.workspaceRegistry={archivedSessionIds:[],create:async(dir,title)=>{registrations.push([dir,title]);return {id:'legacy-workspace',path:dir,attachSession:async value=>attached.push(value)};}};
+  f.ctx.sessions={get:()=>undefined};f.ctx.sessionPersistence={stat:async value=>{assert.equal(value,id);return {header:{...agent.session.header,id}};}};
+  f.ctx.agents.get=()=>undefined;f.ctx.agents.create=async()=>{throw Object.assign(new Error('duplicate id'),{name:'SessionAlreadyExistsError'});};
+  let resumes=0;f.ctx.agents.resume=async options=>{resumes++;assert.equal(options.resumeSessionId,id);assert.equal(options.meta,undefined);await options.setup(agent.ctx,agent);return {agent,dispose:async()=>f.calls.push(['resumed-owner-dispose',id])};};
+  const recovered=createProjectBridge(f.ctx,{workspace:'E:/dsh/workspace/comfyart-workbench',preset:'complete',sessionCwd:'E:/dsh/workspace/changed-new-default'},f.native);t.after(()=>recovered.dispose());
+  const restored=await invoke(recovered,{...request('recovered-without-token'),workspacePath:'E:/dsh/workspace/selected-elsewhere',workspaceName:'New selection'});
+  assert.equal(restored.at(-1).error,undefined);assert.equal(restored[0].sessionId,id);assert.equal(resumes,1);
+  assert.deepEqual(registrations,[[cwd,undefined]]);assert.deepEqual(attached,[id]);assert.equal(agent.session.header.cwd,cwd);
+  f.ctx.agents.get=value=>value===id?agent:undefined;const beforeMounts=f.calls.filter(row=>row[0]==='mount').length;
+  const borrowed=createProjectBridge(f.ctx,{workspace:'E:/dsh/workspace/comfyart-workbench',preset:'complete'},f.native);
+  const result=await invoke(borrowed,{...request('borrow-live'),resume_token:restored.at(-1).resume_token});
+  assert.equal(result.at(-1).error,undefined);assert.equal(resumes,1);assert.equal(f.calls.filter(row=>row[0]==='mount').length,beforeMounts);
+  await borrowed.dispose();assert.equal(f.calls.filter(row=>row[0]==='resumed-owner-dispose').length,0);
+  await recovered.dispose();assert.equal(f.calls.filter(row=>row[0]==='resumed-owner-dispose').length,1);
+});
+
+test('selected workspace registers its canonical cwd and attaches the native Session',async t=>{
+  const cwd=await mkdtemp(path.join(os.tmpdir(),'comfyart-selected-workspace-'));t.after(()=>rm(cwd,{recursive:true,force:true}));
+  const registrations=[],attached=[];const ws={id:'workspace-selected',path:cwd,title:'DSH selected',attachSession:async id=>attached.push(id)};
+  const registry={archivedSessionIds:[],create:async(dir,title)=>{registrations.push([dir,title]);return ws;}};
+  const f=fixture({registry});t.after(()=>f.bridge.dispose());
+  const events=await invoke(f.bridge,{...request('selected-workspace'),workspacePath:cwd,workspaceName:'Chosen title'});
+  assert.equal(events.at(-1).error,undefined);
+  assert.deepEqual(registrations,[[cwd,'Chosen title']]);assert.deepEqual(attached,[events[0].sessionId]);
+  assert.equal(f.calls.find(row=>row[0]==='create')[1].meta.cwd,cwd);
+  let skillsCwd;f.ctx.agentPresets.serviceFor=()=>({list:async options=>{skillsCwd=options.cwd;return [];}});
+  await invoke(f.bridge,operation('skills','selected-skills'));assert.equal(skillsCwd,cwd);
+  const hello=(await invoke(f.bridge,{v:1,id:'v2',op:'hello'}))[0];
+  assert.equal(hello.capabilities.version,'bridge-v2');assert.equal(hello.capabilities.workspaces,true);assert.equal(hello.capabilities.sessionState,true);
+});
+
+test('archive is explicit and passive state plus Skills never restore a Session',async t=>{
+  const changes=[];const registry={archivedSessionIds:[],archiveSession:async(id,options)=>{changes.push(['archive',id,options]);registry.archivedSessionIds.push(id);},unarchiveSession:async id=>{changes.push(['unarchive',id]);registry.archivedSessionIds=registry.archivedSessionIds.filter(value=>value!==id);}};
+  const f=fixture({registry});t.after(()=>f.bridge.dispose());
+  const state=(await invoke(f.bridge,operation('session_state')))[0];
+  assert.equal(state.event,'session_state');assert.equal(state.archived,false);assert.equal(f.made.length,0);
+  registry.archivedSessionIds.push(state.sessionId);
+  assert.equal((await invoke(f.bridge,request('archived-send')))[0].code,'session_archived');
+  assert.equal((await invoke(f.bridge,operation('skills')))[0].code,'session_archived');
+  assert.equal((await invoke(f.bridge,operation('session_state','still-archived')))[0].archived,true);
+  assert.deepEqual(changes,[]);assert.equal(f.made.length,0);
+  assert.equal((await invoke(f.bridge,operation('unarchive')))[0].archived,false);
+  await invoke(f.bridge,request('restored-send'));assert.equal(f.made.length,1);
+  assert.equal((await invoke(f.bridge,operation('archive')))[0].archived,true);
+  assert.equal((await invoke(f.bridge,request('second-archived-send')))[0].code,'session_archived');
+  assert.equal(changes.filter(row=>row[0]==='unarchive').length,1);
+});
 
 test('cancellation targets one active request and leaves other projects and queued turns intact',async()=>{
   const f=fixture({manual:true});const a=[],b=[],queued=[],denied=[];

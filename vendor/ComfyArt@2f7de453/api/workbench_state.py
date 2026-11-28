@@ -1,111 +1,126 @@
 """Workbench state: what the canvas needs to know before it can start a conversation.
 
-One endpoint answers three questions the page asks on load: which agent runtimes are
-usable, is the generation backend reachable, and which workspace does this project use.
-The workspace is user-chosen; nothing is created unless the caller asks for it.
+One endpoint answers three questions the page asks on load: which agent runtimes
+are usable, is the generation backend reachable, and which workspace does this
+project use. The workspace is user-chosen; nothing is created unless the caller
+explicitly confirms creation. Host adapters are narrow: the backend URL comes
+from ``request.app["cocanvas.comfy_url"]`` when a standalone host supplies it, and
+the backend probe can be replaced through ``request.app["comfyart.backend_probe"]``
+so a test or offline host never needs a live ComfyUI.
 """
 from __future__ import annotations
 
-import json
+import asyncio
 import os
-from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Callable
 
-import folder_paths
 from aiohttp import ClientSession, web
 
-from ..bot.agents import list_agents
 from ..bot import get_provider
-from ._common import error, request_user, routes
+from ..bot import agents as agent_catalog
+from ..bot import workspace_store
+from ._common import bad_request, error, json_body, request_user, routes
 
 DEFAULT_COMFY = os.environ.get("COMFY_URL", "http://127.0.0.1:8188")
-STATE_FILE = "comfyart/workbench.json"
+COMFY_URL_KEY = "cocanvas.comfy_url"
+BACKEND_PROBE_KEY = "comfyart.backend_probe"
+BACKEND_TIMEOUT_S = 5.0
 
 
-def _state_path() -> Path:
-    root = Path(folder_paths.get_user_directory())
-    target = root / STATE_FILE
-    target.parent.mkdir(parents=True, exist_ok=True)
-    return target
+def _offline(url: str, detail: str = "") -> dict[str, Any]:
+    result: dict[str, Any] = {"url": url, "reachable": False, "version": ""}
+    if detail:
+        result["detail"] = detail[:160]
+    return result
 
 
-def _read_state() -> Dict[str, Any]:
+async def probe_backend(url: str, *, session_factory: Callable[[], Any] = ClientSession,
+                        timeout: float = BACKEND_TIMEOUT_S) -> dict[str, Any]:
+    """Report whether a ComfyUI backend answers; an offline backend stays a fact."""
+    target = url.rstrip("/") + "/system_stats"
     try:
-        data = json.loads(_state_path().read_text("utf-8"))
-        return data if isinstance(data, dict) else {}
-    except (OSError, ValueError):
-        return {}
+        async with session_factory() as session:
+            async with session.get(target, timeout=timeout) as response:
+                if response.status != 200:
+                    return _offline(url, "ComfyUI returned HTTP " + str(response.status))
+                try:
+                    body = await response.json(content_type=None)
+                except ValueError:
+                    return _offline(url, "ComfyUI returned invalid JSON")
+    except Exception as exc:  # reachability is a fact, not an exception
+        return _offline(url, str(exc) or type(exc).__name__)
+    system = body.get("system") if isinstance(body, dict) else None
+    version = system.get("comfyui_version", "") if isinstance(system, dict) else ""
+    return {"url": url, "reachable": True, "version": str(version or "")}
 
 
-def _write_state(state: Dict[str, Any]) -> None:
-    path = _state_path()
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n", "utf-8")
-    os.replace(tmp, path)
+def _backend_url(request: web.Request) -> str:
+    configured = request.app.get(COMFY_URL_KEY)
+    return str(configured or DEFAULT_COMFY)
 
 
-def _workspace_entry(project: str) -> Dict[str, Any]:
-    entry = _read_state().get("workspaces", {}).get(project)
-    if not isinstance(entry, dict) or not isinstance(entry.get("path"), str):
-        return {"path": "", "exists": False, "chosen": False}
-    path = Path(entry["path"])
-    return {"path": str(path), "exists": path.is_dir(), "chosen": True}
+def _normalize_backend(url: str, result: Any) -> dict[str, Any]:
+    if not isinstance(result, dict):
+        return _offline(url, "backend probe returned no state")
+    normalized: dict[str, Any] = {
+        "url": str(result.get("url") or url),
+        "reachable": bool(result.get("reachable")),
+        "version": str(result.get("version") or ""),
+    }
+    detail = result.get("detail")
+    if detail:
+        normalized["detail"] = str(detail)[:160]
+    return normalized
 
 
 @routes.get("/comfyart/workbench/state")
 async def workbench_state(request: web.Request) -> web.Response:
+    user = request_user(request)
     project = request.query.get("project", "")
-    agents = await list_agents(get_provider)
-    backend: Dict[str, Any] = {"url": DEFAULT_COMFY, "reachable": False, "version": ""}
+    rows = await agent_catalog.list_agents(get_provider)
+    chat_ready = [row for row in rows if row.get("available") and row.get("chat_supported")]
+
+    backend_url = _backend_url(request)
+    probe = request.app.get(BACKEND_PROBE_KEY, probe_backend)
     try:
-        async with ClientSession() as session:
-            async with session.get(DEFAULT_COMFY + "/system_stats", timeout=5) as resp:
-                if resp.status == 200:
-                    body = await resp.json()
-                    system = body.get("system") or {}
-                    backend = {"url": DEFAULT_COMFY, "reachable": True,
-                               "version": str(system.get("comfyui_version", ""))}
-    except Exception as exc:  # reachability is a fact, not an exception
-        backend["detail"] = str(exc)[:160]
-    available = [row for row in agents if row.get("available")]
+        backend = _normalize_backend(backend_url, await probe(backend_url))
+    except Exception as exc:
+        backend = _offline(backend_url, str(exc) or type(exc).__name__)
+
     return web.json_response({
-        "user": request_user(request),
+        "user": user,
         "project": project,
-        "agents": agents,
-        "agent_ready": bool(available),
-        "default_agent": available[0]["id"] if available else "",
+        "agents": rows,
+        "agent_ready": bool(chat_ready),
+        "default_agent": chat_ready[0]["id"] if chat_ready else "",
         "backend": backend,
-        "workspace": _workspace_entry(project) if project else {"path": "", "exists": False, "chosen": False},
+        "workspace": workspace_store.get_workspace(project, user),
     })
 
 
 @routes.post("/comfyart/workbench/workspace")
 async def workbench_workspace(request: web.Request) -> web.Response:
-    body = await request.json() if request.can_read_body else {}
-    project = str(body.get("project", "")).strip()
-    raw = str(body.get("path", "")).strip()
-    create = bool(body.get("create"))
-    if not project:
-        return error("project is required", 400)
-    if not raw:
-        return error("path is required", 400)
-    path = Path(raw).expanduser()
-    if not path.is_absolute():
-        return error("path must be absolute", 400)
-    if not path.exists():
-        if not create:
-            return web.json_response({"path": str(path), "exists": False, "created": False,
-                                      "needs_confirmation": True})
-        try:
-            path.mkdir(parents=True, exist_ok=False)
-        except FileExistsError:
-            pass
-        except OSError as exc:
-            return error("could not create workspace: " + str(exc), 400)
-    if not path.is_dir():
-        return error("path is not a directory", 400)
-    state = _read_state()
-    workspaces = state.setdefault("workspaces", {})
-    workspaces[project] = {"path": str(path), "user": request_user(request)}
-    _write_state(state)
-    return web.json_response({"path": str(path), "exists": True, "created": True, "saved": True})
+    user = request_user(request)
+    body = await json_body(request)
+    project = _text_field(body, "project", required=True)
+    name = _text_field(body, "name", required=True)
+    path = _text_field(body, "path", required=True)
+    create = body.get("create", False)
+    if not isinstance(create, bool):
+        raise bad_request("create must be a boolean")
+    try:
+        outcome = await asyncio.to_thread(
+            workspace_store.choose_workspace, project, user, name, path, create=create)
+    except workspace_store.WorkspaceError as exc:
+        return error(str(exc), exc.status)
+    return web.json_response({"user": user, "project": project, **outcome})
+
+
+def _text_field(body: dict, key: str, *, required: bool) -> str:
+    value = body.get(key, "")
+    if not isinstance(value, str):
+        raise bad_request(key + " must be a string")
+    text = value.strip()
+    if required and not text:
+        raise bad_request(key + " is required")
+    return text

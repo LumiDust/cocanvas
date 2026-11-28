@@ -1,0 +1,37 @@
+.cc-native-session { display: grid; gap: 6px; }
+.cc-native-session > div { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.cc-native-session button { font: inherit; color: var(--ca-blue); background: transparent; border: 1px solid var(--ca-border); border-radius: 6px; padding: 4px 6px; cursor: pointer; }
+.cc-native-session button:disabled { opacity: .5; }
+.cc-native-session small { overflow-wrap: anywhere; }
+.cc-connections { position: relative; flex: none; z-index: 350; color: var(--ca-text); background: var(--ca-float); border-bottom: 1px solid var(--ca-border); font: 12px/1.5 var(--ca-font); }
+.cc-connections__bar { min-height: 36px; display: flex; align-items: center; gap: 16px; padding: 3px 16px; box-sizing: border-box; flex-wrap: wrap; }
+.cc-connections button, .cc-connections input { font: inherit; color: inherit; }
+.cc-connections button { border: 1px solid var(--ca-border); border-radius: 6px; background: transparent; padding: 5px 9px; cursor: pointer; }
+.cc-connections button:hover { background: var(--ca-hover); }
+.cc-connections button:focus-visible, .cc-connections input:focus-visible { outline: 2px solid var(--ca-blue); outline-offset: 2px; }
+.cc-connections button:disabled { opacity: .55; cursor: default; }
+.cc-connections__brand { color: var(--ca-blue); font-size: 13px; letter-spacing: .04em; }
+.cc-connections .cc-connections__workspace { border: 0; max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cc-connections__fact { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.cc-connections__fact i { height: 6px; width: 6px; border-radius: 50%; background: #9b702a; }
+.cc-connections__fact[data-ready="true"] i { background: #27855d; }
+.cc-connections .cc-connections__settings { margin-left: auto; border: 0; color: var(--ca-blue); }
+.cc-connections__panel { position: absolute; top: 100%; right: 12px; width: min(460px, calc(100vw - 24px)); max-height: calc(100dvh - 130px); overflow: auto; box-sizing: border-box; padding: 20px; border: 1px solid var(--ca-border); border-radius: 10px; background: var(--ca-float); box-shadow: var(--ca-shadow); }
+.cc-connections__panel header { display: flex; align-items: center; justify-content: space-between; }
+.cc-connections__panel h2 { margin: 0; font-size: 16px; font-weight: 600; }
+.cc-connections__panel p { margin: 8px 0 14px; opacity: .8; overflow-wrap: anywhere; }
+.cc-connections__runtimes { padding: 4px 0; }
+.cc-connections__runtimes > div { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--ca-border); }
+.cc-connections__runtimes small { display: block; font-size: 11px; max-width: 300px; overflow-wrap: anywhere; opacity: .7; }
+.cc-connections__runtimes em { font-style: normal; white-space: nowrap; opacity: .8; }
+.cc-connections__runtimes em[data-ready="true"] { color: #27855d; }
+.cc-connections__panel form { display: grid; gap: 12px; border-top: 1px solid var(--ca-border); margin-top: 16px; padding-top: 16px; }
+.cc-connections__panel label { display: grid; gap: 5px; font-weight: 500; }
+.cc-connections__panel input { width: 100%; box-sizing: border-box; padding: 9px 10px; border: 1px solid var(--ca-border); border-radius: 6px; background: var(--ca-field); }
+.cc-connections .cc-connections__primary, .cc-connections__confirmation button:first-child { background: var(--ca-blue); color: white; border-color: transparent; }
+.cc-connections__confirmation { padding: 12px; border-left: 3px solid #9b702a; background: var(--ca-field); }
+.cc-connections__confirmation code { display: block; margin: 8px 0; overflow-wrap: anywhere; }
+.cc-connections__confirmation button + button { margin-left: 8px; }
+.cc-connections .cc-connections__error { color: var(--ca-error-text); background: var(--ca-error-bg); padding: 10px; border-radius: 6px; }
+.cc-connections .cc-connections__notice { color: #27855d; }
+@media (max-width: 650px) { .cc-connections__bar { gap: 6px 12px; padding: 6px 10px; } .cc-connections__brand { display: none; } .cc-connections .cc-connections__workspace { max-width: 180px; } .cc-connections__panel { right: 6px; } }

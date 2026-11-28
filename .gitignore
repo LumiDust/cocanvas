@@ -15,4 +15,9 @@ __pycache__/
 receipts/
 browser-profile*/
 *.tmp
+# Local application data and Windows reserved-name redirection artifacts
+.cocanvas/
+.cocanvas-data/
+/CON
 
+/cocanvas-data/

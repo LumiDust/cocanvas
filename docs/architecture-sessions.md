@@ -1,42 +1,34 @@
-# 会话归属与双向管理（2026-11-29）
+# 双端原生会话与工作区
 
-## 目标
+## 单一事实与本地投影
 
-画布里的 DSH 对话必须是 DSH 自己的会话，但两侧都能看见、都能归档；不新增第三套状态。
+DSH 的 Session、归档状态和原生记录是事实来源；共绘的聊天索引只是把用户/项目绑定到确定的原生 Session，不把共绘历史重放到另一段任意 Desktop 会话。
 
-## 已实现（后端）
+实现涉及 [桥](../bridge/host.mjs)、[Python provider](../vendor/ComfyArt@2f7de453/bot/workbench_dsh.py)、[聊天路由](../vendor/ComfyArt@2f7de453/api/bot.py) 与 [工作区存储](../vendor/ComfyArt@2f7de453/bot/workspace_store.py)。
 
-桥新增三个操作（bridge/host.mjs，需重启 DSH 加载）：
+## 工作区
 
-| op | 语义 |
-|---|---|
-| `session_state` | 返回 `{sessionId, archived}`，archived 直接读 `workspaceRegistry.archivedSessionIds` |
-| `archive` | `workspaceRegistry.archiveSession(id,{stopActivity:true})` |
-| `unarchive` | `workspaceRegistry.unarchiveSession(id)` |
+用户输入名称、绝对目录；未存在时明确确认创建。按用户+项目保存。新 DSH Chat 快照目录与名称，桥用 WorkspaceRegistry.create(path,title) 复用或注册工作区，再 attachSession。cwd 相同是 attach 的前置条件，不把已有原生 Session 改目录。
 
-创建会话前无条件先 `unarchiveSession`（失败忽略），所以被 DSH 侧归档过的对话再进画布会自动恢复；`archiveOnClose` 改为 opt-in，避免"关机即归档"把要复用的对话废掉。
+持久化同 id 已存在时先 stat，再 resume；原生 Agent 已活动时复用 ctx.agents.get(id)，不抢写锁、不卸载借来的 Agent。不声明“复制 cwd 就能创建 DSH 分组”。
 
-Provider 增加 `session_state()` / `set_archived()`；API 增加：
+## 显式归档与恢复
 
-- `GET  /comfyart/bot/chats/{cid}/session` → 会话 id 与归档状态
-- `POST /comfyart/bot/chats/{cid}/archive` `{archived:boolean}` → 归档/恢复
+- GET /comfyart/bot/chats/{cid}/session：只读状态，不启动、不解档。
+- POST /comfyart/bot/chats/{cid}/archive，严格布尔 archived：调用原生归档/恢复，成功后更新本地投影。
+- 会话归档后保留可读历史，继续发送需明确恢复。
+- 退出共绘或桥释放不自动归档；读消息、skills、重新检测不自动解档。
 
-已实测：路由可达；当前桥未重载，返回 `503 invalid_request: Unknown operation`（预期）。
+列表会读回当前已绑定会话的归档状态（有并发与超时上限），没有遍历 DSH 全部会话。归档条目仍在共绘列表中可被显式恢复。
 
-## 尚未实现（下一步）
+## 历史同步
 
-1. **画布侧 UI**：对话标题旁显示"已归档"并给一个归档/恢复开关，调用上面两个接口。
-2. **启动自检**：页面加载时探 `/comfyart/bot/status`；`dsh-workbench` 不可用时显示横幅与原因（descriptor 缺失 / 管道拒绝 / 会话失效），并给"如何启动 DSH"的一步指引。
-   - 浏览器不能直接拉起桌面进程；可行做法是 ComfyUI 侧加一个 `POST /comfyart/bot/dsh/launch`，用子进程启动 DSH 可执行文件并等待 descriptor 出现。需要确认允许这种自启（安全面：本机同用户、无参数注入）。
-3. **默认工作区**：桥目前用 `<repo>/.workbench-sessions` 作为 session cwd。若要让对话出现在 DSH 某个固定工作区分组里，需要注册该目录为 Workspace（`workspaceRegistry` 的 create 接口尚未确认），否则仍会落在"未分组"。
-4. **ComfyUI 自检**：ComfyUI 挂了页面也打不开，只能由外部（脚本/桌面快捷方式）检查并启动；`scripts/comfyui_ctl.py` 已具备 start/stop/free/watch。
+打开或点击“同步 DSH 记录”，通过 known-id 原生观察接口读回用户/助手文本；只读，不激活会话。文本投影有分页与大小预算，页面明确标记部分记录；系统提示词、思考内容与工具 payload 不透传。完整原生工具详情在 DSH 中查看。
 
-## 数据流
+共绘发起的活跃回合继续用自己的流式显示；空闲时读回原生文本，能看见 DSH 侧新增的对话。这里不是双端逐工具 UI 镜像，也不声称两端同时发送的每一个状态有无限期实时同步。
 
-```
-DSH 会话状态（archivedSessionIds）= 唯一事实
-        ↑ archive/unarchive
-画布 API（bot/chats/{cid}/archive）→ 桥 op → workspaceRegistry
-        ↑ session_state 读回
-画布 UI 显示"已归档"；DSH 列表同源，天然一致
-```
+## 启动关系
+
+共绘、ComfyUI、DSH 各自启动。共绘状态栏只检测并提醒，不拉起后两者。CLI 已安装与聊天已接入分开显示。新桥支持 bridge-v2 能力声明；运行旧桥时明确提示更新，保留原会话。
+
+独立程序路由同时支持 /comfyart 和 /api/comfyart 前缀；身份继续来自当前本地用户，不把其它用户的项目配置/聊天索引串用。

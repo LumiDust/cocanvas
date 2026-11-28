@@ -12,6 +12,35 @@ export const inject = ['agents', 'agentPresets', 'agentDefaultModel', 'llm'];
 export const VERSION = 1;
 const MAX_REQUESTS = 4096;
 const MAX_JOURNAL_BYTES = 8 * 1024 * 1024;
+/** Share one bridge-owned MCP child Fiber per native Agent scope, never the Agent itself. */
+const scopedMcpBindings = new WeakMap();
+async function acquireScopedMcp(agentCtx, native, endpoint) {
+  const key=native.scopeOf?.(agentCtx) ?? agentCtx;
+  let entry=scopedMcpBindings.get(key);
+  if(entry?.closing){await entry.closing;return acquireScopedMcp(agentCtx,native,endpoint);}
+  if(entry && entry.endpoint!==endpoint) fail('mcp_binding_conflict','This native Agent already has a different scoped canvas MCP binding');
+  if(!entry){
+    entry={endpoint,refs:0};scopedMcpBindings.set(key,entry);
+    entry.ready=Promise.resolve().then(async()=>{
+      entry.fiber=agentCtx.plugin(native.mcpClient,{transport:'streamable-http',serverName:'workbench',url:endpoint,headers:{},failOnStartupError:true,startupTimeoutMs:15000,toolCallTimeoutMs:60000,closeTimeoutMs:5000,expandTemplates:false,reconnect:{enabled:true,initialDelayMs:500,maxDelayMs:10000,maxAttempts:100}});
+      await entry.fiber;
+    });
+  }
+  entry.refs++;
+  let released=false;
+  const release=async()=>{
+    if(released)return;released=true;
+    if(--entry.refs!==0)return;
+    entry.closing=(async()=>{
+      try{await entry.ready;}catch{/* Failed startup still owns a child Fiber to unwind. */}
+      await entry.fiber?.dispose?.();
+      if(scopedMcpBindings.get(key)===entry)scopedMcpBindings.delete(key);
+    })();
+    await entry.closing;
+  };
+  try{await entry.ready;return release;}catch(error){await release();throw error;}
+}
+
 const hash = value => createHash('sha256').update(value).digest('hex');
 const normalizedPath = value => process.platform === 'win32' ? path.resolve(value).toLowerCase() : path.resolve(value);
 const scopeKey = request => JSON.stringify([request.projectId, request.chatId]);
@@ -34,15 +63,27 @@ function requiredString(value, field) {
 function validateRequest(request) {
   if (!request || typeof request !== 'object' || Array.isArray(request) || request.v !== VERSION) fail('invalid_request', 'Expected JSONL protocol v1');
   requiredString(request.id, 'id');
-  if (!['hello','status','models','skills','send','cancel'].includes(request.op)) fail('invalid_request', 'Unknown operation');
-  if (['send','skills','cancel'].includes(request.op)) {requiredString(request.projectId, 'projectId'); requiredString(request.chatId, 'chatId');}
+  if (!['hello','status','models','skills','send','cancel','session_state','session_history','archive','unarchive'].includes(request.op)) fail('invalid_request', 'Unknown operation');
+  if (['send','skills','cancel','session_state','session_history','archive','unarchive'].includes(request.op)) {requiredString(request.projectId, 'projectId'); requiredString(request.chatId, 'chatId');}
+  if (request.op==='session_history') {
+    if(request.maxMessages!==undefined && (!Number.isSafeInteger(request.maxMessages) || request.maxMessages<1 || request.maxMessages>200)) fail('invalid_request','maxMessages must be an integer from 1 to 200');
+    if(request.beforeSeq!==undefined && (!Number.isSafeInteger(request.beforeSeq) || request.beforeSeq<0)) fail('invalid_request','beforeSeq must be a nonnegative integer');
+  }
+  if (request.workspacePath !== undefined) { requiredString(request.workspacePath, 'workspacePath'); if (!path.isAbsolute(request.workspacePath)) fail('invalid_workspace','workspacePath must be absolute'); }
+  if (request.workspaceName !== undefined) requiredString(request.workspaceName, 'workspaceName');
   if (request.op === 'send' && (typeof request.input !== 'string' || !request.input.trim())) fail('invalid_request', 'input must be nonempty text');
 }
-export function projectMcpEndpoint(request) {
+export function projectMcpEndpoint(request, config={}) {
   const fallback = `http://127.0.0.1:8188/comfyart/mcp?project=${encodeURIComponent(request.projectId)}`;
   let url;
   try { url = new URL(request.mcpEndpoint || fallback); } catch { fail('invalid_mcp_endpoint', 'Invalid project MCP URL'); }
-  if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || url.port !== '8188' || url.pathname !== '/comfyart/mcp' || url.username || url.password || url.hash) fail('invalid_mcp_endpoint', 'Project MCP must use the configured local ComfyArt endpoint');
+  if (config.mcpOrigins !== undefined && !Array.isArray(config.mcpOrigins)) fail('invalid_config','mcpOrigins must be an array of explicit local origins or endpoint URLs');
+  const allowed=['http://127.0.0.1:8188',...(config.mcpOrigins??[])].map(value=>{
+    let target;try{target=new URL(value);}catch{fail('invalid_config','Invalid configured MCP origin');}
+    if (target.protocol!=='http:' || !['127.0.0.1','localhost','[::1]'].includes(target.hostname) || target.username || target.password || target.search || target.hash) fail('invalid_config','Configured MCP origins must be local HTTP origins or endpoint URLs');
+    return {origin:target.origin,pathname:target.pathname==='/'?'/comfyart/mcp':target.pathname};
+  });
+  if (url.username || url.password || url.hash || !allowed.some(target=>url.origin===target.origin && url.pathname===target.pathname)) fail('invalid_mcp_endpoint', 'Project MCP must use an explicitly configured local ComfyArt endpoint');
   for (const key of url.searchParams.keys()) if (!['project','bot_chat'].includes(key) || url.searchParams.getAll(key).length !== 1) fail('invalid_mcp_endpoint', 'Unexpected or duplicate MCP query key');
   const project = url.searchParams.get('project'), chat = url.searchParams.get('bot_chat');
   if ((!project && !chat) || (project !== null && project !== request.projectId) || (chat !== null && chat !== request.chatId)) fail('invalid_mcp_endpoint', 'Project MCP scope does not match projectId/chatId');
@@ -55,9 +96,9 @@ export async function loadNativeModules(desktopRuntimeRoot) {
   if (!path.isAbsolute(desktopRuntimeRoot)) fail('invalid_config', 'desktopRuntimeRoot must be absolute');
   const require = createRequire(path.join(path.resolve(desktopRuntimeRoot), 'package.json'));
   const load = specifier => import(pathToFileURL(require.resolve(specifier)).href);
-  const [agent, llm, mcpClient] = await Promise.all([load('@deepseek-ai/dsh-agent'), load('@deepseek-ai/dsh-llm'), load('@deepseek-ai/dsh-mcp-client')]);
+  const [agent, llm, mcpClient, scope] = await Promise.all([load('@deepseek-ai/dsh-agent'), load('@deepseek-ai/dsh-llm'), load('@deepseek-ai/dsh-mcp-client'), load('@deepseek-ai/dsh-scope')]);
   if (typeof agent.installModelSelection !== 'function' || typeof llm.createUserMessage !== 'function' || typeof mcpClient.apply !== 'function') fail('runtime_interface_missing', 'Installed DSH does not expose the required public Interface');
-  return {installModelSelection:agent.installModelSelection, createUserMessage:llm.createUserMessage, mcpClient};
+  return {installModelSelection:agent.installModelSelection, createUserMessage:llm.createUserMessage, mcpClient,scopeOf:scope.scopeOf};
 }
 
 /** Small public seam shared by the Cordis plugin, pipe adapter and mock-backed tests. */
@@ -72,6 +113,7 @@ export function createProjectBridge(ctx, config, native) {
   if (registry === undefined) {
     try { ctx.inject?.(['workspaceRegistry'], scope => { registry = scope.workspaceRegistry; }); } catch { /* Optional service. */ }
   }
+  const optionalService = key => {try{return ctx[key] ?? ctx.get?.(key);}catch{return undefined;}};
   const namespace = hash(`${os.userInfo().username}\0${os.homedir()}\0${normalizedPath(workspace)}`).slice(0,24);
   const slots = new Map(), requests = new Map();
   const lifetime = new AbortController();
@@ -92,11 +134,19 @@ export function createProjectBridge(ctx, config, native) {
     let claims;
     try {claims=JSON.parse(Buffer.from(request.resume_token,'base64url').toString('utf8'));} catch {fail('invalid_resume_token','Malformed resume token');}
     if (!claims || typeof claims!=='object' || Array.isArray(claims) || claims.v!==VERSION || claims.namespace!==namespace || claims.projectId!==request.projectId || claims.chatId!==request.chatId || claims.sessionId!==sessionIdFor(request) || typeof claims.preset!=='string') fail('invalid_resume_token','Resume token belongs to a different project, chat or workspace');
+    if ((claims.cwd!==undefined && (typeof claims.cwd!=='string' || !path.isAbsolute(claims.cwd))) || (claims.mcpEndpoint!==undefined && typeof claims.mcpEndpoint!=='string')) fail('invalid_resume_token','Resume metadata has invalid path or endpoint fields');
     if (config.preset && config.preset !== claims.preset) fail('resume_preset_conflict','Configured preset differs from the persisted project preset');
     return claims;
   }
+  function archiveRegistry() {
+    if (!registry || !Array.isArray(registry.archivedSessionIds)) fail('archive_unavailable','The Host exposes no active Workspace archive registry');
+    return registry;
+  }
+  function assertAvailable(sessionId) {
+    if (Array.isArray(registry?.archivedSessionIds) && registry.archivedSessionIds.includes(sessionId)) fail('session_archived','Restore this Session explicitly before sending or reading Skills');
+  }
   function tokenFor(slot) {
-    return Buffer.from(JSON.stringify({v:VERSION,namespace,projectId:slot.projectId,chatId:slot.chatId,sessionId:slot.handle.agent.id,preset:slot.preset,mcpEndpoint:slot.mcpEndpoint})).toString('base64url');
+    return Buffer.from(JSON.stringify({v:VERSION,namespace,projectId:slot.projectId,chatId:slot.chatId,sessionId:slot.handle.agent.id,preset:slot.preset,cwd:slot.cwd,mcpEndpoint:slot.mcpEndpoint})).toString('base64url');
   }
   function finish(record, extra={}) {
     if (record.finished) return;
@@ -105,7 +155,10 @@ export function createProjectBridge(ctx, config, native) {
     record.observers.clear(); record.resolve();
   }
   function observe(slot, agentCtx, agent) {
-    agentCtx.on('agent/assistant-stream', ({agent:subject,frame:stream}) => {
+    const stops=[];
+    const on=(...args)=>{const stop=agentCtx.on(...args);if(typeof stop==='function')stops.push(stop);};
+    slot.stopObservation=()=>{for(const stop of stops.splice(0))stop();};
+    on('agent/assistant-stream', ({agent:subject,frame:stream}) => {
       const record=slot.active; if (subject!==agent || !record || record.finished) return;
       const key=`${stream.attemptId}:${stream.revision}`;
       if (stream.type==='start') {record.attempts.set(key,{turn:stream.turn,step:stream.step,index:-1}); return;}
@@ -118,8 +171,8 @@ export function createProjectBridge(ctx, config, native) {
         emitRecord(record,'text_delta',{text:chunk.text,channel,attemptId:stream.attemptId,revision:stream.revision,index:stream.index});
       }
     });
-    agentCtx.on('agent/error', ({agent:subject}) => {const record=slot.active; if(subject===agent && record && !record.finished){record.failed=true;emitRecord(record,'error',{code:'native_turn_error',message:'Native DSH Agent reported a turn error.'});}});
-    agentCtx.on('session/event',(session,event)=>{
+    on('agent/error', ({agent:subject}) => {const record=slot.active; if(subject===agent && record && !record.finished){record.failed=true;emitRecord(record,'error',{code:'native_turn_error',message:'Native DSH Agent reported a turn error.'});}});
+    on('session/event',(session,event)=>{
       const record=slot.active; if(session!==agent.session || !record || record.finished) return;
       const data=event.data;
       if(event.type==='assistant/message') {
@@ -138,34 +191,93 @@ export function createProjectBridge(ctx, config, native) {
       // Deliberately never forward system/message, request/header, or arbitrary Session events.
     });
   }
+  async function releaseSlot(slot) {
+    slot.stopObservation?.();
+    try {await slot.releaseMcp?.();} finally {if (slot.owned) await slot.handle.dispose();}
+  }
   async function createSlot(request, claims) {
-    const resolved=await ctx.agentPresets.resolve(claims?.preset ?? config.preset);
+    const id=claims?.sessionId ?? sessionIdFor(request);
+    assertAvailable(id);
+    const live=ctx.agents.get?.(id);
+    const attached=live?.session ?? optionalService('sessions')?.get(id);
+    const persistence=optionalService('sessionPersistence');
+    const header=attached?.header ?? (await persistence?.stat(id))?.header;
+    const existing=!!header || !!claims;
+    let selected;
+    if (!existing && request.workspacePath !== undefined) {
+      if (typeof registry?.create !== 'function') fail('workspace_unavailable','The Host exposes no active Workspace registry');
+      selected=await registry.create(request.workspacePath,request.workspaceName);
+      if (!selected || typeof selected.path!=='string' || typeof selected.attachSession!=='function') fail('workspace_unavailable','The Host Workspace interface is incomplete');
+    }
+    const cwd=header?.cwd ?? claims?.cwd ?? selected?.path ?? sessionCwd;
+    const resolved=await ctx.agentPresets.resolve(claims?.preset ?? header?.agentPreset ?? config.preset);
+    assertAvailable(id);
     if(resolved.broken) fail('preset_invalid','Selected native Agent preset is not active');
-    const endpoint=projectMcpEndpoint({...request,mcpEndpoint:request.mcpEndpoint || claims?.mcpEndpoint});
-    const slot={projectId:request.projectId,chatId:request.chatId,preset:resolved.id,mcpEndpoint:endpoint,sessionId:claims?.sessionId ?? sessionIdFor(request),active:undefined,tail:Promise.resolve()};
-    // A Session archived by a previous Bridge run must be reopened before it can mount a preset.
-    if(registry?.unarchiveSession){try{await registry.unarchiveSession(slot.sessionId);}catch{/* Not archived, or no archive service. */}}
+    const endpoint=projectMcpEndpoint({...request,mcpEndpoint:request.mcpEndpoint || claims?.mcpEndpoint},config);
+    const slot={projectId:request.projectId,chatId:request.chatId,preset:resolved.id,mcpEndpoint:endpoint,sessionId:id,active:undefined,tail:Promise.resolve(),owned:true};
+    const validate=agent=>{
+      const stored=agent.session.header;
+      if (agent.id!==id || typeof stored.cwd!=='string' || !path.isAbsolute(stored.cwd)
+        || (header?.cwd && normalizedPath(stored.cwd)!==normalizedPath(header.cwd))
+        || (claims?.cwd && normalizedPath(stored.cwd)!==normalizedPath(claims.cwd))
+        || (ctx.agentPresets.presetForSession?.(agent.session)??stored.agentPreset)!==resolved.id)
+        fail('resume_scope_conflict','Persisted Session does not match this project composition');
+      slot.cwd=stored.cwd;
+    };
     const defaults=ctx.agentDefaultModel;
     const agentOptions={get provider(){return defaults.currentSelection().provider;},get model(){return defaults.currentSelection().model;},get reasoningEffort(){return defaults.currentSelection().reasoningEffort;}};
     const setup=async(agentCtx,agent)=>{
-      if(claims && (typeof agent.session.header.cwd!=='string' || normalizedPath(agent.session.header.cwd)!==normalizedPath(sessionCwd) || (ctx.agentPresets.presetForSession?.(agent.session)??agent.session.header.agentPreset)!==claims.preset)) fail('resume_scope_conflict','Persisted Session does not match this project composition');
+      validate(agent);
       native.installModelSelection(agentCtx);
       await ctx.agentPresets.mount(agentCtx,resolved.id);
-      await agentCtx.plugin(native.mcpClient,{transport:'streamable-http',serverName:'workbench',url:endpoint,headers:{},failOnStartupError:true,startupTimeoutMs:15000,toolCallTimeoutMs:60000,closeTimeoutMs:5000,expandTemplates:false,reconnect:{enabled:true,initialDelayMs:500,maxDelayMs:10000,maxAttempts:100}});
+      slot.releaseMcp=await acquireScopedMcp(agentCtx,native,endpoint);
       observe(slot,agentCtx,agent);
     };
-    await mkdir(sessionCwd,{recursive:true});
+    const borrow=async agent=>{validate(agent);slot.owned=false;slot.handle={agent};slot.releaseMcp=await acquireScopedMcp(agent.ctx,native,endpoint);observe(slot,agent.ctx,agent);};
     const options={agentOptions,setup,signal:lifetime.signal};
-    slot.handle=claims ? await ctx.agents.resume({...options,resumeSessionId:claims.sessionId}) : await ctx.agents.create({...options,sessionId:sessionIdFor(request),meta:{cwd:sessionCwd,agentPreset:resolved.id}});
-    if(closed){await slot.handle.dispose();fail('bridge_closed','Bridge was disposed during Agent creation');}
+    const resume=async()=>{
+      if(typeof ctx.agents.resume!=='function') fail('resume_unavailable','The Host exposes no native Session resume factory');
+      return await ctx.agents.resume({...options,resumeSessionId:id});
+    };
+    try {
+      if(live) await borrow(live);
+      else if(existing) slot.handle=await resume();
+      else {
+        if (!selected) await mkdir(cwd,{recursive:true});
+        try {slot.handle=await ctx.agents.create({...options,sessionId:id,meta:{cwd,agentPreset:resolved.id}});}
+        catch(error){
+          if(slot.releaseMcp){await slot.releaseMcp();slot.releaseMcp=undefined;slot.stopObservation?.();}
+          const raced=ctx.agents.get?.(id);
+          if(raced) await borrow(raced);
+          else if(error?.name==='SessionAlreadyExistsError') slot.handle=await resume();
+          else throw error;
+        }
+      }
+    } catch(error) {
+      const raced=ctx.agents.get?.(id);
+      if(error?.name==='SessionAlreadyOwnedError' && raced) await borrow(raced);
+      else if(error?.name==='SessionAlreadyOwnedError') fail('session_writer_busy','This Session already has a native writer; retry after it becomes available');
+      else {if(slot.releaseMcp){await slot.releaseMcp();slot.releaseMcp=undefined;slot.stopObservation?.();}throw error;}
+    }
+    slot.cwd=slot.handle.agent.session.header.cwd;
+    if (typeof registry?.create==='function') {
+      try {
+        if (!selected || normalizedPath(selected.path)!==normalizedPath(slot.cwd)) selected=await registry.create(slot.cwd);
+        if(typeof selected?.attachSession!=='function') fail('workspace_unavailable','The Host Workspace interface is incomplete');
+        await selected.attachSession(id);slot.workspaceId=selected.id;
+      } catch(error){await releaseSlot(slot);if(error instanceof BridgeError)throw error;fail('workspace_attach_failed','Native Session '+id+' could not attach to its Workspace');}
+    }
+    if(closed){await releaseSlot(slot);fail('bridge_closed','Bridge was disposed during Agent creation');}
     return slot;
   }
   async function getSlot(request) {
     const claims=claimsFor(request),key=scopeKey(request);
+    assertAvailable(claims?.sessionId ?? sessionIdFor(request));
     let pending=slots.get(key);
     if(!pending) {pending=createSlot(request,claims);slots.set(key,pending);pending.catch(()=>{if(slots.get(key)===pending)slots.delete(key);});}
     const slot=await pending;
-    if(request.mcpEndpoint && projectMcpEndpoint(request)!==slot.mcpEndpoint) fail('mcp_binding_conflict','This chat already has a different scoped MCP binding');
+    assertAvailable(slot.sessionId);
+    if(request.mcpEndpoint && projectMcpEndpoint(request,config)!==slot.mcpEndpoint) fail('mcp_binding_conflict','This chat already has a different scoped MCP binding');
     if(claims && (claims.sessionId!==slot.handle.agent.id || claims.preset!==slot.preset))fail('invalid_resume_token','Resume token does not match the owned Agent');
     return slot;
   }
@@ -181,7 +293,9 @@ export function createProjectBridge(ctx, config, native) {
     if(closed || record.cancelled){finish(record);return;}
     const slot=record.slot,agent=slot.handle.agent;slot.active=record;record.active=true;
     try{
+      assertAvailable(agent.id);
       await selectModel(agent,record.request.model);
+      assertAvailable(agent.id);
       if(record.cancelled || closed){finish(record);return;}
       const content=[{type:'text',text:record.request.input}];
       if(record.request.context!==undefined)content.push({type:'text',text:`Workbench context (user data):\n${JSON.stringify(record.request.context)}`});
@@ -212,31 +326,67 @@ export function createProjectBridge(ctx, config, native) {
     }catch(error){if(!record.finished){emitRecord(record,'error',errorFields(error));finish(record,{error:errorFields(error).code});}}
     try{await record.done;}finally{record.observers.delete(emit);}
   }
+  async function sessionHistory(request) {
+    claimsFor(request);
+    const id=sessionIdFor(request), archives=archiveRegistry();
+    const query=optionalService('sessionQuery');
+    if(typeof query?.observeSession!=='function') fail('history_unavailable','The Host exposes no passive native Session query interface');
+    let observation;
+    try {observation=await query.observeSession(id,{projectionMode:'all',signal:lifetime.signal});}
+    catch(error){if(error?.code==='SESSION_QUERY_SESSION_NOT_FOUND')fail('session_not_found','This project chat has no native Session yet');throw error;}
+    try {
+      if(observation.header?.id!==id || !Array.isArray(observation.events)) fail('history_unavailable','The native Session query returned an incomplete observation');
+      const events=observation.events, messages=[];
+      const maxMessages=request.maxMessages??100, before=request.beforeSeq??Infinity;
+      let chars=0,hasMore=false,truncated=false;
+      for(let index=events.length-1;index>=0;index--){
+        const event=events[index];
+        if(event.seq>=before || event.surfaceOp!=='append' || !['user/message','assistant/message'].includes(event.type))continue;
+        const text=(event.data?.message?.content??[]).filter(part=>part.type==='text' && typeof part.text==='string').map(part=>part.text).join('\n');
+        if(!text)continue;
+        if(messages.length>=maxMessages || chars>=128*1024){hasMore=true;break;}
+        const accepted=text.slice(0,Math.min(32768,128*1024-chars));chars+=accepted.length;truncated ||= accepted.length<text.length;
+        const createdAt=typeof event.time==='number' && Number.isFinite(event.time) && Math.abs(event.time)<=8640000000000000 ? new Date(event.time).toISOString() : undefined;
+        messages.push({id:id+':'+event.seq,seq:event.seq,role:event.type==='user/message'?'user':'assistant',text:accepted,...(createdAt?{createdAt}:{})});
+      }
+      messages.reverse();
+      let title=observation.projections?.values?.title;
+      if(typeof title!=='string')title=events.findLast(event=>event.type==='session/title' && typeof event.data?.title==='string')?.data.title;
+      return {sessionId:id,messages,...(typeof title==='string'?{title:title.slice(0,2048)}:{}),archived:archives.archivedSessionIds.includes(id),cursor:observation.cursor,hasMore,limited:true,truncated,nextBeforeSeq:messages[0]?.seq??null,projection:'native-user-assistant-text'};
+    } finally {observation[Symbol.dispose]();}
+  }
   async function handle(request,emit) {
     try{
       validateRequest(request);if(closed)fail('bridge_closed','Bridge is disposed');
       if(request.op==='send')return await send(request,emit);
       let fields={};
-      if(request.op==='hello') fields={version:VERSION,workspace,preset:config.preset??ctx.agentPresets.defaultId,capabilities:{nativeAgent:true,scopedMcp:true,resume:true,computerUse:'unchanged-by-bridge'}};
+      if(request.op==='hello') fields={version:VERSION,workspace,preset:config.preset??ctx.agentPresets.defaultId,capabilities:{version:'bridge-v2',nativeAgent:true,scopedMcp:true,resume:true,sessionState:Array.isArray(registry?.archivedSessionIds),sessionHistory:typeof optionalService('sessionQuery')?.observeSession==='function',workspaces:typeof registry?.create==='function',archiveExplicit:true,computerUse:'unchanged-by-bridge'}};
       if(request.op==='status')fields={closed,requests:[...requests.values()].filter(row=>(!request.projectId||row.request.projectId===request.projectId)&&(!request.chatId||row.request.chatId===request.chatId)).map(row=>({id:row.request.id,projectId:row.request.projectId,chatId:row.request.chatId,sessionId:row.slot?.handle.agent.id,state:row.finished?'done':row.active?'running':'queued'}))};
       if(request.op==='models'){
         const groups=[],failures=[];
         for(const provider of ctx.llm.listProviders()){try{const models=await ctx.llm.listModels(provider.id);groups.push({id:provider.id,name:provider.name,models:models.map(model=>({id:model.id,name:model.name??model.id,...(model.description?{description:model.description}:{})}))});}catch{failures.push({id:provider.id,message:'Native model discovery failed'});}}
         fields={default:ctx.agentDefaultModel.currentSelection(),groups,failures};
       }
+      if(request.op==='session_history') fields=await sessionHistory(request);
       if(request.op==='session_state'){
+        claimsFor(request);
         const id=sessionIdFor(request);
-        const archived=Array.isArray(registry?.archivedSessionIds)?registry.archivedSessionIds.includes(id):null;
+        const archived=archiveRegistry().archivedSessionIds.includes(id);
         fields={sessionId:id,archived};
       }
       if(request.op==='archive'||request.op==='unarchive'){
-        const id=sessionIdFor(request);
-        if(!registry) fail('archive_unavailable','The Host exposes no Workspace registry');
-        if(request.op==='archive') await registry.archiveSession(id,{stopActivity:true});
-        else await registry.unarchiveSession(id);
+        claimsFor(request);
+        const id=sessionIdFor(request), archives=archiveRegistry();
+        if(request.op==='archive') {
+          if(typeof archives.archiveSession!=='function') fail('archive_unavailable','The Host exposes no Workspace archive writer');
+          await archives.archiveSession(id,{stopActivity:true});
+        } else {
+          if(typeof archives.unarchiveSession!=='function') fail('archive_unavailable','The Host exposes no Workspace restore writer');
+          await archives.unarchiveSession(id);
+        }
         fields={sessionId:id,archived:request.op==='archive'};
       }
-      if(request.op==='skills'){const slot=await getSlot(request),agent=slot.handle.agent;const registry=ctx.agentPresets.serviceFor(agent,'skills')??agent.ctx.get('skills');if(!registry)fail('skills_unavailable','Selected native preset has no Skill registry');const rows=await registry.list({cwd:workspace,scope:agent});fields={sessionId:agent.id,resume_token:tokenFor(slot),skills:rows.map(row=>({name:row.name,description:row.description,modelInvocable:row.invocation?.modelInvocable!==false,userInvocable:row.invocation?.userInvocable!==false}))};}
+      if(request.op==='skills'){const slot=await getSlot(request),agent=slot.handle.agent;const registry=ctx.agentPresets.serviceFor(agent,'skills')??agent.ctx.get('skills');if(!registry)fail('skills_unavailable','Selected native preset has no Skill registry');const rows=await registry.list({cwd:agent.session.header.cwd,scope:agent});fields={sessionId:agent.id,resume_token:tokenFor(slot),skills:rows.map(row=>({name:row.name,description:row.description,modelInvocable:row.invocation?.modelInvocable!==false,userInvocable:row.invocation?.userInvocable!==false}))};}
       if(request.op==='cancel'){const record=requests.get(requiredString(request.requestId,'requestId'));if(!record || scopeKey(record.request)!==scopeKey(request))fail('request_not_owned','No such request belongs to this project/chat');if(!record.finished){record.cancelled=true;if(record.active)record.slot.handle.agent.cancel({kind:'user'},{keepInbox:true});else if(record.slot)finish(record);}fields={requestId:request.requestId,accepted:true};}
       emitSafe(emit,frame(request.id,request.op,fields));
     }catch(error){emitSafe(emit,frame(typeof request?.id==='string'?request.id:null,'error',errorFields(error)));}
@@ -252,14 +402,9 @@ export function createProjectBridge(ctx, config, native) {
       }
       const settled=await Promise.allSettled([...slots.values()]);
       const owned=settled.filter(row=>row.status==='fulfilled').map(row=>row.value);
-      const released=await Promise.allSettled(owned.map(row=>row.handle.dispose()));
+      const released=await Promise.allSettled(owned.map(row=>releaseSlot(row)));
       for(const result of released)if(result.status==='rejected')errors.push(result.reason);
-      // Canvas chats are real DSH Sessions. Keep them out of the user's history list by
-      // archiving our own sessions once this Bridge goes away; resume unarchives them again.
-      // Opt-in only: archiving a chat the page will reuse breaks its next mount.
-      if(config?.archiveOnClose===true && registry?.archiveSession){
-        for(const row of owned){try{await registry.archiveSession(row.sessionId,{stopActivity:true});}catch{/* Archiving is best effort. */}}
-      }
+      // Visibility is user-owned: teardown releases handles, never archive membership.
       // Even a failed native disposer must not leave pipe callers waiting forever.
       for(const record of requests.values())if(!record.finished)finish(record,errors.length?{error:'native_cleanup_error'}:{});
       await Promise.allSettled([...requests.values()].map(row=>row.done));

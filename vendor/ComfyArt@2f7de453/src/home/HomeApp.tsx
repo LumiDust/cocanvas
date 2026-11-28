@@ -5,6 +5,7 @@ import { newProject, openView } from '../projects'
 import { Confirm } from '../ui/Confirm'
 import { Icons } from '../ui/icons'
 import { SettingsMenu } from '../ui/SettingsMenu'
+import { WorkbenchBar } from '../ui/WorkbenchBar'
 import '../styles/home.css'
 import { Home } from './Home'
 import { NotFound } from './NotFound'
@@ -28,7 +29,7 @@ export function HomeApp({ view }: { view: View }) {
         <RailBtn icon={Icons.exit} label={t('home.backToComfyUI')} onClick={() => location.assign('/')} />
         <SettingsMenu trigger={({ open, toggle }) => <RailBtn icon={Icons.settings} label={t('settings.settings')} on={open} onClick={toggle} />} />
       </nav>
-      <main className="ca-home__main">{view === 'home' ? <Home /> : view === 'projects' ? <Projects /> : <NotFound id={view.missing} />}</main>
+      <main className="ca-home__main"><WorkbenchBar projectId="" />{view === 'home' ? <Home /> : view === 'projects' ? <Projects /> : <NotFound id={view.missing} />}</main>
       <Confirm />
     </div>
   )

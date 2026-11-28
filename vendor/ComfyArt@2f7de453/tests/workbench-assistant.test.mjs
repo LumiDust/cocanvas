@@ -17,6 +17,7 @@ async function harness() {
   const requests = []
   const workflow = { drafts: new Map(), calls: [] }
   const nativeSkills = []
+  const listeners = new Map()
   const state = { chats: [], messages: new Map(), providers: [provider('dsh-workbench'), provider('local-llm')], settings: { 'bot-provider': 'dsh-workbench' } }
   const api = async (path, init = {}) => {
     assert(!path.includes('/prompt'), 'assistant actions never submit a GPU generation')
@@ -35,6 +36,7 @@ async function harness() {
       const id = path.split('/').at(-1)
       value = { chat: state.chats.find(c => c.id === id), messages: state.messages.get(id) ?? [] }
     }
+    if (state.beforeResponse) await state.beforeResponse(path)
     return { ok: true, status: 200, json: async () => clone(value) }
   }
   const defs = new Map([
@@ -52,7 +54,7 @@ async function harness() {
     './comfy': { api, defaultTarget: () => 'local', setCloud: () => {}, setTarget: () => {}, refKind: src => /\.(mp4|webm)$/.test(src) ? 'video' : /\.(wav|mp3)$/.test(src) ? 'audio' : 'image' },
     './jobs': { resultsAtom: atom('', {}), errorText: e => String(e) },
     './notices': { notify: async () => {} },
-    './ws': { onComfyEvent: () => () => {}, onReconnect: () => () => {} },
+    './ws': { onComfyEvent: (name, fn) => { listeners.set(name, fn); return () => listeners.delete(name) }, onReconnect: () => () => {} },
     './i18n': { t: (key) => key },
     './models': { modelOf: id => defs.get(id) ?? { id, label: id }, isVideo: id => !!defs.get(id)?.video, isInstalled: id => defs.get(id)?.available !== false, modelCandidates: video => [...defs.values()].filter(m => !!m.video === video) },
     './genOptions': { DURATIONS: [5, 10], QUALITIES: [['standard','Standard']], RATIOS: ['1:1','16:9'], RESOLUTIONS: ['1K','custom'], SHOTS: [], STYLES: [], VIDEO_RATIOS: ['16:9','1:1'], VIDEO_RESOLUTIONS: ['768p'] },
@@ -97,7 +99,7 @@ async function harness() {
   }
   const bot = (await load('./bot')).namespace
   const ready = async () => { bot.startBot('project-a', () => false); await bot.refreshBot() }
-  return { bot, load, ready, requests, state, defs, workflow }
+  return { bot, load, ready, requests, state, defs, workflow, emitBot: e => listeners.get('comfyart-bot')?.(e) }
 }
 
 function editorFixture() {
@@ -110,6 +112,26 @@ function editorFixture() {
     get shape() { return shape }, writes, history,
   }
 }
+
+test('history snapshot arriving after websocket turn start never erases live messages or busy state', async () => {
+  const h = await harness(); await h.ready()
+  h.state.chats = [chat('dsh-one')]
+  await h.bot.loadChats()
+  let resolveRead, markStarted
+  const gate = new Promise(resolve => { resolveRead = resolve })
+  const started = new Promise(resolve => { markStarted = resolve })
+  h.state.beforeResponse = async path => { if (path === '/comfyart/bot/chats/dsh-one') { markStarted(); await gate } }
+  const read = h.bot.openChat('dsh-one')
+  await started
+  const user = { id:'u1',chat_id:'dsh-one',role:'user',blocks:[{type:'text',text:'new task'}],status:'done' }
+  const assistant = { id:'a1',chat_id:'dsh-one',role:'assistant',blocks:[],status:'streaming' }
+  h.emitBot({event:'turn_start',chat_id:'dsh-one',user_message:user,assistant_message:assistant})
+  h.emitBot({event:'turn_delta',chat_id:'dsh-one',message_id:'a1',text:'live answer'})
+  resolveRead(); await read
+  assert.equal(h.bot.currentChat().busy, true)
+  assert.equal(h.bot.messagesAtom.get().at(-1).id, 'a1')
+  assert.equal(h.bot.messagesAtom.get().at(-1).blocks[0].text, 'live answer')
+})
 
 test('prompt proposal persists without overwriting and adoption changes only prompt with undo point', async () => {
   const h = await harness(); await h.ready()

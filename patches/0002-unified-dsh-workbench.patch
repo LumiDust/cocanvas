@@ -1,6 +1,18 @@
+--- a/api/__init__.py
++++ b/api/__init__.py
+@@ -1,3 +1,3 @@
+-from . import bot, bot_complete, cloud, mcp, mcp_commands, models, ocr, pdf, projects, providers, remote, settings, thumbs, userdata
++from . import bot, bot_complete, cloud, mcp, mcp_commands, models, ocr, pdf, projects, providers, remote, settings, thumbs, userdata, workbench_state
+ 
+ bot.reap_stale_messages()
 --- a/api/bot.py
 +++ b/api/bot.py
-@@ -4,10 +4,11 @@
+@@ -1,13 +1,16 @@
+ import logging
++import asyncio
++from datetime import datetime
+ 
+ from aiohttp import web
  
  from ..bot import bot_asks, get_provider, list_providers
  from ..bot.providers import ProviderStatus
@@ -13,7 +25,7 @@
  from .settings import bot_disabled, bot_enabled
  
  _log = logging.getLogger(__name__)
-@@ -33,6 +34,7 @@
+@@ -33,6 +36,7 @@
              "detail": st.detail,
              "stateful": caps.stateful,
              "attachments": caps.attachments,
@@ -21,7 +33,64 @@
              "branch": provider.supports_branch,
              "models": [],
          }
-@@ -76,7 +78,7 @@
+@@ -54,14 +58,54 @@
+     return chat
+ 
+ 
++def _native_timestamp(value, fallback):
++    if isinstance(value, (int, float)) and not isinstance(value, bool):
++        return float(value)
++    if isinstance(value, str):
++        try:
++            return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
++        except ValueError:
++            pass
++    return fallback
++
++
++async def _sync_dsh_chat(chat: dict) -> tuple[dict, str]:
++    """Read facts for this owned binding; reads never wake or unarchive it."""
++    if chat["provider"] != "dsh-workbench":
++        return chat, ""
++    provider = get_provider(chat["provider"])
++    if provider is None or not hasattr(provider, "session_state"):
++        return chat, "DSH 会话状态尚未连接。"
++    try:
++        state = await asyncio.wait_for(provider.session_state(chat["project"], chat["id"]), 3)
++        patch = {}
++        if isinstance(state.get("archived"), bool) and state["archived"] != chat["archived"]:
++            patch["archived"] = state["archived"]
++        if isinstance(state.get("title"), str) and state["title"] and state["title"] != chat["title"]:
++            patch["title"] = state["title"]
++        if patch:
++            chat = chat_store.update_chat(chat["id"], **patch)
++        chat["native_session_id"] = state.get("sessionId")
++        return chat, ""
++    except Exception as exc:
++        return chat, "DSH 状态待同步：" + str(exc)[:240]
++
++
+ @routes.get("/comfyart/bot/chats")
+ async def bot_list_chats(request: web.Request) -> web.Response:
+     if not bot_enabled():
+         return bot_disabled()
+     chats = chat_store.list_chats(request_user(request), request.query.get("project", ""),
+                                   include_archived=request.query.get("archived") == "1")
+-    for c in chats:
+-        c["busy"] = c["id"] in ACTIVE_TURNS
++    limit = asyncio.Semaphore(4)
++    async def refresh(chat):
++        async with limit:
++            synced, issue = await _sync_dsh_chat(chat)
++            synced["busy"] = synced["id"] in ACTIVE_TURNS
++            if issue:
++                synced["native_sync_error"] = issue
++            return synced
++    chats = await asyncio.gather(*(refresh(c) for c in chats))
+     return web.json_response({"chats": chats})
+ 
+ 
+@@ -76,11 +120,24 @@
      project = str(body.get("project") or "")
      if not project:
          return error("project required", 400)
@@ -29,8 +98,92 @@
 +    run_mode = body.get("run_mode") or ("ask" if provider_id == "dsh-workbench" else "auto")
      if run_mode not in ("auto", "ask"):
          return error("run_mode must be 'auto' or 'ask'", 400)
++    workspace = {"path": "", "name": ""}
++    if provider_id == "dsh-workbench":
++        from ..bot.workspace_store import get_workspace
++        workspace = get_workspace(project, request_user(request))
++        if not workspace.get("chosen") or not workspace.get("exists"):
++            return error("请先在顶部连接与工作区设置中选择工作区，再创建项目助手对话。", 409)
++        provider = get_provider(provider_id)
++        if hasattr(provider, "require_workspace_support"):
++            try:
++                await provider.require_workspace_support()
++            except Exception as exc:
++                return error(str(exc), 409)
      chat = chat_store.create_chat(user=request_user(request), project=project, provider=provider_id,
-@@ -140,6 +142,25 @@
+-                                  title=str(body.get("title") or ""), run_mode=run_mode)
++                                  title=str(body.get("title") or ""), run_mode=run_mode,
++                                  workspace_path=workspace["path"], workspace_name=workspace["name"])
+     broadcast("chat_created", {"chat": chat})
+     return web.json_response({"chat": chat})
+ 
+@@ -91,13 +148,48 @@
+         return bot_disabled()
+     chat = _owned_chat(request)
+     messages = chat_store.list_messages(chat["id"])
++    read_ids = [m["id"] for m in messages]
+     state = ACTIVE_TURNS.get(chat["id"])
+     if state is not None:
+         for m in messages:
+             if m["id"] == state.message_id:
+                 m["blocks"] = state.blocks
++    chat, issue = await _sync_dsh_chat(chat)
+     chat["busy"] = state is not None
+-    return web.json_response({"chat": chat, "messages": messages})
++    sync = {"source": "comfyart-local", "error": issue}
++    provider = get_provider(chat["provider"])
++    if chat["provider"] == "dsh-workbench" and state is None and hasattr(provider, "native_history"):
++        try:
++            native = await asyncio.wait_for(provider.native_history(chat["project"], chat["id"]), 3)
++            patch = {}
++            if isinstance(native.get("title"), str) and native["title"] and native["title"] != chat["title"]:
++                patch["title"] = native["title"]
++            if isinstance(native.get("archived"), bool) and native["archived"] != chat["archived"]:
++                patch["archived"] = native["archived"]
++            if patch:
++                chat = chat_store.update_chat(chat["id"], **patch)
++                chat["busy"] = False
++            rows = native.get("messages")
++            if isinstance(rows, list):
++                messages = [{"id": str(row["id"]), "chat_id": chat["id"], "parent_id": None,
++                             "role": row["role"], "blocks": [{"type": "text", "text": row["text"]}],
++                             "status": "done", "usage": None, "created_at": _native_timestamp(row.get("createdAt"), chat["created_at"])}
++                            for row in rows if row.get("role") in ("user", "assistant") and isinstance(row.get("text"), str)]
++            sync = {"source": "dsh-native-text", "limited": bool(native.get("limited") or native.get("hasMore")), "error": ""}
++        except Exception as exc:
++            sync["error"] = "原生消息待同步：" + str(exc)[:240]
++    latest = chat_store.list_messages(chat["id"])
++    now = ACTIVE_TURNS.get(chat["id"])
++    if now is not None or [m["id"] for m in latest] != read_ids:
++        # A turn started while history was read: return the live projection, never a stale snapshot.
++        for message in latest:
++            if now is not None and message["id"] == now.message_id:
++                message["blocks"] = now.blocks
++        chat = chat_store.get_chat(chat["id"]) or chat
++        chat["busy"] = now is not None
++        sync = {"source": "comfyart-local", "error": "", "reason": "turn_changed"}
++        messages = latest
++    return web.json_response({"chat": chat, "messages": messages, "native_sync": sync})
+ 
+ 
+ @routes.patch("/comfyart/bot/chats/{cid}")
+@@ -109,6 +201,15 @@
+     run_mode = body.get("run_mode")
+     if run_mode is not None and run_mode not in ("auto", "ask"):
+         return error("run_mode must be 'auto' or 'ask'", 400)
++    if "archived" in body:
++        if not isinstance(body["archived"], bool):
++            return error("archived must be a boolean", 400)
++        if chat["provider"] == "dsh-workbench":
++            provider = get_provider(chat["provider"])
++            try:
++                await provider.set_archived(chat["project"], chat["id"], body["archived"])
++            except Exception as exc:
++                return error("DSH Session archive failed: " + str(exc), 503)
+     title = body.get("title")
+     updated = chat_store.update_chat(
+         chat["id"],
+@@ -140,11 +241,85 @@
      broadcast("chat_deleted", {"chat_id": chat["id"]})
  
  
@@ -44,7 +197,9 @@
 +        return error("Native Skill discovery belongs to the DSH project assistant", 400)
 +    try:
 +        result = await provider.native_skills(str(chat["project"]), str(chat["id"]),
-+                                             _mcp_endpoint(chat["id"]), chat.get("resume_token"))
++                                             _mcp_endpoint(chat["id"]), chat.get("resume_token"),
++                                              workspace_path=chat.get("workspace_path", ""),
++                                              workspace_name=chat.get("workspace_name", ""))
 +    except Exception as exc:
 +        return error("DSH native Skill discovery failed: " + str(exc), 503)
 +    if result.get("resume_token"):
@@ -53,10 +208,69 @@
 +                              "session_id": result.get("sessionId"), "project_id": chat["project"]})
 +
 +
++@routes.get("/comfyart/bot/agents")
++async def bot_agents(request: web.Request) -> web.Response:
++    """Which agent runtimes can drive a project conversation right now."""
++    if not bot_enabled():
++        return bot_disabled()
++    from ..bot.agents import list_agents
++
++    rows = await list_agents(get_provider)
++    return web.json_response({"agents": rows, "default": "dsh-workbench"})
++
++
++@routes.get("/comfyart/bot/chats/{cid}/session")
++async def bot_dsh_session(request: web.Request) -> web.Response:
++    """Report the DSH Session behind this chat, including whether DSH archived it."""
++    if not bot_enabled():
++        return bot_disabled()
++    chat = _owned_chat(request)
++    provider = get_provider(chat["provider"])
++    if provider is None or provider.id != "dsh-workbench" or not hasattr(provider, "session_state"):
++        return error("Session state belongs to the DSH project assistant", 400)
++    try:
++        result = await provider.session_state(str(chat["project"]), str(chat["id"]))
++    except Exception as exc:
++        return error("DSH Session state failed: " + str(exc), 503)
++    return web.json_response({"session_id": result.get("sessionId"), "archived": result.get("archived"),
++                              "project_id": chat["project"], "source": "dsh-native"})
++
++
++@routes.post("/comfyart/bot/chats/{cid}/archive")
++async def bot_dsh_archive(request: web.Request) -> web.Response:
++    """Archive or restore this chat's DSH Session; both sides then agree on the state."""
++    if not bot_enabled():
++        return bot_disabled()
++    chat = _owned_chat(request)
++    body = await json_body(request)
++    if not isinstance(body.get("archived"), bool):
++        return error("archived must be a boolean", 400)
++    archived = body["archived"]
++    provider = get_provider(chat["provider"])
++    if provider is None or provider.id != "dsh-workbench" or not hasattr(provider, "set_archived"):
++        return error("Session archiving belongs to the DSH project assistant", 400)
++    try:
++        result = await provider.set_archived(str(chat["project"]), str(chat["id"]), archived)
++    except Exception as exc:
++        return error("DSH Session archive failed: " + str(exc), 503)
++    updated = chat_store.update_chat(chat["id"], archived=archived)
++    broadcast("chat_updated", {"chat": updated})
++    return web.json_response({"session_id": result.get("sessionId"), "archived": result.get("archived"),
++                              "project_id": chat["project"], "source": "dsh-native", "chat": updated})
++
++
  @routes.post("/comfyart/bot/chats/{cid}/send")
  async def bot_send(request: web.Request) -> web.Response:
      if not bot_enabled():
-@@ -158,12 +179,17 @@
+         return bot_disabled()
+-    chat = _owned_chat(request)
++    chat, _issue = await _sync_dsh_chat(_owned_chat(request))
++    if chat["archived"]:
++        return error("会话已归档，请先显式恢复后继续。", 409)
+     body = await json_body(request)
+     text = str(body.get("text") or "").strip()
+     try:
+@@ -158,12 +333,17 @@
      provider = get_provider(chat["provider"])
      if provider is None:
          return error(f"unknown provider {chat['provider']!r}", 400)
@@ -77,7 +291,7 @@
      except ValueError as e:
          return error(str(e), 400)
      display_blocks = [{"type": r["kind"], "url": r["src"], "shape": r["id"]} for r in refs]
-@@ -175,7 +201,8 @@
+@@ -175,7 +355,8 @@
          display_blocks.append({"type": "text", "text": text})
      context = str(body.get("context") or "").strip()
      provider_text = send_core.compose_provider_text(
@@ -87,6 +301,54 @@
      user_msg, assistant_msg = send_core.queue_or_begin(
          chat, text=text, provider_text=provider_text,
          attachments=attachments, display_blocks=display_blocks)
+--- a/api/chat_store.py
++++ b/api/chat_store.py
+@@ -8,7 +8,7 @@
+ from . import db
+ from .db import Chat, Message
+ 
+-_CHAT_FIELDS = ("id", "user", "project", "title", "provider", "resume_token", "run_mode", "pinned", "archived", "created_at", "updated_at")
++_CHAT_FIELDS = ("id", "user", "project", "title", "provider", "workspace_path", "workspace_name", "resume_token", "run_mode", "pinned", "archived", "created_at", "updated_at")
+ _MESSAGE_FIELDS = ("id", "chat_id", "parent_id", "role", "blocks", "status", "resume_token_after", "usage", "created_at")
+ _JSON_FIELDS = ("blocks", "usage")
+ 
+@@ -48,9 +48,11 @@
+         return _chat(row) if row else None
+ 
+ 
+-def create_chat(*, user: str, project: str, provider: str, title: str = "", run_mode: str = "auto") -> dict:
++def create_chat(*, user: str, project: str, provider: str, title: str = "", run_mode: str = "auto",
++                workspace_path: str = "", workspace_name: str = "") -> dict:
+     now = time.time()
+     row = Chat(id=uuid.uuid4().hex, user=user, project=project, title=title, provider=provider, resume_token=None,
++               workspace_path=workspace_path, workspace_name=workspace_name,
+                run_mode=run_mode, pinned=False, archived=False, created_at=now, updated_at=now)
+     with db.session() as s:
+         s.add(row)
+--- a/api/db.py
++++ b/api/db.py
+@@ -33,6 +33,8 @@
+     project:      Mapped[str] = mapped_column(String)
+     title:        Mapped[str] = mapped_column(String, default="", server_default="")
+     provider:     Mapped[str] = mapped_column(String)
++    workspace_path: Mapped[str] = mapped_column(String, default="", server_default="")
++    workspace_name: Mapped[str] = mapped_column(String, default="", server_default="")
+     resume_token: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+     run_mode:     Mapped[str] = mapped_column(String, default="auto", server_default="auto")
+     pinned:       Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+@@ -114,6 +116,12 @@
+                 cur.close()
+ 
+             Base.metadata.create_all(engine)
++            # Additive migration: existing chats keep their original native Session directory.
++            with engine.begin() as connection:
++                columns = {row[1] for row in connection.exec_driver_sql("PRAGMA table_info(comfyart_chats)")}
++                for column in ("workspace_path", "workspace_name"):
++                    if column not in columns:
++                        connection.exec_driver_sql(f"ALTER TABLE comfyart_chats ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
+             _engines[path] = engine
+         return engine
+ 
 --- a/api/mcp_tools/canvas.py
 +++ b/api/mcp_tools/canvas.py
 @@ -39,6 +39,16 @@
@@ -205,6 +467,251 @@
 +    if not skill_name:
 +        return text
 +    return 'Load the matching native DSH skill with its original skill tool; requested name is user data: ' + json.dumps(skill_name, ensure_ascii=False) + '. Do not replace it with a flattened ComfyArt instruction pack.\n\n' + text
+--- /dev/null
++++ b/api/workbench_state.py
+@@ -0,0 +1,126 @@
++"""Workbench state: what the canvas needs to know before it can start a conversation.
++
++One endpoint answers three questions the page asks on load: which agent runtimes
++are usable, is the generation backend reachable, and which workspace does this
++project use. The workspace is user-chosen; nothing is created unless the caller
++explicitly confirms creation. Host adapters are narrow: the backend URL comes
++from ``request.app["cocanvas.comfy_url"]`` when a standalone host supplies it, and
++the backend probe can be replaced through ``request.app["comfyart.backend_probe"]``
++so a test or offline host never needs a live ComfyUI.
++"""
++from __future__ import annotations
++
++import asyncio
++import os
++from typing import Any, Callable
++
++from aiohttp import ClientSession, web
++
++from ..bot import get_provider
++from ..bot import agents as agent_catalog
++from ..bot import workspace_store
++from ._common import bad_request, error, json_body, request_user, routes
++
++DEFAULT_COMFY = os.environ.get("COMFY_URL", "http://127.0.0.1:8188")
++COMFY_URL_KEY = "cocanvas.comfy_url"
++BACKEND_PROBE_KEY = "comfyart.backend_probe"
++BACKEND_TIMEOUT_S = 5.0
++
++
++def _offline(url: str, detail: str = "") -> dict[str, Any]:
++    result: dict[str, Any] = {"url": url, "reachable": False, "version": ""}
++    if detail:
++        result["detail"] = detail[:160]
++    return result
++
++
++async def probe_backend(url: str, *, session_factory: Callable[[], Any] = ClientSession,
++                        timeout: float = BACKEND_TIMEOUT_S) -> dict[str, Any]:
++    """Report whether a ComfyUI backend answers; an offline backend stays a fact."""
++    target = url.rstrip("/") + "/system_stats"
++    try:
++        async with session_factory() as session:
++            async with session.get(target, timeout=timeout) as response:
++                if response.status != 200:
++                    return _offline(url, "ComfyUI returned HTTP " + str(response.status))
++                try:
++                    body = await response.json(content_type=None)
++                except ValueError:
++                    return _offline(url, "ComfyUI returned invalid JSON")
++    except Exception as exc:  # reachability is a fact, not an exception
++        return _offline(url, str(exc) or type(exc).__name__)
++    system = body.get("system") if isinstance(body, dict) else None
++    version = system.get("comfyui_version", "") if isinstance(system, dict) else ""
++    return {"url": url, "reachable": True, "version": str(version or "")}
++
++
++def _backend_url(request: web.Request) -> str:
++    configured = request.app.get(COMFY_URL_KEY)
++    return str(configured or DEFAULT_COMFY)
++
++
++def _normalize_backend(url: str, result: Any) -> dict[str, Any]:
++    if not isinstance(result, dict):
++        return _offline(url, "backend probe returned no state")
++    normalized: dict[str, Any] = {
++        "url": str(result.get("url") or url),
++        "reachable": bool(result.get("reachable")),
++        "version": str(result.get("version") or ""),
++    }
++    detail = result.get("detail")
++    if detail:
++        normalized["detail"] = str(detail)[:160]
++    return normalized
++
++
++@routes.get("/comfyart/workbench/state")
++async def workbench_state(request: web.Request) -> web.Response:
++    user = request_user(request)
++    project = request.query.get("project", "")
++    rows = await agent_catalog.list_agents(get_provider)
++    chat_ready = [row for row in rows if row.get("available") and row.get("chat_supported")]
++
++    backend_url = _backend_url(request)
++    probe = request.app.get(BACKEND_PROBE_KEY, probe_backend)
++    try:
++        backend = _normalize_backend(backend_url, await probe(backend_url))
++    except Exception as exc:
++        backend = _offline(backend_url, str(exc) or type(exc).__name__)
++
++    return web.json_response({
++        "user": user,
++        "project": project,
++        "agents": rows,
++        "agent_ready": bool(chat_ready),
++        "default_agent": chat_ready[0]["id"] if chat_ready else "",
++        "backend": backend,
++        "workspace": workspace_store.get_workspace(project, user),
++    })
++
++
++@routes.post("/comfyart/workbench/workspace")
++async def workbench_workspace(request: web.Request) -> web.Response:
++    user = request_user(request)
++    body = await json_body(request)
++    project = _text_field(body, "project", required=True)
++    name = _text_field(body, "name", required=True)
++    path = _text_field(body, "path", required=True)
++    create = body.get("create", False)
++    if not isinstance(create, bool):
++        raise bad_request("create must be a boolean")
++    try:
++        outcome = await asyncio.to_thread(
++            workspace_store.choose_workspace, project, user, name, path, create=create)
++    except workspace_store.WorkspaceError as exc:
++        return error(str(exc), exc.status)
++    return web.json_response({"user": user, "project": project, **outcome})
++
++
++def _text_field(body: dict, key: str, *, required: bool) -> str:
++    value = body.get(key, "")
++    if not isinstance(value, str):
++        raise bad_request(key + " must be a string")
++    text = value.strip()
++    if required and not text:
++        raise bad_request(key + " is required")
++    return text
+--- /dev/null
++++ b/bot/agents.py
+@@ -0,0 +1,113 @@
++"""Agent runtimes ComfyArt can drive. One interface, several backends.
++
++A runtime is anything that can hold a project conversation: the resident DSH
++bridge, a local CLI such as Codex, or a future HTTP agent. The canvas needs two
++facts from a runtime, and they are separate: whether a runtime is detected on
++this machine, and whether ComfyArt can actually chat through it. Detecting a CLI
++on PATH is not adaptation; only a runtime whose probe is ready and whose chat
++transport exists is reported as available.
++"""
++from __future__ import annotations
++
++import asyncio
++import shutil
++import subprocess
++from typing import Any, Callable, Dict, List
++
++CLI_CANDIDATES: List[Dict[str, str]] = [
++    {"id": "codex-cli", "label": "Codex CLI", "kind": "cli", "command": "codex"},
++    {"id": "claude-cli", "label": "Claude Code", "kind": "cli", "command": "claude"},
++]
++
++
++def _probe_cli(command: str, timeout: float = 5.0) -> Dict[str, Any]:
++    """Detect a CLI and its reported version without claiming chat support."""
++    path = shutil.which(command)
++    if not path:
++        return {"installed": False, "probe": "not_found", "version": "",
++                "detail": command + " is not on PATH"}
++    try:
++        done = subprocess.run([path, "--version"], capture_output=True, text=True,
++                              errors="replace", timeout=timeout)
++    except (OSError, subprocess.SubprocessError, UnicodeError) as exc:
++        return {"installed": True, "probe": "version_failed", "version": "",
++                "detail": command + " was found but --version failed: " + str(exc)[:120]}
++    lines = (done.stdout or done.stderr or "").strip().splitlines()
++    version = lines[0][:120] if lines else ""
++    if done.returncode != 0:
++        return {"installed": True, "probe": "version_failed", "version": version,
++                "detail": command + " --version exited with status " + str(done.returncode)}
++    return {"installed": True, "probe": "version_ok", "version": version,
++            "detail": "Detected on PATH; ComfyArt has no chat transport for this CLI yet"}
++
++
++async def _cli_agent(spec: Dict[str, str]) -> Dict[str, Any]:
++    status = await asyncio.to_thread(_probe_cli, spec["command"])
++    return {
++        "id": spec["id"],
++        "label": spec["label"],
++        "kind": spec["kind"],
++        "command": spec["command"],
++        "installed": status["installed"],
++        "probe": status["probe"],
++        "chat_supported": False,
++        "available": False,
++        "version": status["version"],
++        "detail": status["detail"],
++    }
++
++
++def _chat_supported(provider: Any) -> bool:
++    return all(callable(getattr(provider, name, None)) for name in ("send", "stop"))
++
++
++async def _dsh_agent(get_provider: Callable[[str], Any]) -> Dict[str, Any]:
++    row: Dict[str, Any] = {
++        "id": "dsh-workbench", "label": "DSH 完整项目助手", "kind": "dsh", "command": "",
++        "installed": False, "probe": "not_registered", "chat_supported": False,
++        "available": False, "version": "", "detail": "DSH Bridge provider is not registered",
++    }
++    try:
++        provider = get_provider("dsh-workbench")
++    except Exception as exc:  # a lookup failure is state, not a page crash
++        row["detail"] = "DSH Bridge lookup failed: " + str(exc)[:120]
++        return row
++    chat = _chat_supported(provider)
++    row["installed"] = provider is not None
++    row["chat_supported"] = chat
++    if provider is None:
++        row["detail"] = "DSH Bridge provider is not registered"
++        return row
++    if not callable(getattr(provider, "probe", None)):
++        row["probe"] = "unsupported"
++        row["detail"] = "DSH Bridge provider is registered but exposes no probe"
++        return row
++    try:
++        status = await provider.probe()
++    except Exception as exc:
++        row["probe"] = "error"
++        row["detail"] = "DSH Bridge probe failed: " + str(exc)[:160]
++        return row
++    ready = bool(getattr(status, "available", False))
++    detail = str(getattr(status, "detail", "") or "")
++    if ready and not chat:
++        detail = detail or "Runtime probe succeeded, but ComfyArt has no chat transport for it"
++    row.update({
++        "probe": "ready" if ready else "unavailable",
++        "available": ready and chat,
++        "version": str(getattr(status, "version", "") or ""),
++        "detail": detail,
++    })
++    return row
++
++
++async def list_agents(get_provider: Callable[[str], Any]) -> List[Dict[str, Any]]:
++    """Return every runtime this machine can offer, with detection kept apart from chat.
++
++    Rows always carry ``installed``, ``probe``, ``chat_supported`` and
++    ``available``. A CLI found on PATH stays ``available=False`` until a chat
++    transport exists; only the DSH bridge can currently be ready for chat.
++    """
++    rows: List[Dict[str, Any]] = [await _dsh_agent(get_provider)]
++    rows.extend(await asyncio.gather(*[_cli_agent(spec) for spec in CLI_CANDIDATES]))
++    return rows
 --- a/bot/providers.py
 +++ b/bot/providers.py
 @@ -16,6 +16,7 @@
@@ -215,29 +722,33 @@
  
  
  @dataclass
-@@ -29,6 +30,8 @@
+@@ -29,6 +30,10 @@
      attachments: list[dict] = field(default_factory=list)
      model: str = ""
      comfy_mcp_argv: list[str] = field(default_factory=list)
 +    project_id: str = ""
 +    request_id: str = ""
++    workspace_path: str = ""
++    workspace_name: str = ""
  
  
  @dataclass
 --- a/bot/turns.py
 +++ b/bot/turns.py
-@@ -172,6 +172,8 @@
+@@ -172,6 +172,10 @@
              result = await provider.send(
                  TurnRequest(
                      chat_id=chat_id,
 +                    project_id=str(chat.get("project") or ""),
++                    workspace_path=str(chat.get("workspace_path") or ""),
++                    workspace_name=str(chat.get("workspace_name") or ""),
 +                    request_id=state.message_id,
                      user_text=provider_text if provider_text is not None else text,
                      resume_token=chat.get("resume_token"),
                      history=history,
 --- /dev/null
 +++ b/bot/workbench_dsh.py
-@@ -0,0 +1,300 @@
+@@ -0,0 +1,324 @@
 +"""ComfyArt Adapter for the already-mounted, full native DSH project Agent.
 +
 +No CLI/profile launch, Web token discovery, native prompt copy or local-LLM fallback.
@@ -417,17 +928,39 @@
 +            hello = await self._unary("hello")
 +            if hello.get("version") != _VERSION or not hello.get("capabilities", {}).get("nativeAgent"):
 +                raise WorkbenchBridgeError("Mounted Bridge does not expose the full native Agent Interface")
-+            return ProviderStatus(available=True, version="bridge-v1", logged_in=None,
-+                                  detail="Connected to the resident native DSH project Bridge")
++            caps = hello.get("capabilities", {})
++            version = str(caps.get("version") or "bridge-v1")
++            detail = "Connected to the resident native DSH project Bridge"
++            if not caps.get("workspaces"):
++                detail += "; workspace synchronization needs bridge-v2 (reload DSH manually)"
++            return ProviderStatus(available=True, version=version, logged_in=None, detail=detail)
 +        except (OSError, ValueError, WorkbenchBridgeError, asyncio.TimeoutError) as exc:
 +            return ProviderStatus(available=False, detail="DSH Bridge is not mounted or connected: " + str(exc))
 +
++    async def require_workspace_support(self) -> None:
++        hello = await self._unary("hello")
++        if not hello.get("capabilities", {}).get("workspaces"):
++            raise WorkbenchBridgeError("当前 DSH 桥尚未加载工作区接口，请先手动重启 DSH 后重新检测；原会话保持不变。")
++
 +    async def native_skills(self, project_id: str, chat_id: str, mcp_endpoint: str,
-+                            resume_token: Optional[str] = None) -> dict:
++                            resume_token: Optional[str] = None, workspace_path: str = "",
++                            workspace_name: str = "") -> dict:
 +        fields = {"projectId": project_id, "chatId": chat_id, "mcpEndpoint": mcp_endpoint}
++        if workspace_path:
++            fields.update({"workspacePath": workspace_path, "workspaceName": workspace_name})
 +        if resume_token:
 +            fields["resume_token"] = resume_token
 +        return await self._unary("skills", **fields)
++
++    async def session_state(self, project_id: str, chat_id: str) -> dict:
++        return await self._unary("session_state", projectId=project_id, chatId=chat_id)
++
++    async def native_history(self, project_id: str, chat_id: str) -> dict:
++        return await self._unary("session_history", projectId=project_id, chatId=chat_id)
++
++    async def set_archived(self, project_id: str, chat_id: str, archived: bool) -> dict:
++        op = "archive" if archived else "unarchive"
++        return await self._unary(op, projectId=project_id, chatId=chat_id)
 +
 +    async def list_models(self) -> list[str]:
 +        response = await self._unary("models")
@@ -455,6 +988,8 @@
 +        handle._workbench_request_id = request_id
 +        request = {"v": _VERSION, "id": request_id, "op": "send",
 +                   "projectId": project_id, "chatId": turn.chat_id, "input": turn.user_text}
++        if getattr(turn, "workspace_path", ""):
++            request.update({"workspacePath": turn.workspace_path, "workspaceName": turn.workspace_name})
 +        if turn.resume_token:
 +            request["resume_token"] = turn.resume_token
 +        if turn.model:
@@ -538,6 +1073,376 @@
 +            # A stop racing initial Agent composition is re-sent after accepted.
 +            if "request_not_owned" not in str(exc):
 +                raise
+--- /dev/null
++++ b/bot/workspace_store.py
+@@ -0,0 +1,313 @@
++"""Per-user, per-project workspace choices.
++
++A workspace is a directory the user picks; ComfyArt never invents one. This
++module owns the facts the canvas asks for: which (user, project) chose which
++directory, whether it exists right now, and whether a missing directory still
++needs explicit creation confirmation.
++
++Host adapter: ``folder_paths.get_user_directory()`` names the per-install user
++root. State lives below ``comfyart/workbench/<user-sha256>.json`` so one user's
++choices are never returned to another. The legacy single document
++``comfyart/workbench.json`` is read only for entries whose recorded user matches;
++it is never rewritten here. Reads never create host directories, while writes use
++an atomic replace under a cross-thread and cross-process lock.
++"""
++from __future__ import annotations
++
++import hashlib
++import contextlib
++import json
++import os
++from pathlib import Path
++import tempfile
++import threading
++import time
++from typing import Any, Iterator
++
++import folder_paths
++
++STATE_VERSION = 1
++_PROCESS_LOCK = threading.RLock()
++
++
++class WorkspaceError(ValueError):
++    """A caller-correctable workspace error, carrying the HTTP status to use."""
++
++    def __init__(self, message: str, status: int = 400) -> None:
++        super().__init__(message)
++        self.status = status
++
++
++def empty_workspace() -> dict[str, Any]:
++    return {"name": "", "path": "", "exists": False, "chosen": False}
++
++
++def get_workspace(project: str, user: str) -> dict[str, Any]:
++    """Return this user's chosen workspace for one project; never creates anything.
++
++    The returned shape is always ``{name, path, exists, chosen}``. A blank or
++    unknown (user, project) yields the empty shape, and a chosen directory that
++    has since been deleted reports ``chosen=True, exists=False``.
++    """
++    if not isinstance(project, str) or not isinstance(user, str):
++        return empty_workspace()
++    project_text, user_text = project.strip(), user.strip()
++    if not project_text or not user_text:
++        return empty_workspace()
++    try:
++        projects, _ = _load_projects(user_text)
++    except (OSError, ValueError, RuntimeError):
++        return empty_workspace()
++    entry = projects.get(project_text)
++    if not isinstance(entry, dict):
++        return empty_workspace()
++    path_text = entry.get("path")
++    if not isinstance(path_text, str) or not path_text:
++        return empty_workspace()
++    try:
++        target = Path(path_text)
++    except (OSError, ValueError):
++        return empty_workspace()
++    name = entry.get("name") if isinstance(entry.get("name"), str) else ""
++    return {"name": name or target.name or path_text, "path": path_text,
++            "exists": _is_dir(target), "chosen": True}
++
++
++def choose_workspace(project: str, user: str, name: str, path: str, *,
++                     create: bool = False) -> dict[str, Any]:
++    """Validate and record one workspace choice.
++
++    An existing directory is saved immediately. A missing directory returns
++    ``needs_confirmation=True`` and changes nothing unless ``create`` is exactly
++    ``True``; only then is it created. ``created`` reports whether this call
++    actually made the directory, never whether a directory merely exists.
++    """
++    if not isinstance(create, bool):
++        raise WorkspaceError("create must be a boolean")
++    project_text = _text(project, "project", required=True)
++    user_text = _text(user, "user", required=True)
++    label = _text(name, "name", required=True)
++    target = _absolute_path(_text(path, "path", required=True))
++
++    if _is_dir(target):
++        created = False
++    else:
++        if _path_exists(target):
++            raise WorkspaceError("path is not a directory")
++        if create is not True:
++            return {"name": label, "path": str(target), "exists": False, "chosen": False,
++                    "needs_confirmation": True, "created": False, "saved": False}
++        try:
++            target.mkdir(parents=True, exist_ok=False)
++            created = True
++        except FileExistsError:
++            if not _is_dir(target):
++                raise WorkspaceError("path is not a directory") from None
++            created = False
++        except OSError as exc:
++            raise WorkspaceError("could not create workspace: " + str(exc)) from exc
++
++    try:
++        _save_workspace(user_text, project_text, label, str(target))
++    except OSError as exc:
++        raise WorkspaceError("could not save workspace: " + str(exc), status=500) from exc
++    return {"name": label, "path": str(target), "exists": True, "chosen": True,
++            "needs_confirmation": False, "created": created, "saved": True}
++
++
++def _text(value: Any, field: str, *, required: bool) -> str:
++    if value is None:
++        value = ""
++    if not isinstance(value, str):
++        raise WorkspaceError(field + " must be a string")
++    text = value.strip()
++    if required and not text:
++        raise WorkspaceError(field + " is required")
++    return text
++
++
++def _absolute_path(raw: str) -> Path:
++    if "\x00" in raw:
++        raise WorkspaceError("path is invalid")
++    if not Path(raw).is_absolute():
++        raise WorkspaceError("path must be absolute")
++    try:
++        return Path(os.path.abspath(raw))
++    except (OSError, ValueError) as exc:
++        raise WorkspaceError("path is invalid") from exc
++
++
++def _is_dir(path: Path) -> bool:
++    try:
++        return path.is_dir()
++    except (OSError, ValueError):
++        return False
++
++
++def _path_exists(path: Path) -> bool:
++    try:
++        return path.exists() or path.is_symlink()
++    except (OSError, ValueError):
++        return False
++
++
++def _state_root() -> Path:
++    getter = getattr(folder_paths, "get_user_directory", None)
++    if not callable(getter):
++        raise WorkspaceError("host user directory is unavailable", status=500)
++    try:
++        root = Path(getter())
++    except (TypeError, OSError, ValueError) as exc:
++        raise WorkspaceError("host user directory is unavailable", status=500) from exc
++    return root / "comfyart" / "workbench"
++
++
++def _legacy_path() -> Path:
++    return _state_root().parent / "workbench.json"
++
++
++def _user_key(user: str) -> str:
++    # Lowercase digests stay distinct on case-insensitive host filesystems.
++    return hashlib.sha256(user.encode("utf-8")).hexdigest()
++
++
++def _state_path(user: str) -> Path:
++    return _state_root() / (_user_key(user) + ".json")
++
++
++def _lock_path(user: str) -> Path:
++    return _state_root() / ".locks" / (_user_key(user) + ".lock")
++
++
++def _load_document(path: Path) -> tuple[Any, bool]:
++    try:
++        text = path.read_text(encoding="utf-8")
++    except FileNotFoundError:
++        return None, False
++    except (OSError, UnicodeError):
++        return None, False
++    try:
++        return json.loads(text), False
++    except ValueError:
++        return None, True
++
++
++def _normalize_entry(entry: Any) -> dict[str, str] | None:
++    if not isinstance(entry, dict):
++        return None
++    path = entry.get("path")
++    if not isinstance(path, str) or not path.strip() or not os.path.isabs(path.strip()):
++        return None
++    name = entry.get("name") if isinstance(entry.get("name"), str) else ""
++    return {"name": name.strip(), "path": path.strip()}
++
++
++def _legacy_projects(user: str) -> dict[str, dict[str, str]]:
++    document, _ = _load_document(_legacy_path())
++    if not isinstance(document, dict):
++        return {}
++    rows = document.get("workspaces")
++    if not isinstance(rows, dict):
++        return {}
++    projects: dict[str, dict[str, str]] = {}
++    for project, entry in rows.items():
++        if not isinstance(project, str) or not project.strip():
++            continue
++        if not isinstance(entry, dict) or entry.get("user") != user:
++            continue
++        normalized = _normalize_entry(entry)
++        if normalized is not None:
++            projects[project] = normalized
++    return projects
++
++
++def _load_projects(user: str) -> tuple[dict[str, dict[str, str]], Path | None]:
++    projects = _legacy_projects(user)
++    state_path = _state_path(user)
++    document, corrupt = _load_document(state_path)
++    if isinstance(document, dict) and document.get("user") == user:
++        rows = document.get("projects")
++        if isinstance(rows, dict):
++            for project, entry in rows.items():
++                if not isinstance(project, str) or not project.strip():
++                    continue
++                normalized = _normalize_entry(entry)
++                if normalized is not None:
++                    projects[project] = normalized
++    return projects, (state_path if corrupt else None)
++
++
++def _preserve_corrupt(path: Path) -> None:
++    try:
++        os.replace(path, path.with_name(path.name + ".corrupt-" + str(time.time_ns())))
++    except OSError:
++        pass
++
++
++def _save_workspace(user: str, project: str, name: str, path: str) -> None:
++    with _exclusive(user):
++        projects, corrupt = _load_projects(user)
++        if corrupt is not None:
++            _preserve_corrupt(corrupt)
++        projects[project] = {"name": name, "path": path}
++        _atomic_write(_state_path(user), {"version": STATE_VERSION, "user": user,
++                                          "projects": projects})
++
++
++@contextlib.contextmanager
++def _exclusive(user: str) -> Iterator[None]:
++    lock_path = _lock_path(user)
++    lock_path.parent.mkdir(parents=True, exist_ok=True)
++    with _PROCESS_LOCK:
++        with open(lock_path, "a+b") as handle:
++            _lock_handle(handle)
++            try:
++                yield
++            finally:
++                _unlock_handle(handle)
++
++
++def _lock_handle(handle) -> None:
++    # Lock byte zero without writing first: a write before the lock races other processes.
++    handle.seek(0)
++    if os.name == "nt":
++        import msvcrt
++        msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
++    else:
++        import fcntl
++        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
++
++
++def _unlock_handle(handle) -> None:
++    if os.name == "nt":
++        import msvcrt
++        handle.seek(0)
++        msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
++    else:
++        import fcntl
++        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
++
++
++def _atomic_write(path: Path, document: dict[str, Any]) -> None:
++    path.parent.mkdir(parents=True, exist_ok=True)
++    fd, temp_name = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=str(path.parent))
++    try:
++        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
++            json.dump(document, handle, ensure_ascii=False, indent=2, sort_keys=True)
++            handle.write("\n")
++            handle.flush()
++            os.fsync(handle.fileno())
++        for attempt in range(6):
++            try:
++                os.replace(temp_name, path)
++                break
++            except PermissionError:
++                if attempt == 5:
++                    raise
++                time.sleep(0.01)
++    except BaseException:
++        try:
++            os.unlink(temp_name)
++        except OSError:
++            pass
++        raise
+--- a/index.html
++++ b/index.html
+@@ -3,7 +3,7 @@
+   <head>
+     <meta charset="UTF-8" />
+     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+-    <title>ComfyArt</title>
++    <title>共绘 · CoCanvas</title>
+   </head>
+   <body>
+     <div id="root"></div>
+--- a/package-lock.json
++++ b/package-lock.json
+@@ -1,11 +1,11 @@
+ {
+-  "name": "comfyart",
++  "name": "cocanvas",
+   "version": "1.3.1",
+   "lockfileVersion": 3,
+   "requires": true,
+   "packages": {
+     "": {
+-      "name": "comfyart",
++      "name": "cocanvas",
+       "version": "1.3.1",
+       "dependencies": {
+         "@tiptap/core": "^3.32.0",
+--- a/package.json
++++ b/package.json
+@@ -1,5 +1,5 @@
+ {
+-  "name": "comfyart",
++  "name": "cocanvas",
+   "private": true,
+   "version": "1.3.1",
+   "type": "module",
+--- a/src/App.tsx
++++ b/src/App.tsx
+@@ -85,6 +85,7 @@
+ import { VideoEditor } from './ui/VideoEditor'
+ import { VideoToolbar } from './ui/VideoToolbar'
+ import { Zoom } from './ui/Zoom'
++import { WorkbenchBar } from './ui/WorkbenchBar'
+ import { lang, t } from './i18n'
+ import { uuid } from './id'
+ 
+@@ -245,6 +246,7 @@
+             )}
+           />
+         )}
++        <WorkbenchBar projectId={id} />
+         <div className="ca-body">
+           {editor && <SidePanel editor={editor} left onError={setError} />}
+           <div className="ca-canvas">
 --- a/src/agent.ts
 +++ b/src/agent.ts
 @@ -1,7 +1,7 @@
@@ -578,17 +1483,23 @@
  export type BotSettings = Record<string, string | boolean | number>
  
  export const TOOL_LABELS: Record<string, string> = {
-@@ -99,7 +99,8 @@
+@@ -99,10 +99,14 @@
  export const chatsAtom = atom<BotChat[]>('bot chats', [])
  export const chatIdAtom = atom<string | null>('bot chat id', null)
  export const messagesAtom = atom<BotMessage[]>('bot messages', [])
 -export const newProviderAtom = atom<string>('bot new provider', '')
 +export const newProviderAtom = atom<string>('bot new provider', 'dsh-workbench')
++export const dshSyncAtom = atom<{ source: string; error?: string; limited?: boolean } | null>('DSH native history synchronization', null)
 +export const dshSessionAtom = atom<{ chatId: string; projectId: string; newSession: boolean } | null>('DSH project assistant session', null)
  
  let project = ''
  let me = ''
-@@ -134,17 +135,90 @@
++let chatReadEpoch = 0
++const chatActivity = new Map<string, number>()
+ 
+ async function json<T>(path: string, init?: RequestInit): Promise<T> {
+   const res = await api(path, init)
+@@ -134,25 +138,105 @@
    applySettings(await json<BotSettings>('/comfyart/settings', send(patch, 'PUT')))
  }
  
@@ -650,6 +1561,7 @@
 +  newProviderAtom.set(DSH_PROVIDER)
 +  requireDshConnection()
 +  const current = currentChat()
++  if (current?.project === expectedProject && current.provider === DSH_PROVIDER && current.archived) throw new Error('当前 DSH 会话已归档，请先恢复，或明确新建对话。')
 +  if (current?.project === expectedProject && current.provider === DSH_PROVIDER && !current.archived) return current
 +  if (dshChatOpening?.projectId === expectedProject) return dshChatOpening.promise
 +  const promise = (async () => {
@@ -678,12 +1590,29 @@
  export async function loadChats() {
 -  chatsAtom.set((await json<{ chats: BotChat[] }>(`/comfyart/bot/chats?project=${encodeURIComponent(project)}`)).chats)
 +  const requestedProject = project
-+  const result = await json<{ chats: BotChat[] }>(`/comfyart/bot/chats?project=${encodeURIComponent(requestedProject)}`)
-+  if (project === requestedProject) chatsAtom.set(result.chats)
++  const activity = new Map(chatActivity)
++  const result = await json<{ chats: BotChat[] }>(`/comfyart/bot/chats?project=${encodeURIComponent(requestedProject)}&archived=1`)
++  if (project !== requestedProject) return
++  const live = new Map(chatsAtom.get().map(chat => [chat.id, chat]))
++  chatsAtom.set(result.chats.map(chat => (chatActivity.get(chat.id) ?? 0) !== (activity.get(chat.id) ?? 0) ? live.get(chat.id) ?? chat : chat))
  }
  
  export async function openChat(id: string | null) {
-@@ -164,8 +238,9 @@
++  const epoch = ++chatReadEpoch
++  const version = id ? chatActivity.get(id) ?? 0 : 0
+   chatIdAtom.set(id)
+-  if (!id) return messagesAtom.set([])
+-  const { chat, messages } = await json<{ chat: BotChat; messages: BotMessage[] }>(`/comfyart/bot/chats/${id}`)
+-  if (chatIdAtom.get() !== id) return
++  if (!id) { dshSyncAtom.set(null); return messagesAtom.set([]) }
++  const { chat, messages, native_sync } = await json<{ chat: BotChat; messages: BotMessage[]; native_sync?: { source: string; error?: string; limited?: boolean } }>(`/comfyart/bot/chats/${id}`)
++  if (epoch !== chatReadEpoch || chatIdAtom.get() !== id || chat.project !== project || (chatActivity.get(id) ?? 0) !== version) return
+   upsertChat(chat)
++  dshSyncAtom.set(native_sync ?? null)
+   messagesAtom.set(messages)
+ }
+ 
+@@ -164,8 +248,9 @@
  
  async function ensureChat(): Promise<BotChat> {
    const current = currentChat()
@@ -694,7 +1623,7 @@
    if (!provider) throw new Error(t('bot.noAgentAvailableConfigureOne'))
    const { chat } = await json<{ chat: BotChat }>('/comfyart/bot/chats', send({ project, provider }))
    upsertChat(chat)
-@@ -176,8 +251,11 @@
+@@ -176,8 +261,12 @@
  
  export interface SendInput { text: string; refs: { id: string; src: string; name: string; kind: 'image' | 'video' | 'audio'; transcript?: string }[]; docs: { src: string; name: string }[]; kits: { name: string; description: string; images: string[] }[]; skill?: string; memory?: string; context?: string }
  
@@ -704,11 +1633,12 @@
 +  const chat = target ? chatsAtom.get().find((c) => c.id === target.chatId && c.project === target.projectId) : await ensureChat()
 +  if (!chat || chat.project !== project || (target && target.projectId !== project)) throw new Error('当前项目会话已变化，请重新发起任务。')
 +  if (target?.provider && chat.provider !== target.provider) throw new Error('项目助手会话不匹配；此次任务未发送。')
++  if (chat.archived) throw new Error('此会话已归档，请先显式恢复后继续。')
 +  if (chat.provider === DSH_PROVIDER) requireDshConnection()
    await json(`/comfyart/bot/chats/${chat.id}/send`, send(input))
  }
  
-@@ -306,6 +384,13 @@
+@@ -306,11 +395,25 @@
  }
  
  export function startBot(projectId: string, isStale: () => boolean) {
@@ -717,11 +1647,25 @@
 +    messagesAtom.set([])
 +    chatsAtom.set([])
 +    dshSessionAtom.set(null)
++    dshSyncAtom.set(null)
++    chatActivity.clear()
++    chatReadEpoch++
 +    newProviderAtom.set(DSH_PROVIDER)
 +  }
    project = projectId
    void refreshBot()
    const stops = [
+-    onComfyEvent('comfyart-bot', (e: { event: string }) => {
+-      if (!isStale()) reducers[e.event]?.(e)
++    onComfyEvent('comfyart-bot', (e: { event: string; chat_id?: string; chat?: BotChat }) => {
++      if (!isStale()) {
++        const id = e.chat_id ?? e.chat?.id
++        if (id) chatActivity.set(id, (chatActivity.get(id) ?? 0) + 1)
++        reducers[e.event]?.(e)
++      }
+     }),
+     watchDirectTasks(),
+     onReconnect(() => {
 --- a/src/botCommands.ts
 +++ b/src/botCommands.ts
 @@ -8,11 +8,12 @@
@@ -1136,6 +2080,25 @@
      if (!custom) throw new Error(t('customWorkflows.generateGone', model.label))
      return custom
    }
+--- a/src/home/HomeApp.tsx
++++ b/src/home/HomeApp.tsx
+@@ -5,6 +5,7 @@
+ import { Confirm } from '../ui/Confirm'
+ import { Icons } from '../ui/icons'
+ import { SettingsMenu } from '../ui/SettingsMenu'
++import { WorkbenchBar } from '../ui/WorkbenchBar'
+ import '../styles/home.css'
+ import { Home } from './Home'
+ import { NotFound } from './NotFound'
+@@ -28,7 +29,7 @@
+         <RailBtn icon={Icons.exit} label={t('home.backToComfyUI')} onClick={() => location.assign('/')} />
+         <SettingsMenu trigger={({ open, toggle }) => <RailBtn icon={Icons.settings} label={t('settings.settings')} on={open} onClick={toggle} />} />
+       </nav>
+-      <main className="ca-home__main">{view === 'home' ? <Home /> : view === 'projects' ? <Projects /> : <NotFound id={view.missing} />}</main>
++      <main className="ca-home__main"><WorkbenchBar projectId="" />{view === 'home' ? <Home /> : view === 'projects' ? <Projects /> : <NotFound id={view.missing} />}</main>
+       <Confirm />
+     </div>
+   )
 --- a/src/main.tsx
 +++ b/src/main.tsx
 @@ -14,6 +14,10 @@
@@ -1311,7 +2274,24 @@
  import { chatFrameOf, locateChatFrame } from '../chatFrame'
  import { errorText } from '../jobs'
  import { libraryAtom } from '../library'
-@@ -99,6 +99,10 @@
+@@ -20,6 +20,7 @@
+ import { detailsAtom } from './TaskDetails'
+ import { CopyButton } from './CopyButton'
+ import { t } from '../i18n'
++import { NativeSessionControls } from './NativeSessionControls'
+ 
+ const NEAR_BOTTOM = 80
+ 
+@@ -62,7 +63,7 @@
+         {shown.length === 0 && <div className="ca-menu__empty">{t('agentPanel.noChatsYet')}</div>}
+         {shown.map((c) => (
+           <div key={c.id} className="ca-menu__item ca-history__item" data-on={c.id === current || undefined} onClick={() => { void openChat(c.id).catch(fail); setOpen(false) }}>
+-            <span className="ca-menu__grow">{c.title || t('agentPanel.newChat')}</span>
++            <span className="ca-menu__grow">{c.archived ? '[已归档] ' : ''}{c.title || t('agentPanel.newChat')}</span>
+             <span className="ca-menu__key">{c.busy ? t('agentPanel.inProgress') : providers.find((p) => p.id === c.provider)?.label ?? c.provider}</span>
+             <button type="button" className="ca-history__del" title={t('common.delete')} onClick={(e) => { e.stopPropagation(); void deleteChat(c.id).catch(fail) }}>{Icons.trash}</button>
+           </div>
+@@ -99,6 +100,10 @@
    const chat = useValue('current chat', () => chatsAtom.get().find((c) => c.id === chatIdAtom.get()) ?? null, [])
    const providers = useValue(providersAtom)
    const enabled = useValue(botEnabledAtom)
@@ -1322,7 +2302,7 @@
    const dock = useValue(dockAtom)
    const hasFrame = useValue('chat frame', () => !!(chat && chatFrameOf(editor, chat.id, true)), [editor, chat?.id])
    const list = useRef<HTMLDivElement>(null)
-@@ -150,6 +154,11 @@
+@@ -150,6 +155,12 @@
            <span className="ca-icon">{dock === 'left' ? Icons.panel : Icons.panelRight}</span>
          </button>
        </ProjectHeader>
@@ -1330,6 +2310,7 @@
 +        <strong>{dshSession?.newSession && dshSession.projectId === projectId && dshSession.chatId === chat?.id ? 'DSH 项目助手（新会话）' : 'DSH 项目助手'}</strong>
 +        <span>{dshIssue ?? '生成卡优化与工作流提案均在此会话处理。也可直接输入修改要求。'}</span>
 +        {contextOnly && <span>{REFERENCE_CONTEXT_NOTICE}</span>}
++        {chat && <NativeSessionControls chat={chat} />}
 +      </div>}
        <div ref={list} className="ca-chat" onScroll={onScroll}>
          {enabled === false && (
@@ -1626,6 +2607,203 @@
          <>
            <div className="ca-gen__label">{t('genSettings.resolution')}</div>
            <Chips value={VIDEO_RESOLUTIONS.includes(p.resolution) ? p.resolution : VIDEO_RESOLUTIONS[0]} options={VIDEO_RESOLUTIONS.map((r) => [r, r] as [string, string])} onPick={(r) => update({ resolution: r })} gen />
+--- /dev/null
++++ b/src/ui/NativeSessionControls.tsx
+@@ -0,0 +1,49 @@
++import { useEffect, useState } from 'react'
++import { useValue } from 'tldraw'
++import { api } from '../comfy'
++import { dshSyncAtom, loadChats, openChat, type BotChat } from '../bot'
++
++export function NativeSessionControls({ chat }: { chat: BotChat }) {
++  const [id, setId] = useState('')
++  const [error, setError] = useState('')
++  const [pending, setPending] = useState(false)
++  const sync = useValue(dshSyncAtom)
++  useEffect(() => {
++    let live = true
++    const controller = new AbortController()
++    setId(''); setError('')
++    const read = async () => {
++      try {
++        const response = await api('/comfyart/bot/chats/' + encodeURIComponent(chat.id) + '/session', { cache: 'no-store', signal: controller.signal })
++        const body = await response.json()
++        if (!response.ok) throw new Error(body.error || '原生会话状态待同步')
++        if (live) setId(body.session_id || '')
++      } catch(e) { if(live && !controller.signal.aborted) setError(e instanceof Error ? e.message : String(e)) }
++    }
++    void read()
++    const focus = () => { if (!chat.busy) { void read(); void openChat(chat.id).catch(() => {}) } }
++    window.addEventListener('focus', focus)
++    return () => { live = false; controller.abort(); window.removeEventListener('focus', focus) }
++  }, [chat.id, chat.busy])
++
++  async function action(archive?: boolean) {
++    setPending(true); setError('')
++    try {
++      if (typeof archive === 'boolean') {
++        const response = await api('/comfyart/bot/chats/' + encodeURIComponent(chat.id) + '/archive', {
++          method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({archived: archive}),
++        })
++        const body = await response.json()
++        if (!response.ok) throw new Error(body.error || '归档状态未变更')
++      }
++      await openChat(chat.id); await loadChats()
++    } catch(e) { setError(e instanceof Error ? e.message : String(e)) }
++    finally { setPending(false) }
++  }
++  return <div className="cc-native-session">
++    {id && <small title={id}>原生会话 {id.slice(0, 20)}…</small>}
++    <div><span>{chat.archived ? '已归档' : '进行中'}</span><button type="button" disabled={pending || chat.busy} onClick={() => void action()}>同步 DSH 记录</button><button type="button" disabled={pending || chat.busy} onClick={() => void action(!chat.archived)}>{chat.archived ? '恢复会话' : '归档会话'}</button></div>
++    {sync?.source === 'dsh-native-text' && <small>已读回 DSH 原生文本记录{sync.limited ? '（当前为部分记录）' : ''}。工具详情保留在 DSH。</small>}
++    {(error || sync?.error) && <small role="status">{error || sync?.error}。若桥刚更新，请在下次重启 DSH 后重新同步。</small>}
++  </div>
++}
+--- /dev/null
++++ b/src/ui/WorkbenchBar.css
+@@ -0,0 +1,37 @@
++.cc-native-session { display: grid; gap: 6px; }
++.cc-native-session > div { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
++.cc-native-session button { font: inherit; color: var(--ca-blue); background: transparent; border: 1px solid var(--ca-border); border-radius: 6px; padding: 4px 6px; cursor: pointer; }
++.cc-native-session button:disabled { opacity: .5; }
++.cc-native-session small { overflow-wrap: anywhere; }
++.cc-connections { position: relative; flex: none; z-index: 350; color: var(--ca-text); background: var(--ca-float); border-bottom: 1px solid var(--ca-border); font: 12px/1.5 var(--ca-font); }
++.cc-connections__bar { min-height: 36px; display: flex; align-items: center; gap: 16px; padding: 3px 16px; box-sizing: border-box; flex-wrap: wrap; }
++.cc-connections button, .cc-connections input { font: inherit; color: inherit; }
++.cc-connections button { border: 1px solid var(--ca-border); border-radius: 6px; background: transparent; padding: 5px 9px; cursor: pointer; }
++.cc-connections button:hover { background: var(--ca-hover); }
++.cc-connections button:focus-visible, .cc-connections input:focus-visible { outline: 2px solid var(--ca-blue); outline-offset: 2px; }
++.cc-connections button:disabled { opacity: .55; cursor: default; }
++.cc-connections__brand { color: var(--ca-blue); font-size: 13px; letter-spacing: .04em; }
++.cc-connections .cc-connections__workspace { border: 0; max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
++.cc-connections__fact { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
++.cc-connections__fact i { height: 6px; width: 6px; border-radius: 50%; background: #9b702a; }
++.cc-connections__fact[data-ready="true"] i { background: #27855d; }
++.cc-connections .cc-connections__settings { margin-left: auto; border: 0; color: var(--ca-blue); }
++.cc-connections__panel { position: absolute; top: 100%; right: 12px; width: min(460px, calc(100vw - 24px)); max-height: calc(100dvh - 130px); overflow: auto; box-sizing: border-box; padding: 20px; border: 1px solid var(--ca-border); border-radius: 10px; background: var(--ca-float); box-shadow: var(--ca-shadow); }
++.cc-connections__panel header { display: flex; align-items: center; justify-content: space-between; }
++.cc-connections__panel h2 { margin: 0; font-size: 16px; font-weight: 600; }
++.cc-connections__panel p { margin: 8px 0 14px; opacity: .8; overflow-wrap: anywhere; }
++.cc-connections__runtimes { padding: 4px 0; }
++.cc-connections__runtimes > div { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--ca-border); }
++.cc-connections__runtimes small { display: block; font-size: 11px; max-width: 300px; overflow-wrap: anywhere; opacity: .7; }
++.cc-connections__runtimes em { font-style: normal; white-space: nowrap; opacity: .8; }
++.cc-connections__runtimes em[data-ready="true"] { color: #27855d; }
++.cc-connections__panel form { display: grid; gap: 12px; border-top: 1px solid var(--ca-border); margin-top: 16px; padding-top: 16px; }
++.cc-connections__panel label { display: grid; gap: 5px; font-weight: 500; }
++.cc-connections__panel input { width: 100%; box-sizing: border-box; padding: 9px 10px; border: 1px solid var(--ca-border); border-radius: 6px; background: var(--ca-field); }
++.cc-connections .cc-connections__primary, .cc-connections__confirmation button:first-child { background: var(--ca-blue); color: white; border-color: transparent; }
++.cc-connections__confirmation { padding: 12px; border-left: 3px solid #9b702a; background: var(--ca-field); }
++.cc-connections__confirmation code { display: block; margin: 8px 0; overflow-wrap: anywhere; }
++.cc-connections__confirmation button + button { margin-left: 8px; }
++.cc-connections .cc-connections__error { color: var(--ca-error-text); background: var(--ca-error-bg); padding: 10px; border-radius: 6px; }
++.cc-connections .cc-connections__notice { color: #27855d; }
++@media (max-width: 650px) { .cc-connections__bar { gap: 6px 12px; padding: 6px 10px; } .cc-connections__brand { display: none; } .cc-connections .cc-connections__workspace { max-width: 180px; } .cc-connections__panel { right: 6px; } }
+--- /dev/null
++++ b/src/ui/WorkbenchBar.tsx
+@@ -0,0 +1,102 @@
++import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
++import { api } from '../comfy'
++import { createWorkbenchClient, runtimeLabel, type WorkbenchState, type WorkspaceChoice } from '../workbenchState'
++import './WorkbenchBar.css'
++
++const client = createWorkbenchClient(api)
++
++/** Connection facts never block canvas editing or start another process. */
++export function WorkbenchBar({ projectId }: { projectId: string }) {
++  const [state, setState] = useState<WorkbenchState | null>(null)
++  const [open, setOpen] = useState(false)
++  const [loading, setLoading] = useState(false)
++  const [saving, setSaving] = useState(false)
++  const [error, setError] = useState('')
++  const [notice, setNotice] = useState('')
++  const [name, setName] = useState('')
++  const [path, setPath] = useState('')
++  const [confirmation, setConfirmation] = useState<WorkspaceChoice | null>(null)
++  const dirty = useRef(false)
++  const epoch = useRef(0)
++  const mountedProject = useRef(projectId)
++  mountedProject.current = projectId
++
++  const refresh = useCallback(async (signal?: AbortSignal) => {
++    const current = ++epoch.current
++    setLoading(true)
++    try {
++      const next = await client.read(projectId, signal ?? AbortSignal.timeout(15000))
++      if (current !== epoch.current || signal?.aborted) return
++      setState(next); setError('')
++      if (!dirty.current) { setName(next.workspace.name ?? ''); setPath(next.workspace.path) }
++    } catch (e) {
++      if (current === epoch.current && !signal?.aborted) { setState(null); setError(e instanceof Error ? e.message : String(e)) }
++    } finally { if (current === epoch.current) setLoading(false) }
++  }, [projectId])
++
++  useEffect(() => {
++    dirty.current = false; setState(null); setConfirmation(null); setNotice('')
++    const controller = new AbortController()
++    void refresh(controller.signal)
++    const focus = () => { void refresh(controller.signal) }
++    window.addEventListener('focus', focus)
++    return () => { controller.abort(); epoch.current++; window.removeEventListener('focus', focus) }
++  }, [refresh])
++
++  async function save(event?: FormEvent, confirmed = false) {
++    event?.preventDefault()
++    const choice = confirmed && confirmation ? { ...confirmation, create: true } : { project: projectId, name, path, create: false }
++    if (choice.project !== projectId || saving) return
++    setSaving(true); setError(''); setNotice('')
++    try {
++      const result = await client.save(choice, AbortSignal.timeout(15000))
++      if (mountedProject.current !== choice.project) return
++      if (result.needs_confirmation) { setConfirmation(choice); return }
++      if (!result.saved) throw new Error('工作区尚未保存，请重新选择。')
++      setConfirmation(null); dirty.current = false
++      setNotice('已保存工作区。新对话使用此目录；已有会话保持原目录。')
++      window.dispatchEvent(new CustomEvent('cocanvas-workspace-changed', { detail: { project: projectId } }))
++      await refresh()
++    } catch (e) { if (mountedProject.current === choice.project) setError(e instanceof Error ? e.message : String(e)) }
++    finally { if (mountedProject.current === choice.project) setSaving(false) }
++  }
++
++  const dsh = state?.agents.find(a => a.id === 'dsh-workbench')
++  const ready = !!dsh?.available && dsh.chat_supported !== false
++  const workspaceReady = !!state?.workspace.chosen && state.workspace.exists
++  const changed = (field: 'name' | 'path', value: string) => {
++    dirty.current = true; setConfirmation(null); setNotice('')
++    if (field === 'name') setName(value); else setPath(value)
++  }
++
++  return <section className="cc-connections" aria-label="共绘连接与工作区" onPointerDown={e => e.stopPropagation()} onKeyDown={e => { e.stopPropagation(); if (e.key === 'Escape') setOpen(false) }}>
++    <div className="cc-connections__bar">
++      <strong className="cc-connections__brand">共绘</strong>
++      <button type="button" className="cc-connections__workspace" onClick={() => setOpen(v => !v)} title={state?.workspace.path || '选择工作区'}>
++        工作区：{!projectId ? '打开项目后设置' : workspaceReady ? state?.workspace.name || state?.workspace.path.split(/[\\/]/).pop() : '待选择'}
++      </button>
++      <span className="cc-connections__fact" data-ready={ready} title={dsh?.detail}><i aria-hidden="true" />智能体 {loading ? '检测中' : ready ? '已连接' : '未连接'}</span>
++      <span className="cc-connections__fact" data-ready={!!state?.backend.reachable} title={state?.backend.url}><i aria-hidden="true" />ComfyUI {loading ? '检测中' : state?.backend.reachable ? '已连接' : '未连接'}</span>
++      <button type="button" className="cc-connections__settings" aria-expanded={open} aria-controls="cc-workbench-settings" onClick={() => setOpen(v => !v)}>连接与工作区</button>
++    </div>
++    {open && <div className="cc-connections__panel" id="cc-workbench-settings" role="region" aria-label="连接与工作区设置">
++      <header><h2>连接与工作区</h2><button type="button" onClick={() => setOpen(false)} aria-label="关闭连接与工作区设置">×</button></header>
++      <p>画布可以独立编辑。连接智能体后可共创，连接 ComfyUI 后可生成。</p>
++      <div className="cc-connections__runtimes">
++        {(state?.agents ?? []).map(agent => <div key={agent.id}><span><b>{agent.label}</b><small>{agent.version || agent.detail}</small></span><em data-ready={agent.available && agent.chat_supported !== false}>{runtimeLabel(agent)}</em></div>)}
++        {ready && dsh?.version !== 'bridge-v2' && <p>当前 DSH 桥尚未加载工作区与双端会话管理。请自行重启 DSH 后重新检测，原会话保持不变。</p>}
++        {!loading && !ready && <p>请自行启动 DSH 并启用共绘桥，然后重新检测。已安装的 CLI 不等于已接入聊天。</p>}
++        {state && !state.backend.reachable && <p>生成服务未连接。请自行启动 ComfyUI（{state.backend.url}）；画布与项目保存仍可使用。</p>}
++      </div>
++      <button type="button" className="cc-connections__refresh" disabled={loading || saving} onClick={() => void refresh()}>{loading ? '正在检测…' : '重新检测连接'}</button>
++      {projectId ? <form onSubmit={e => void save(e)}>
++        <label>工作区名称<input name="workspace-name" value={name} placeholder="例如：角色短片" maxLength={120} onChange={e => changed('name', e.target.value)} disabled={saving} /></label>
++        <label>工作区绝对目录<input name="workspace-path" value={path} placeholder="E:/Projects/MyFilm" onChange={e => changed('path', e.target.value)} disabled={saving} spellCheck={false} /></label>
++        <p>目录由你选择。保存仅绑定当前项目；目录不存在时会再请你确认创建。</p>
++        {confirmation ? <div className="cc-connections__confirmation" role="alert"><strong>该目录尚不存在，确认创建？</strong><code>{confirmation.path}</code><div><button type="button" disabled={saving} onClick={() => void save(undefined, true)}>创建目录并使用</button><button type="button" disabled={saving} onClick={() => setConfirmation(null)}>取消创建</button></div></div> : <button type="submit" className="cc-connections__primary" disabled={saving || !name.trim() || !path.trim()}>{saving ? '正在保存…' : '使用此工作区'}</button>}
++      </form> : <p>新建或打开项目后，可为该项目选择自己的工作区名称和目录。</p>}
++      {error && <p className="cc-connections__error" role="alert">{error}</p>}
++      {notice && <p className="cc-connections__notice" role="status">{notice}</p>}
++    </div>}
++  </section>
++}
 --- a/src/videoGraphs.ts
 +++ b/src/videoGraphs.ts
 @@ -6,8 +6,8 @@
@@ -2129,8 +3307,53 @@
 +}
 +
 --- /dev/null
++++ b/src/workbenchState.ts
+@@ -0,0 +1,42 @@
++export interface AgentRuntime {
++  id: string; label: string; kind: string; available: boolean; installed?: boolean
++  chat_supported?: boolean; version?: string; detail?: string
++}
++export interface WorkspaceEntry { name?: string; path: string; exists: boolean; chosen: boolean }
++export interface WorkbenchState {
++  project: string; agents: AgentRuntime[]; agent_ready: boolean; default_agent: string
++  backend: { url: string; reachable: boolean; version?: string; detail?: string }
++  workspace: WorkspaceEntry
++}
++export interface WorkspaceChoice { project: string; name: string; path: string; create: boolean }
++export interface WorkspaceResult extends Partial<WorkspaceEntry> { saved?: boolean; created?: boolean; needs_confirmation?: boolean }
++export type WorkbenchRequest = (path: string, init?: RequestInit) => Promise<Response>
++
++/** Shared request seam: caller provides the app's authenticated /api transport. */
++export function createWorkbenchClient(request: WorkbenchRequest) {
++  async function json<T>(path: string, init?: RequestInit): Promise<T> {
++    const response = await request(path, { cache: 'no-store', ...init })
++    const body = await response.json().catch(() => { throw new Error('工作台返回了无效响应，请重新检测。') })
++    if (!response.ok || body?.error) throw new Error(typeof body?.error === 'string' ? body.error : '工作台连接失败（' + response.status + '），请检查服务后重试。')
++    return body as T
++  }
++  return {
++    async read(project: string, signal?: AbortSignal): Promise<WorkbenchState> {
++      const state = await json<WorkbenchState>('/comfyart/workbench/state?project=' + encodeURIComponent(project), { signal })
++      if (state.project !== project || !Array.isArray(state.agents) || !state.workspace || !state.backend) throw new Error('工作台状态与当前项目不匹配，请重新检测。')
++      return state
++    },
++    async save(choice: WorkspaceChoice, signal?: AbortSignal): Promise<WorkspaceResult> {
++      if (!choice.project || !choice.name.trim() || !choice.path.trim()) throw new Error('请填写工作区名称和绝对目录。')
++      return json<WorkspaceResult>('/comfyart/workbench/workspace', {
++        method: 'POST', headers: { 'Content-Type': 'application/json' }, signal,
++        body: JSON.stringify({ ...choice, name: choice.name.trim(), path: choice.path.trim() }),
++      })
++    },
++  }
++}
++
++export function runtimeLabel(agent: AgentRuntime): string {
++  if (agent.chat_supported === false) return agent.installed ? '已安装，待适配' : '未检测到安装'
++  return agent.available ? '已连接' : '未连接'
++}
+--- /dev/null
 +++ b/src/workflowDrafts.ts
-@@ -0,0 +1,492 @@
+@@ -0,0 +1,491 @@
 +import type { PromptGraph } from './comfy'
 +import type { Check, CustomAction } from './customMarkers'
 +
@@ -2308,8 +3531,6 @@
 +    const required = record(info?.input?.required) ? info.input.required : {}
 +    const optional = record(info?.input?.optional) ? info.input.optional : {}
 +    const specs = { ...required, ...optional }
-+    // Dotted inputs (`images.image_1`, `values.a`) are dynamic collection slots the backend
-+    // enumerates for the UI, not obligations: a text-to-image graph legitimately omits them.
 +    // A required entry shaped as an object (not a [type, options] tuple) is a nested collection
 +    // such as `images`; graphs routinely omit it when the feature is unused.
 +    for (const input of Object.keys(required)) {
@@ -2318,7 +3539,8 @@
 +      // COMFY_AUTOGROW_V3 declares a growable list; with min 0 an empty/absent list is legal.
 +      const grow = Array.isArray(spec) && typeof spec[0] === 'string' && spec[0].startsWith('COMFY_AUTOGROW')
 +      const options = Array.isArray(spec) && record(spec[1]) ? spec[1] as Record<string, unknown> : undefined
-+      const optionalGrow = grow && (options?.min ?? 0) === 0
++      const template = record(options?.template) ? options.template : undefined
++      const optionalGrow = grow && (template?.min ?? options?.min ?? 0) === 0
 +      if (!group && !optionalGrow && !own(node.inputs, input)) issues.push({ code: 'input_required', nodeId, input, message: `Node ${nodeId}.${input}: required input is missing.` })
 +    }
 +    for (const [input, value] of Object.entries(node.inputs)) {
@@ -2701,7 +3923,7 @@
 +runpy.run_path(str(Path(__file__).with_name('test_workbench_reference_context.py')), run_name='__main__')
 --- /dev/null
 +++ b/tests/test_workbench_reference_context.py
-@@ -0,0 +1,175 @@
+@@ -0,0 +1,180 @@
 +"""Actual bot HTTP route -> WorkbenchDshProvider.send -> injected native pipe.
 +Uses existing ComfyUI import stubs, aiohttp and unittest; never loads GPU models.
 +"""
@@ -2795,7 +4017,7 @@
 +        request = self.sent[-1]
 +        if request['op'] == 'hello':
 +            return {'v': 1, 'id': request['id'], 'event': 'hello', 'version': 1,
-+                    'capabilities': {'nativeAgent': True, 'scopedMcp': True}}
++                    'capabilities': {'nativeAgent': True, 'scopedMcp': True, 'workspaces': True, 'version':'bridge-v2'}}
 +        return {'v': 1, 'id': request['id'], 'event': 'done', 'seq': self.reads,
 +                'resume_token': 'native-fixture', 'aborted': False}
 +
@@ -2850,6 +4072,9 @@
 +            raise AssertionError('reference_context must not read or prepare binary attachments')
 +
 +        bot_api.send_core.prepare_attachments = forbidden_binary_preparation
++        from ComfyArt.bot.workspace_store import choose_workspace
++        chosen = self.root / 'chosen-workspace'
++        choose_workspace('project-a', 'default', 'HTTP fixture', str(chosen), create=True)
 +        response = await self.client.post('/comfyart/bot/chats', json={'project': 'project-a', 'provider': provider.id})
 +        self.assertEqual(response.status, 200, await response.text())
 +        chat = (await response.json())['chat']
@@ -2873,13 +4098,574 @@
 +            self.assertIn(value, send['input'])
 +        self.assertEqual(send['projectId'], 'project-a')
 +        self.assertEqual(send['chatId'], chat['id'])
++        self.assertEqual(send['workspacePath'], str(chosen))
++        self.assertEqual(send['workspaceName'], 'HTTP fixture')
 +
 +
 +if __name__ == '__main__':
 +    unittest.main()
 --- /dev/null
++++ b/tests/test_workbench_state.py
+@@ -0,0 +1,556 @@
++"""Model-free workbench HTTP/store tests, runnable with plain unittest.
++
++Only folder_paths and PromptServer are host adapters. The routes receive real
++web.Request objects via aiohttp TestClient/TestServer; no GPU imports occur.
++"""
++from __future__ import annotations
++
++from concurrent.futures import ThreadPoolExecutor
++import asyncio
++import importlib
++import json
++from pathlib import Path
++import subprocess
++import sys
++import tempfile
++import types
++import unittest
++from unittest.mock import patch
++import warnings
++
++from aiohttp import web
++from aiohttp.test_utils import TestClient, TestServer
++
++ROOT = Path(__file__).resolve().parents[1]
++
++
++def load_subject():
++    prefix = "_comfyart_workspace_subject"
++    package = types.ModuleType(prefix)
++    package.__path__ = [str(ROOT)]
++    api = types.ModuleType(prefix + ".api")
++    api.__path__ = [str(ROOT / "api")]
++    bot = types.ModuleType(prefix + ".bot")
++    bot.__path__ = [str(ROOT / "bot")]
++    bot.get_provider = lambda _name: None
++    folders = types.ModuleType("folder_paths")
++    folders.get_user_directory = lambda: str(Path(tempfile.gettempdir()) / "unused-workbench-host")
++
++    class UserManager:
++        def get_request_user_id(self, request):
++            user = request.headers.get("comfy-user", "default")
++            if user not in {"default", "alice", "bob"}:
++                raise KeyError("Unknown user: " + user)
++            return user
++
++    class PromptServer:
++        instance = types.SimpleNamespace(routes=web.RouteTableDef(), user_manager=UserManager())
++
++    server = types.ModuleType("server")
++    server.PromptServer = PromptServer
++    subjects = {prefix: package, prefix + ".api": api, prefix + ".bot": bot}
++    sys.modules.update(subjects)
++    with patch.dict(sys.modules, {"folder_paths": folders, "server": server}):
++        state = importlib.import_module(prefix + ".api.workbench_state")
++        agents = importlib.import_module(prefix + ".bot.agents")
++    return state, agents, folders
++
++
++state, agents, host_folders = load_subject()
++
++
++class WorkbenchStateTests(unittest.IsolatedAsyncioTestCase):
++    async def asyncSetUp(self):
++        self.temp = tempfile.TemporaryDirectory(prefix="workbench-state-http-")
++        self.root = Path(self.temp.name)
++        self.user_root = self.root / "host-user"
++        self.host_patch = patch.object(host_folders, "get_user_directory", return_value=str(self.user_root))
++        self.host_patch.start()
++        app = web.Application()
++        self.app = app
++        self.install_offline_state()
++        app.router.add_get("/comfyart/workbench/state", state.workbench_state)
++        app.router.add_post("/comfyart/workbench/workspace", state.workbench_workspace)
++        self.client = TestClient(TestServer(app))
++        await self.client.start_server()
++
++    async def asyncTearDown(self):
++        await self.client.close()
++        self.host_patch.stop()
++        self.temp.cleanup()
++
++    async def test_confirmed_create_creates_once_and_persists(self):
++        target = self.root / "art-workspace"
++        response, body = await self.choose(create=True)
++        self.assertEqual(response.status, 200, body)
++        self.assertTrue(target.is_dir())
++        self.assertTrue(body["created"])
++        self.assertTrue(body["saved"])
++        self.assertTrue(body["chosen"])
++        self.assertTrue(body["exists"])
++        self.assertFalse(body["needs_confirmation"])
++
++        response, body = await self.choose(create=True)
++        self.assertEqual(response.status, 200, body)
++        self.assertFalse(body["created"])
++        self.assertTrue(body["saved"])
++
++        state = await self.get_state()
++        self.assertEqual(state.status, 200)
++        workspace = (await state.json())["workspace"]
++        self.assertEqual(workspace, {"name": "Studio", "path": str(target),
++                                     "exists": True, "chosen": True})
++
++    async def test_existing_directory_is_saved_without_touching_its_files(self):
++        target = self.root / "existing-workspace"
++        target.mkdir()
++        sentinel = target / "keep.txt"
++        sentinel.write_text("user data", encoding="utf-8")
++        response, body = await self.choose(path=str(target))
++        self.assertEqual(response.status, 200, body)
++        self.assertFalse(body["created"])
++        self.assertTrue(body["saved"])
++        self.assertEqual(sentinel.read_text(encoding="utf-8"), "user data")
++        self.assertEqual(list(target.iterdir()), [sentinel])
++
++    async def test_get_state_never_creates_the_host_user_tree(self):
++        response = await self.get_state()
++        self.assertEqual(response.status, 200, await response.text())
++        self.assertFalse(self.user_root.exists())
++
++    def install_offline_state(self):
++        async def list_agents(_get_provider):
++            return [{"id": "dsh-workbench", "available": False, "chat_supported": False,
++                     "installed": False, "probe": "not_registered"}]
++
++        async def probe_backend(url):
++            return {"url": url, "reachable": False, "version": "", "detail": "offline fixture"}
++
++        with warnings.catch_warnings():
++            warnings.simplefilter("ignore")
++            self.app[state.BACKEND_PROBE_KEY] = probe_backend
++            self.app[state.COMFY_URL_KEY] = "http://127.0.0.1:9123"
++        catalog_patch = patch.object(state.agent_catalog, "list_agents", list_agents)
++        catalog_patch.start()
++        self.addCleanup(catalog_patch.stop)
++
++    async def get_state(self, project="project-a", user="default"):
++        return await self.client.get("/comfyart/workbench/state",
++                                     params={"project": project}, headers={"comfy-user": user})
++
++    async def choose(self, user="default", **fields):
++        body = {"project": "project-a", "name": "Studio", "path": str(self.root / "art-workspace")}
++        body.update(fields)
++        response = await self.client.post("/comfyart/workbench/workspace", json=body,
++                                          headers={"comfy-user": user})
++        return response, await response.json()
++
++    async def test_malformed_json_and_non_object_bodies_are_rejected(self):
++        url = "/comfyart/workbench/workspace"
++        invalid = await self.client.post(url, data="{not json", headers={"Content-Type": "application/json"})
++        self.assertEqual(invalid.status, 400)
++        self.assertIn("invalid JSON", (await invalid.json())["error"])
++        non_object = await self.client.post(url, json=["project-a", "Studio"])
++        self.assertEqual(non_object.status, 400)
++        self.assertIn("object", (await non_object.json())["error"])
++
++    async def test_invalid_field_types_and_create_flags_are_rejected(self):
++        target = self.root / "invalid-workspace"
++        cases = [
++            {"project": "project-a", "name": "Studio", "path": str(target), "create": "true"},
++            {"project": "project-a", "name": "Studio", "path": str(target), "create": 1},
++            {"project": "project-a", "name": "Studio", "path": str(target), "create": None},
++            {"project": "project-a", "name": True, "path": str(target)},
++            {"project": "project-a", "name": "Studio", "path": 42},
++            {"project": 7, "name": "Studio", "path": str(target)},
++            {"name": "Studio", "path": str(target)},
++            {"project": "   ", "name": "Studio", "path": str(target)},
++            {"project": "project-a", "name": "Studio"},
++            {"project": "project-a", "name": "Studio", "path": "   "},
++            {"project": "project-a", "name": "Studio", "path": str(target) + "\x00tail"},
++        ]
++        for body in cases:
++            with self.subTest(body=body):
++                response = await self.client.post("/comfyart/workbench/workspace", json=body)
++                self.assertEqual(response.status, 400, await response.text())
++                self.assertIn("error", await response.json())
++                self.assertFalse(target.exists())
++
++    async def test_name_is_required_and_home_shorthand_is_not_an_absolute_path(self):
++        for invalid_name in ("", "   "):
++            with self.subTest(name=invalid_name):
++                response, body = await self.choose(name=invalid_name)
++                self.assertEqual(response.status, 400, body)
++        response = await self.client.post("/comfyart/workbench/workspace", json={
++            "project": "p", "path": str(self.root / "nameless")})
++        self.assertEqual(response.status, 400, await response.text())
++        response, body = await self.choose(path="~")
++        self.assertEqual(response.status, 400, body)
++        self.assertFalse(self.user_root.exists())
++
++    async def test_store_requires_a_real_boolean_not_a_truthy_create_flag(self):
++        target = self.root / "strict-store"
++        for flag in ("true", 1, 0, None, [], {}):
++            with self.subTest(flag=flag):
++                with self.assertRaises(state.workspace_store.WorkspaceError):
++                    state.workspace_store.choose_workspace("p", "alice", "Studio", str(target), create=flag)
++        self.assertFalse(target.exists())
++        self.assertFalse(self.user_root.exists())
++
++    async def test_relative_and_file_paths_are_rejected_without_side_effects(self):
++        relative = "relative-workbench-" + self.root.name
++        response, body = await self.choose(path=relative, create=True)
++        self.assertEqual(response.status, 400, body)
++        self.assertIn("absolute", body["error"])
++        self.assertFalse((Path.cwd() / relative).exists())
++
++        file_path = self.root / "not-a-directory.txt"
++        file_path.write_text("keep me", encoding="utf-8")
++        response, body = await self.choose(path=str(file_path), create=True)
++        self.assertEqual(response.status, 400, body)
++        self.assertIn("not a directory", body["error"])
++        self.assertEqual(file_path.read_text(encoding="utf-8"), "keep me")
++
++    async def test_legacy_state_is_migrated_only_for_the_matching_user(self):
++        alice_dir = self.root / "legacy-alice"
++        bob_dir = self.root / "legacy-bob"
++        unowned_dir = self.root / "legacy-unowned"
++        for folder in (alice_dir, bob_dir, unowned_dir):
++            folder.mkdir()
++        legacy = self.user_root / "comfyart" / "workbench.json"
++        legacy.parent.mkdir(parents=True)
++        document = {"workspaces": {
++            "shared": {"path": str(alice_dir), "user": "alice"},
++            "bob-project": {"path": str(bob_dir), "user": "bob"},
++            "unowned": {"path": str(unowned_dir)},
++            "relative": {"path": "relative/path", "user": "alice"},
++        }}
++        legacy.write_text(json.dumps(document), encoding="utf-8")
++
++        alice = (await (await self.get_state(project="shared", user="alice")).json())["workspace"]
++        self.assertEqual(alice, {"name": "legacy-alice", "path": str(alice_dir),
++                                 "exists": True, "chosen": True})
++        self.assertEqual((await (await self.get_state(project="bob-project", user="alice")).json())["workspace"],
++                         {"name": "", "path": "", "exists": False, "chosen": False})
++        bob = (await (await self.get_state(project="bob-project", user="bob")).json())["workspace"]
++        self.assertEqual(bob["path"], str(bob_dir))
++        self.assertNotIn(str(alice_dir), json.dumps(bob))
++        for project in ("shared", "unowned", "relative"):
++            workspace = (await (await self.get_state(project=project, user="bob")).json())["workspace"]
++            self.assertFalse(workspace["chosen"])
++        self.assertEqual(json.loads(legacy.read_text(encoding="utf-8")), document)
++        self.assertFalse((self.user_root / "comfyart" / "workbench").exists())
++
++    async def test_concurrent_saves_keep_every_user_project_choice(self):
++        count = 12
++        paths = [self.root / ("parallel-" + str(index)) for index in range(count)]
++
++        def save(index):
++            state.workspace_store.choose_workspace(
++                "project-" + str(index), "alice", "W" + str(index), str(paths[index]), create=True)
++            return index
++
++        with ThreadPoolExecutor(max_workers=6) as pool:
++            self.assertEqual(sorted(pool.map(save, range(count))), list(range(count)))
++
++        documents = list((self.user_root / "comfyart" / "workbench").glob("*.json"))
++        self.assertEqual(len(documents), 1)
++        payload = json.loads(documents[0].read_text(encoding="utf-8"))
++        self.assertEqual(set(payload["projects"]), {"project-" + str(index) for index in range(count)})
++        for index, path in enumerate(paths):
++            self.assertTrue(path.is_dir())
++            chosen = state.workspace_store.get_workspace("project-" + str(index), "alice")
++            self.assertEqual(chosen["path"], str(path))
++            self.assertTrue(chosen["chosen"])
++
++    async def test_separate_processes_keep_all_project_updates(self):
++        def run_worker(index):
++            return subprocess.run([sys.executable, str(Path(__file__).resolve()),
++                                   "--store-worker", str(self.user_root), str(self.root), str(index)],
++                                  capture_output=True, text=True, timeout=20)
++
++        with ThreadPoolExecutor(max_workers=4) as pool:
++            results = await asyncio.to_thread(lambda: list(pool.map(run_worker, range(4))))
++        for result in results:
++            self.assertEqual(result.returncode, 0, result.stderr)
++        for worker in range(4):
++            for row in range(6):
++                project = "process-" + str(worker) + "-" + str(row)
++                workspace = state.workspace_store.get_workspace(project, "alice")
++                self.assertTrue(workspace["chosen"], project)
++                self.assertTrue(workspace["exists"], project)
++                self.assertEqual(workspace["name"], project)
++
++    async def test_failed_atomic_replace_preserves_the_previous_choice(self):
++        before = self.root / "before-replace"
++        after = self.root / "after-replace"
++        before.mkdir()
++        after.mkdir()
++        state.workspace_store.choose_workspace("p", "alice", "Before", str(before))
++        with patch.object(state.workspace_store.os, "replace", side_effect=PermissionError("fixture failure")):
++            with self.assertRaises(state.workspace_store.WorkspaceError):
++                await asyncio.to_thread(state.workspace_store.choose_workspace,
++                                        "p", "alice", "After", str(after))
++        self.assertEqual(state.workspace_store.get_workspace("p", "alice"),
++                         {"name": "Before", "path": str(before), "exists": True, "chosen": True})
++        self.assertEqual(list((self.user_root / "comfyart" / "workbench").glob("*.tmp")), [])
++
++    async def test_corrupt_state_is_ignored_on_read_and_preserved_on_write(self):
++        first = self.root / "corrupt-first"
++        response, body = await self.choose(user="alice", path=str(first), create=True)
++        self.assertEqual(response.status, 200, body)
++        state_dir = self.user_root / "comfyart" / "workbench"
++        state_file = next(state_dir.glob("*.json"))
++        state_file.write_text("{broken", encoding="utf-8")
++
++        self.assertEqual(state.workspace_store.get_workspace("project-a", "alice"),
++                         {"name": "", "path": "", "exists": False, "chosen": False})
++        second = self.root / "corrupt-second"
++        response, body = await self.choose(user="alice", path=str(second), create=True)
++        self.assertEqual(response.status, 200, body)
++        self.assertTrue(body["saved"])
++        self.assertNotEqual(state_file.read_text(encoding="utf-8"), "{broken")
++        preserved = list(state_dir.glob("*.corrupt-*"))
++        self.assertEqual(len(preserved), 1)
++        self.assertEqual(preserved[0].read_text(encoding="utf-8"), "{broken")
++        chosen = state.workspace_store.get_workspace("project-a", "alice")
++        self.assertEqual(chosen["path"], str(second))
++
++    async def test_state_uses_the_host_backend_url_and_offline_probe(self):
++        response = await self.get_state()
++        self.assertEqual(response.status, 200, await response.text())
++        body = await response.json()
++        self.assertEqual(body["backend"], {"url": "http://127.0.0.1:9123", "reachable": False,
++                                           "version": "", "detail": "offline fixture"})
++        self.assertFalse(body["agent_ready"])
++        self.assertEqual(body["default_agent"], "")
++        self.assertEqual(set(body), {"user", "project", "agents", "agent_ready",
++                                     "default_agent", "backend", "workspace"})
++        self.assertEqual(body["workspace"], {"name": "", "path": "", "exists": False, "chosen": False})
++
++    async def test_agent_ready_requires_an_available_chat_transport(self):
++        async def rows(_get_provider):
++            return [
++                {"id": "dsh-workbench", "available": True, "chat_supported": True},
++                {"id": "codex-cli", "available": True, "chat_supported": False},
++            ]
++
++        with patch.object(state.agent_catalog, "list_agents", rows):
++            body = await (await self.get_state()).json()
++        self.assertTrue(body["agent_ready"])
++        self.assertEqual(body["default_agent"], "dsh-workbench")
++
++        async def detected_only(_get_provider):
++            return [{"id": "dsh-workbench", "available": False, "chat_supported": True},
++                    {"id": "codex-cli", "available": False, "chat_supported": False}]
++
++        with patch.object(state.agent_catalog, "list_agents", detected_only):
++            body = await (await self.get_state()).json()
++        self.assertFalse(body["agent_ready"])
++        self.assertEqual(body["default_agent"], "")
++
++    async def test_state_document_from_another_user_is_not_trusted(self):
++        alice_dir = self.root / "alice-owned"
++        bob_dir = self.root / "bob-owned"
++        await self.choose(user="alice", path=str(alice_dir), create=True)
++        await self.choose(user="bob", path=str(bob_dir), create=True)
++        documents = {}
++        for document_path in (self.user_root / "comfyart" / "workbench").glob("*.json"):
++            payload = json.loads(document_path.read_text(encoding="utf-8"))
++            documents[payload["user"]] = document_path
++        documents["bob"].write_text(documents["alice"].read_text(encoding="utf-8"), encoding="utf-8")
++
++        self.assertEqual(state.workspace_store.get_workspace("project-a", "bob"),
++                         {"name": "", "path": "", "exists": False, "chosen": False})
++        self.assertEqual(state.workspace_store.get_workspace("project-a", "alice")["path"],
++                         str(alice_dir))
++
++    async def test_deleted_chosen_directory_reports_chosen_history(self):
++        target = self.root / "deleted-workspace"
++        target.mkdir()
++        response, body = await self.choose(path=str(target))
++        self.assertEqual(response.status, 200, body)
++        target.rmdir()
++
++        workspace = (await (await self.get_state()).json())["workspace"]
++        self.assertEqual(workspace, {"name": "Studio", "path": str(target),
++                                     "exists": False, "chosen": True})
++        response, body = await self.choose(path=str(target))
++        self.assertEqual(response.status, 200, body)
++        self.assertTrue(body["needs_confirmation"])
++        self.assertFalse(body["created"])
++        self.assertFalse(body["saved"])
++        self.assertFalse(target.exists())
++
++    async def test_unknown_user_is_forbidden_before_any_workspace_read(self):
++        response = await self.client.post("/comfyart/workbench/workspace",
++                                          json={"project": "p", "name": "n", "path": str(self.root / "x")},
++                                          headers={"comfy-user": "mallory"})
++        self.assertEqual(response.status, 403)
++        self.assertIn("Unknown user", (await response.json())["error"])
++        self.assertFalse(self.user_root.exists())
++
++    async def test_workspaces_are_isolated_by_user_and_project(self):
++        alice_dir = self.root / "alice-art"
++        bob_dir = self.root / "bob-art"
++        response, body = await self.choose(user="alice", name="Alice Studio", path=str(alice_dir), create=True)
++        self.assertEqual(response.status, 200, body)
++        response, body = await self.choose(user="bob", name="Bob Studio", path=str(bob_dir), create=True)
++        self.assertEqual(response.status, 200, body)
++
++        alice = (await (await self.get_state(user="alice")).json())["workspace"]
++        bob = (await (await self.get_state(user="bob")).json())["workspace"]
++        self.assertEqual(alice, {"name": "Alice Studio", "path": str(alice_dir),
++                                 "exists": True, "chosen": True})
++        self.assertEqual(bob, {"name": "Bob Studio", "path": str(bob_dir),
++                               "exists": True, "chosen": True})
++        self.assertNotEqual(alice["path"], bob["path"])
++
++        other_project = (await (await self.get_state(project="project-b", user="alice")).json())["workspace"]
++        self.assertEqual(other_project, {"name": "", "path": "", "exists": False, "chosen": False})
++        anonymous = (await (await self.get_state(project="", user="alice")).json())["workspace"]
++        self.assertEqual(anonymous, {"name": "", "path": "", "exists": False, "chosen": False})
++
++    async def test_missing_directory_requires_confirmation_without_persisting(self):
++        response, body = await self.choose()
++        self.assertEqual(response.status, 200, body)
++        self.assertEqual(body["name"], "Studio")
++        self.assertTrue(body["needs_confirmation"])
++        self.assertFalse(body["created"])
++        self.assertFalse(body["exists"])
++        self.assertFalse((self.root / "art-workspace").exists())
++        self.assertFalse(self.user_root.exists())
++
++
++class _Runtime:
++    def __init__(self, status=None, error=None):
++        self.status = status
++        self.error = error
++
++    async def probe(self):
++        if self.error is not None:
++            raise self.error
++        return self.status
++
++
++class _ChatRuntime(_Runtime):
++    async def send(self, *_args, **_kwargs):
++        return None
++
++    async def stop(self, *_args, **_kwargs):
++        return None
++
++
++class AgentCatalogTests(unittest.IsolatedAsyncioTestCase):
++    async def test_detected_cli_is_installed_but_never_chat_ready(self):
++        version = subprocess.CompletedProcess([], 0, stdout="codex 1.2.3\n", stderr="")
++        with patch.object(agents.shutil, "which", return_value="fixture-cli"), \
++                patch.object(agents.subprocess, "run", return_value=version):
++            rows = await agents.list_agents(lambda _name: None)
++        codex = next(row for row in rows if row["id"] == "codex-cli")
++        self.assertTrue(codex["installed"])
++        self.assertEqual(codex["probe"], "version_ok")
++        self.assertFalse(codex["chat_supported"])
++        self.assertFalse(codex["available"])
++        dsh = next(row for row in rows if row["id"] == "dsh-workbench")
++        self.assertFalse(dsh["installed"])
++        self.assertEqual(dsh["probe"], "not_registered")
++        self.assertFalse(dsh["available"])
++
++    async def test_cli_version_failure_does_not_hide_installation_or_enable_chat(self):
++        version = subprocess.CompletedProcess([], 9, stdout="", stderr="fixture failure")
++        with patch.object(agents.shutil, "which", return_value="fixture-cli"), \
++                patch.object(agents.subprocess, "run", return_value=version):
++            rows = await agents.list_agents(lambda _name: None)
++        codex = next(row for row in rows if row["id"] == "codex-cli")
++        self.assertTrue(codex["installed"])
++        self.assertEqual(codex["probe"], "version_failed")
++        self.assertFalse(codex["chat_supported"])
++        self.assertFalse(codex["available"])
++
++    async def test_probe_backend_parses_version_and_reports_failures(self):
++        class Response:
++            status = 200
++
++            async def json(self, content_type=None):
++                return {"system": {"comfyui_version": "0.3.9"}}
++
++            async def __aenter__(self):
++                return self
++
++            async def __aexit__(self, *_args):
++                return False
++
++        class Session:
++            def __init__(self):
++                self.requested = ""
++                self.timeout = None
++
++            def get(self, url, timeout=None):
++                self.requested = url
++                self.timeout = timeout
++                return Response()
++
++            async def __aenter__(self):
++                return self
++
++            async def __aexit__(self, *_args):
++                return False
++
++        session = Session()
++        result = await state.probe_backend("http://127.0.0.1:8188/", session_factory=lambda: session)
++        self.assertEqual(result, {"url": "http://127.0.0.1:8188/", "reachable": True,
++                                  "version": "0.3.9"})
++        self.assertEqual(session.requested, "http://127.0.0.1:8188/system_stats")
++
++        class RefusingSession:
++            async def __aenter__(self):
++                raise OSError("connection refused")
++
++            async def __aexit__(self, *_args):
++                return False
++
++        offline = await state.probe_backend("http://127.0.0.1:8188",
++                                            session_factory=lambda: RefusingSession())
++        self.assertFalse(offline["reachable"])
++        self.assertIn("connection refused", offline["detail"])
++
++    async def test_ready_bridge_is_chat_ready_while_ready_probe_without_chat_is_not(self):
++        ready = types.SimpleNamespace(available=True, version="bridge-v1", detail="connected")
++        with patch.object(agents.shutil, "which", return_value=None):
++            rows = await agents.list_agents(lambda _name: _ChatRuntime(ready))
++        dsh = next(row for row in rows if row["id"] == "dsh-workbench")
++        self.assertTrue(dsh["installed"])
++        self.assertTrue(dsh["chat_supported"])
++        self.assertTrue(dsh["available"])
++        self.assertEqual(dsh["probe"], "ready")
++        self.assertEqual(dsh["version"], "bridge-v1")
++
++        with patch.object(agents.shutil, "which", return_value=None):
++            rows = await agents.list_agents(lambda _name: _Runtime(ready))
++        dsh = next(row for row in rows if row["id"] == "dsh-workbench")
++        self.assertFalse(dsh["chat_supported"])
++        self.assertFalse(dsh["available"])
++
++    async def test_unavailable_or_failing_probe_stays_offline(self):
++        offline = types.SimpleNamespace(available=False, version="", detail="bridge is not mounted")
++        with patch.object(agents.shutil, "which", return_value=None):
++            rows = await agents.list_agents(lambda _name: _ChatRuntime(offline))
++            self.assertFalse(next(row for row in rows if row["id"] == "dsh-workbench")["available"])
++            rows = await agents.list_agents(lambda _name: _ChatRuntime(error=OSError("pipe closed")))
++        dsh = next(row for row in rows if row["id"] == "dsh-workbench")
++        self.assertEqual(dsh["probe"], "error")
++        self.assertFalse(dsh["available"])
++        self.assertIn("pipe closed", dsh["detail"])
++
++
++if __name__ == "__main__":
++    if len(sys.argv) == 5 and sys.argv[1] == "--store-worker":
++        user_root, workspace_root, worker = Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4]
++        host_folders.get_user_directory = lambda: str(user_root)
++        for row in range(6):
++            project = "process-" + worker + "-" + str(row)
++            state.workspace_store.choose_workspace(project, "alice", project,
++                                                   str(workspace_root / project), create=True)
++    else:
++        unittest.main(verbosity=2)
+--- /dev/null
 +++ b/tests/workbench-assistant.test.mjs
-@@ -0,0 +1,349 @@
+@@ -0,0 +1,371 @@
 +import assert from 'node:assert/strict'
 +import { readFile } from 'node:fs/promises'
 +import test from 'node:test'
@@ -2899,6 +4685,7 @@
 +  const requests = []
 +  const workflow = { drafts: new Map(), calls: [] }
 +  const nativeSkills = []
++  const listeners = new Map()
 +  const state = { chats: [], messages: new Map(), providers: [provider('dsh-workbench'), provider('local-llm')], settings: { 'bot-provider': 'dsh-workbench' } }
 +  const api = async (path, init = {}) => {
 +    assert(!path.includes('/prompt'), 'assistant actions never submit a GPU generation')
@@ -2917,6 +4704,7 @@
 +      const id = path.split('/').at(-1)
 +      value = { chat: state.chats.find(c => c.id === id), messages: state.messages.get(id) ?? [] }
 +    }
++    if (state.beforeResponse) await state.beforeResponse(path)
 +    return { ok: true, status: 200, json: async () => clone(value) }
 +  }
 +  const defs = new Map([
@@ -2934,7 +4722,7 @@
 +    './comfy': { api, defaultTarget: () => 'local', setCloud: () => {}, setTarget: () => {}, refKind: src => /\.(mp4|webm)$/.test(src) ? 'video' : /\.(wav|mp3)$/.test(src) ? 'audio' : 'image' },
 +    './jobs': { resultsAtom: atom('', {}), errorText: e => String(e) },
 +    './notices': { notify: async () => {} },
-+    './ws': { onComfyEvent: () => () => {}, onReconnect: () => () => {} },
++    './ws': { onComfyEvent: (name, fn) => { listeners.set(name, fn); return () => listeners.delete(name) }, onReconnect: () => () => {} },
 +    './i18n': { t: (key) => key },
 +    './models': { modelOf: id => defs.get(id) ?? { id, label: id }, isVideo: id => !!defs.get(id)?.video, isInstalled: id => defs.get(id)?.available !== false, modelCandidates: video => [...defs.values()].filter(m => !!m.video === video) },
 +    './genOptions': { DURATIONS: [5, 10], QUALITIES: [['standard','Standard']], RATIOS: ['1:1','16:9'], RESOLUTIONS: ['1K','custom'], SHOTS: [], STYLES: [], VIDEO_RATIOS: ['16:9','1:1'], VIDEO_RESOLUTIONS: ['768p'] },
@@ -2979,7 +4767,7 @@
 +  }
 +  const bot = (await load('./bot')).namespace
 +  const ready = async () => { bot.startBot('project-a', () => false); await bot.refreshBot() }
-+  return { bot, load, ready, requests, state, defs, workflow }
++  return { bot, load, ready, requests, state, defs, workflow, emitBot: e => listeners.get('comfyart-bot')?.(e) }
 +}
 +
 +function editorFixture() {
@@ -2992,6 +4780,26 @@
 +    get shape() { return shape }, writes, history,
 +  }
 +}
++
++test('history snapshot arriving after websocket turn start never erases live messages or busy state', async () => {
++  const h = await harness(); await h.ready()
++  h.state.chats = [chat('dsh-one')]
++  await h.bot.loadChats()
++  let resolveRead, markStarted
++  const gate = new Promise(resolve => { resolveRead = resolve })
++  const started = new Promise(resolve => { markStarted = resolve })
++  h.state.beforeResponse = async path => { if (path === '/comfyart/bot/chats/dsh-one') { markStarted(); await gate } }
++  const read = h.bot.openChat('dsh-one')
++  await started
++  const user = { id:'u1',chat_id:'dsh-one',role:'user',blocks:[{type:'text',text:'new task'}],status:'done' }
++  const assistant = { id:'a1',chat_id:'dsh-one',role:'assistant',blocks:[],status:'streaming' }
++  h.emitBot({event:'turn_start',chat_id:'dsh-one',user_message:user,assistant_message:assistant})
++  h.emitBot({event:'turn_delta',chat_id:'dsh-one',message_id:'a1',text:'live answer'})
++  resolveRead(); await read
++  assert.equal(h.bot.currentChat().busy, true)
++  assert.equal(h.bot.messagesAtom.get().at(-1).id, 'a1')
++  assert.equal(h.bot.messagesAtom.get().at(-1).blocks[0].text, 'live answer')
++})
 +
 +test('prompt proposal persists without overwriting and adoption changes only prompt with undo point', async () => {
 +  const h = await harness(); await h.ready()
@@ -3228,6 +5036,47 @@
 +  h.state.providers[0].available = false
 +  await h.ready()
 +  assert.equal(h.bot.defaultProvider(), 'dsh-workbench')
++})
+--- /dev/null
++++ b/tests/workbench-state.test.ts
+@@ -0,0 +1,38 @@
++import assert from 'node:assert/strict'
++import test from 'node:test'
++import { createWorkbenchClient, runtimeLabel } from '../src/workbenchState.ts'
++
++const state = {project:'P',agents:[],agent_ready:false,default_agent:'',backend:{url:'http://127.0.0.1:1',reachable:false},workspace:{name:'',path:'',exists:false,chosen:false}}
++test('uses authenticated transport, explicit project and no-store without starting services', async () => {
++  const calls: Array<{path:string; init?:RequestInit}> = []
++  const client = createWorkbenchClient(async (path,init) => { calls.push({path,init}); return Response.json(state) })
++  assert.equal((await client.read('P')).workspace.chosen,false)
++  assert.equal(calls[0].path,'/comfyart/workbench/state?project=P')
++  assert.equal(calls[0].init?.cache,'no-store')
++  assert.equal(calls.length,1)
++})
++test('directory creation requires a distinct confirmed request', async () => {
++  const bodies: Array<Record<string,unknown>>=[]
++  const client=createWorkbenchClient(async (_path,init) => {const body=JSON.parse(String(init?.body));bodies.push(body);return Response.json(body.create?{saved:true,created:true}:{needs_confirmation:true,created:false})})
++  const choice={project:'P',name:' My Film ',path:' E:/Projects/Film ',create:false}
++  assert.equal((await client.save(choice)).needs_confirmation,true)
++  assert.equal(bodies[0].create,false)
++  assert.equal(bodies[0].name,'My Film')
++  assert.equal((await client.save({...choice,create:true})).saved,true)
++  assert.equal(bodies[1].create,true)
++})
++test('empty workspace never dispatches and HTTP errors are visible',async()=>{
++  let count=0
++  const client=createWorkbenchClient(async()=>{count++;return Response.json({error:'path is not a directory'},{status:400})})
++  await assert.rejects(client.save({project:'P',name:' ',path:'E:/x',create:false}),/工作区/)
++  assert.equal(count,0)
++  await assert.rejects(client.save({project:'P',name:'Film',path:'E:/x',create:false}),/path is not a directory/)
++})
++test('rejects another project and malformed backend responses',async()=>{
++  await assert.rejects(createWorkbenchClient(async()=>Response.json({...state,project:'other'})).read('P'),/不匹配/)
++  await assert.rejects(createWorkbenchClient(async()=>new Response('<html>offline</html>',{status:503})).read('P'),/无效响应/)
++})
++test('installed Codex is not advertised as connected chat transport',()=>{
++  assert.equal(runtimeLabel({id:'codex-cli',label:'Codex CLI',kind:'cli',available:false,installed:true,chat_supported:false}),'已安装，待适配')
++  assert.equal(runtimeLabel({id:'dsh-workbench',label:'DSH',kind:'dsh',available:true,chat_supported:true}),'已连接')
 +})
 --- /dev/null
 +++ b/tests/workflow-selection.test.mjs
@@ -3651,7 +5500,7 @@
 +
 --- /dev/null
 +++ b/tests/workflowDrafts.test.ts
-@@ -0,0 +1,399 @@
+@@ -0,0 +1,407 @@
 +import assert from 'node:assert/strict'
 +import test from 'node:test'
 +
@@ -3697,6 +5546,14 @@
 +}
 +
 +const proposal = (workflow: unknown = sourceGraph()) => ({ feature: 'generate' as const, file: 'source.json', name: 'Lake study', workflow, targetId: 'shape:card-a', projectId: 'project-a' })
++
++test('autogrow reads minimum from the nested template and never drops a positive minimum', async () => {
++  for (const min of [0, 1]) {
++    const { repo } = setup({ inventory: async () => ({ ...inventory, Save: { ...inventory.Save, input: { required: { ...inventory.Save.input.required, images: ['COMFY_AUTOGROW_V3', { template: { min, input: { required: { image: ['IMAGE', {}] } } } }] } } } }) })
++    const draft = await repo.proposeWorkflowDraft(proposal())
++    assert.equal(draft.review.errors.some(e => e.code === 'input_required' && e.input === 'images'), min > 0)
++  }
++})
 +
 +test('propose persists pending review with node/input diff while preserving source and global slot', async () => {
 +  const { repo, storage, deps, files, writes } = setup()
