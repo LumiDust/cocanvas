@@ -112,6 +112,9 @@ def cmd_start(a) -> int:
         env["PYTHONPATH"] = os.pathsep.join([a.overlay, env.get("PYTHONPATH", "")]).rstrip(os.pathsep)
     argv = [python, "-s", str(main_py), "--port", str(a.port), "--listen", a.listen,
             "--cache-none", "--disable-smart-memory"]
+    if not a.no_assets:
+        # Without this the canvas reference picker says the asset library is off.
+        argv.append("--enable-assets")
     if a.detach:
         logdir = root / "logs"
         logdir.mkdir(exist_ok=True)
@@ -160,6 +163,7 @@ def main() -> int:
     ap.add_argument("--overlay", default="")
     ap.add_argument("--listen", default="127.0.0.1,192.168.0.30")
     ap.add_argument("--detach", action="store_true", help="only for start: outlive the caller")
+    ap.add_argument("--no-assets", action="store_true", help="only for start: leave --enable-assets off")
     ap.add_argument("--force", action="store_true", help="only for stop: ignore a busy queue")
     ap.add_argument("--settle", type=float, default=6.0, help="seconds to wait after free before measuring")
     ap.add_argument("--interval", type=float, default=30.0)
