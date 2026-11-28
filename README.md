@@ -22,6 +22,12 @@ ComfyArt 已经解决了最难的一半：一个真正的设计画布 + 一套 M
 | C 生成 | 图像 17.0s（Qwen2.1 Turbo 8 步 INT8）、视频 88.1s（H3 5s） |
 | D 返工 | 同槽位改提示词重出 12.6s，旧图保留 |
 
+## 资源策略
+
+ComfyUI 默认**跟着 agent 作业活**：DSH 关掉或重启，它一起走——这是有意的，不留后台进程占显卡。想让它活得更久才用 `start --detach`。
+
+在这个默认之上给了三档释放手段，实测数字：空闲时 `free` 把显存从 2412 MiB 降到 2071 MiB，`stop` 再降到 1927 MiB（约等于桌面基线，说明模型确实卸载了）。真正吃显存的是生成中（本机峰值接近 11 GB 可用上限），所以 `watch` 的价值是**生成完自动把显存还给你**，而不是等你想起来手动关。
+
 ## 不做什么
 
 - **不静默换模型**：任何图里没有的模型都不引入；缺就报错，不下载权重。
@@ -36,7 +42,7 @@ assets/skills/      两份自包含提示词包（导入 ComfyArt 用）
 docs/decisions.md   架构决策与理由
 docs/STATUS.md      现场实测记录、边界、回退
 patches/            对上游的补丁及验收条件
-scripts/            拉取上游 / 安装资产 / 只读校验 / 脱离式启动服务
+scripts/            拉取上游 / 安装资产 / 只读校验 / 资源控制
 upstream.lock.json  上游仓库、commit、归档 SHA-256、文件数
 ```
 
@@ -52,8 +58,14 @@ python scripts/install_assets.py --project <PROJECT_ID> --dry-run
 # 3. 真装：工作流 check→install，Skill save（已存在且一致则跳过）
 python scripts/install_assets.py --project <PROJECT_ID>
 
-# 4. 只读校验：serv/项目/槽位/Skill/队列
+# 4. 只读校验：服务/项目/槽位/Skill/队列
 python scripts/verify.py --project <PROJECT_ID>
+
+# 5. 用完释放资源（三档，按需要选一档就够）
+python scripts/comfyui_ctl.py free            # 卸模型、放显存，服务还在
+python scripts/comfyui_ctl.py watch           # 空闲 10 分钟自动 free，45 分钟自动 stop
+python scripts/comfyui_ctl.py stop            # 直接停；队列忙会拒绝，除非 --force
+python scripts/comfyui_ctl.py start           # 起服务（默认跟随调用方作业，DSH 关掉它也跟着走）
 ```
 
 前置：ComfyUI 已装 ComfyArt（`custom_nodes/ComfyArt`）、`enable-mcp` 打开、目标项目页在浏览器里开着（画布命令由页面执行，没开页就超时）。
