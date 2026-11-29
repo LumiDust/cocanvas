@@ -113,7 +113,11 @@ export function createProjectBridge(ctx, config, native) {
   if (registry === undefined) {
     try { ctx.inject?.(['workspaceRegistry'], scope => { registry = scope.workspaceRegistry; }); } catch { /* Optional service. */ }
   }
-  const optionalService = key => {try{return ctx[key] ?? ctx.get?.(key);}catch{return undefined;}};
+  const optionalService = key => {
+    // Cordis property reads require inject; its public get supports optional lookup.
+    try { const service=ctx.get?.(key); if(service!=null)return service; } catch { /* Try plain-context compatibility below. */ }
+    try { return ctx[key]; } catch { return undefined; }
+  };
   const namespace = hash(`${os.userInfo().username}\0${os.homedir()}\0${normalizedPath(workspace)}`).slice(0,24);
   const slots = new Map(), requests = new Map();
   const lifetime = new AbortController();

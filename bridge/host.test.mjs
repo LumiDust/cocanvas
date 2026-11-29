@@ -141,6 +141,40 @@ test('missing native capabilities are explicit and teardown never archives impli
   await invoke(f.bridge,request('teardown-preserves-visible'));await f.bridge.dispose();assert.deepEqual(archives,[]);
 });
 
+test('real Cordis optional history follows provider availability without hard dependencies',{skip:!process.env.DSH_DESKTOP_RUNTIME_ROOT,timeout:10000},async t=>{
+  const require=createRequire(path.join(process.env.DSH_DESKTOP_RUNTIME_ROOT,'package.json'));
+  const {Context}=await import(pathToFileURL(require.resolve('@deepseek-ai/cordis')).href);
+  const root=new Context(),f=fixture({registry:{archivedSessionIds:[]}});let bridge,consumer,queryProvider,disposed=0;
+  t.after(async()=>{await bridge?.dispose();await f.bridge.dispose();await root.fiber.dispose();});
+  await root.plugin({name:'history-required-fixture',apply(ctx){
+    for(const key of ['agents','agentPresets','agentDefaultModel','llm','workspaceRegistry'])ctx.provide(key,f.ctx[key]);
+  }});
+  await root.plugin({name:'history-optional-consumer',inject:['agents','agentPresets','agentDefaultModel','llm','workspaceRegistry'],apply(ctx){
+    consumer=ctx;bridge=createProjectBridge(ctx,{workspace:'E:/dsh/workspace/comfyart-workbench'},f.native);
+  }});
+  const hello=async id=>(await invoke(bridge,{v:1,id,op:'hello'}))[0];
+  assert.equal((await hello('query-absent')).capabilities.sessionHistory,false);
+  const provideQuery=async text=>queryProvider=await root.plugin({name:'history-query-fixture',apply(ctx){
+    ctx.provide('sessions',{get:()=>undefined});ctx.provide('sessionPersistence',{stat:async()=>undefined});
+    ctx.provide('sessionQuery',{observeSession:async id=>({header:{id},events:[{seq:0,surfaceOp:'append',type:'assistant/message',data:{message:{content:[{type:'text',text}]}}}],cursor:0,[Symbol.dispose](){disposed++;}})});
+  }});
+  await provideQuery('first native answer');
+  for(const key of ['sessionQuery','sessions','sessionPersistence']){
+    assert.throws(()=>consumer[key],/without inject/,'real sibling providers must exercise the dynamic injection guard');
+    assert.ok(consumer.get(key),'Cordis public get must expose each available optional provider');
+  }
+  assert.equal((await hello('query-present')).capabilities.sessionHistory,true);
+  const first=(await invoke(bridge,operation('session_history','runtime-first-history')))[0];
+  assert.equal(first.event,'session_history');assert.deepEqual(first.messages.map(row=>row.text),['first native answer']);assert.equal(disposed,1);
+  await queryProvider.dispose();
+  assert.equal((await hello('query-removed')).capabilities.sessionHistory,false);
+  assert.equal((await invoke(bridge,operation('session_history','runtime-missing-history')))[0].code,'history_unavailable');
+  await provideQuery('replacement native answer');
+  assert.equal((await hello('query-replaced')).capabilities.sessionHistory,true);
+  const second=(await invoke(bridge,operation('session_history','runtime-second-history')))[0];
+  assert.deepEqual(second.messages.map(row=>row.text),['replacement native answer']);assert.equal(disposed,2);assert.equal(f.made.length,0);
+});
+
 test('native human transcript omits model-only surface replacement summaries',async t=>{
   const f=fixture({registry:{archivedSessionIds:[]}});t.after(()=>f.bridge.dispose());const id=(await invoke(f.bridge,operation('session_state','surface-id')))[0].sessionId;
   const message=(seq,type,text,surfaceOp)=>({seq,time:1700000000000+seq,type,surfaceOp,data:{message:{content:[{type:'text',text}]}}});

@@ -64,4 +64,6 @@ session_history返回sessionId、messages、title可选、archived、cursor、ha
 
 [host.test.mjs](host.test.mjs) 覆盖workspace注册、真实cwd传给Skills、归档/恢复、同id持久化恢复、live借用、writer竞争、MCP origins、有限文本投影和owner-only清理。可用DSH_DESKTOP_RUNTIME_ROOT启用已安装官方模块加载测试，Python跨语言pipe测试需另设Python解释器。
 
+原生可选服务通过官方 ctx.get(name) 查询，避免未声明依赖的属性访问异常吞掉读取；缺服务仍明确报告 unavailable，不新增硬依赖，也不启动查询索引。
+
 这些测试不请求模型或GPU；也不替代重载后对真实宿主新工作区/归档操作的现场验收。共绘会检测旧能力版本并提示手动更新，而不是默默忽略用户所选工作区。

@@ -182,6 +182,8 @@ class WorkbenchDshProvider(AgentProvider):
             detail = "Connected to the resident native DSH project Bridge"
             if not caps.get("workspaces"):
                 detail += "; workspace synchronization needs bridge-v2 (reload DSH manually)"
+            if caps.get("sessionHistory") is False:
+                detail += "; 原生历史读取尚未就绪（sessionHistory=false），工作区与归档能力单独检测"
             return ProviderStatus(available=True, version=version, logged_in=None, detail=detail)
         except (OSError, ValueError, WorkbenchBridgeError, asyncio.TimeoutError) as exc:
             return ProviderStatus(available=False, detail="DSH Bridge is not mounted or connected: " + str(exc))

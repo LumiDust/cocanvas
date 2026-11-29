@@ -168,6 +168,17 @@ class ProviderTests(unittest.IsolatedAsyncioTestCase):
         pipe.responses = [{'event':'hello','version':1,'capabilities':{'workspaces':True}}]
         await provider.require_workspace_support()
 
+    async def test_missing_optional_history_is_visible_without_disabling_workspace_chat(self):
+        pipe = FakePipe([{'event':'hello','version':1,'capabilities':{'nativeAgent':True,'workspaces':True,'sessionHistory':False,'version':'bridge-v2'}}])
+        async def connector(_descriptor): return pipe
+        provider = module.WorkbenchDshProvider(self.descriptor, connector=connector)
+        status = await provider.probe()
+        self.assertTrue(status.available)
+        self.assertEqual(status.version, 'bridge-v2')
+        self.assertIn('sessionHistory=false', status.detail)
+        pipe.responses = [{'event':'hello','version':1,'capabilities':{'nativeAgent':True,'workspaces':True,'sessionHistory':True,'version':'bridge-v2'}}]
+        self.assertNotIn('sessionHistory=false', (await provider.probe()).detail)
+
     async def test_workspace_snapshot_is_forwarded_for_new_turn_and_skills(self):
         pipe = FakePipe([{'event':'done','seq':0}])
         async def connector(_descriptor): return pipe

@@ -19,3 +19,7 @@
 2026-11-29 原页面配置适配：已在原BotSettings/ProjectHeader完成业务接入，原启用开关与连接检测分离，目录和原生模型未启用时也能读取，草稿probe不落盘，保存后立即刷新原侧栏/摘要；右侧独立workspace表单已删除。原入口真实浏览器17项通过（含故意错误descriptor、检查无保存副作用、保存模型开关、项目标题+工作区显式创建、重载保持、再禁用一致），Agent/GPU派发0。项目表单16项和原client22项通过，后端统一配置14项与原workspace25项通过。待最终回归、部署现有8190与代理发布。
 
 原页面修复最终验收：原Agent设置17项与原项目离线13项均通过；前端80/80、root后端47/47、workspace25/25。线上8190已重载，settings保存false/false仍保留；bot/status和workbench/state一致回 connection_ready=true、agent_ready=false，原DSH模型25项。未强行开启任何用户开关；用户刷新后在原Agent设置保存即可立即生效。首页新挂原设置的通知使用原error store、独立Home presenter，避免tldraw ToastProvider上下文错误；真实首页重载回归已绿。
+
+2026-11-29 DSH重启实机验收：pid50896，hello桥版本v2，原配置模块检测DSH可用、模型26；用户MCP/Agent保存开关均false，保持不变。隔离数据在8190临时运行原站点，20项工作区/Skill/归档恢复检查通过：56原生Skill、preset=ops-ptc、cwd是用户工作区快照、MCP8190、native归档HTTP读回、HTTP显式恢复native读回、只读/skills不自动解档、归档send409不派发、换工作区不迁旧会话。测试session comfyart-7978dc887c6bb3532678f48ee2ffee368bce3e5d 最后已归档；无模型/GPU调用。实机发现history capability=false，optionalService先访问未声明的ctx[key]抛出后未走ctx.get，正在用真实Cordis模块作用域回归修复。原生产.cocanvas已恢复。
+
+重启验收代码修复完成：bridge/host.mjs optionalService改用官方ctx.get优先，避免未声明依赖的ctx[key]先抛错吞掉可选查询。真实安装Cordis插件作用域测试先RED后GREEN，覆盖provider出现/消失/更换、observation每次释放；父代理实际runtime+Pythonpipe回归28/28，provider部分能力状态10/10。当前pid50896仍执行旧加载代码、sessionHistory=false属已观察事实，待用户下次手动重载；工作区/归档20项实机通过和56Skill不受影响。原有用户MCP/Agent开关false/false保留，ComfyUI未启动。
