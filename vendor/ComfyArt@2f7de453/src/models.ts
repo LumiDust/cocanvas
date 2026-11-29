@@ -5,6 +5,9 @@ import { CUSTOM_GENERATE, getWorkflowSelection, loadWorkflowCatalog, workflowCat
 import { workflowModelId, type GeneratorFeature, type WorkflowCatalogEntry } from './workflowSelection'
 import { t } from './i18n'
 import { lanHas } from './instances'
+import { modelFileMatches, readModelInventory, type ModelInventory } from './modelInventory'
+
+export type { ModelInventory, ModelInventoryFile, ModelInventoryFolder } from './modelInventory'
 
 export interface ModelDef {
   id: string
@@ -97,14 +100,32 @@ const ALL = [...IMAGE_MODELS, ...VIDEO_MODELS].map((m) => m.id)
 
 export const modelPrefsAtom = atom<ModelPrefs>('model prefs', { auto: true, enabled: ALL })
 export const installedAtom = atom<string[] | null>('installed models', null)
+/** Files detected on this backend are separate from executable workflow choices. */
+export const modelInventoryAtom = atom<ModelInventory>('model inventory', { status: 'loading', files: [] })
 const missingBuiltinAtom = atom<Record<string, string[]>>('missing builtin models', {})
 
 export async function loadModels() {
-  const [prefs, files, paths] = await Promise.all([readUserJson<ModelPrefs | null>(FILE, null), api('/models/diffusion_models'), loadModelPaths()])
-  if (prefs) modelPrefsAtom.set(prefs)
-  const names: string[] = files.ok ? await files.json() : []
-  missingBuiltinAtom.set(Object.fromEntries([...IMAGE_MODELS, ...VIDEO_MODELS].map((m) => [m.id, m.files.filter((f) => !names.includes(f) && !(f in paths))])))
-  installedAtom.set([...IMAGE_MODELS, ...VIDEO_MODELS].filter((m) => m.files.every((f) => names.includes(f) || f in paths)).map((m) => m.id))
+  modelInventoryAtom.set({ status: 'loading', files: [] })
+  installedAtom.set(null)
+  missingBuiltinAtom.set({})
+  const [inventory, [prefsResult, pathsResult]] = await Promise.all([
+    readModelInventory(api),
+    Promise.allSettled([readUserJson<ModelPrefs | null>(FILE, null), loadModelPaths()]),
+  ])
+  if (prefsResult.status === 'fulfilled' && prefsResult.value) modelPrefsAtom.set(prefsResult.value)
+  const paths = pathsResult.status === 'fulfilled' ? pathsResult.value : {}
+  const names = inventory.files.filter((file) => file.folder === 'diffusion_models').map((file) => file.name)
+  // The server's model-path map is verified separately; never infer checkpoint/architecture aliases here.
+  const present = (file: string) => names.some((name) => modelFileMatches(file, name)) || (Object.hasOwn(paths, file) && typeof paths[file] === 'string' && !!paths[file].trim())
+  const verifiedMissing = pathsResult.status === 'fulfilled' && !inventory.failedFolders?.includes('diffusion_models')
+  const builtin = [...IMAGE_MODELS, ...VIDEO_MODELS]
+  missingBuiltinAtom.set(Object.fromEntries(builtin.map((m) => [m.id, verifiedMissing ? m.files.filter((file) => !present(file)) : []])))
+  installedAtom.set(builtin.filter((m) => m.files.every(present)).map((m) => m.id))
+  const errors = [inventory.error,
+    prefsResult.status === 'rejected' ? 'Model preferences: ' + String(prefsResult.reason) : undefined,
+    pathsResult.status === 'rejected' ? 'Model paths: ' + String(pathsResult.reason) : undefined,
+  ].filter((error): error is string => !!error)
+  modelInventoryAtom.set(errors.length ? { ...inventory, status: 'error', error: errors.join('; ') } : inventory)
   await loadWorkflowCatalog()
 }
 
@@ -116,7 +137,7 @@ export async function saveModelPrefs(prefs: ModelPrefs) {
 /** All menu choices, including unavailable workflows with actionable missing items. */
 export function modelCandidates(video: boolean): ModelDef[] {
   return [
-    ...(video ? VIDEO_MODELS : IMAGE_MODELS).map((m) => ({ ...m, available: isInstalled(m.id), missing: isInstalled(m.id) ? [] : missingBuiltinAtom.get()[m.id] ?? m.files })),
+    ...(video ? VIDEO_MODELS : IMAGE_MODELS).map((m) => ({ ...m, available: isInstalled(m.id), missing: isInstalled(m.id) ? [] : missingBuiltinAtom.get()[m.id] ?? (modelInventoryAtom.get().status === 'ready' ? m.files : []) })),
     ...customModels().filter((m) => !!m.video === video),
   ]
 }
@@ -148,8 +169,10 @@ export function isInstalled(id: string, runOn = defaultTarget()): boolean {
   if (id.startsWith('custom:')) return false
   const installed = installedAtom.get()
   const def = [...IMAGE_MODELS, ...VIDEO_MODELS].find((m) => m.id === id)
-  if (cloudMode() || !installed || !def) return true
-  const here = installed.includes(id)
+  if (!def) return false
+  // Cloud workflow availability is server-owned, not a claim about local model files.
+  if (cloudMode()) return true
+  const here = installed?.includes(id) ?? false
   if (!lanMode() || runOn === 'local') return here
   const lan = lanHas(def.files, runOn)
   return runOn === 'auto' ? here || lan : lan

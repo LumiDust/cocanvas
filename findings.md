@@ -38,3 +38,7 @@
 - 用户两箭头分别指向header raw history_unavailable英文段落和footer所有控件挤在一行；现Composer在约360px内同时放“Agent”模式、长DSH标签、参考、参数、语音、发送，white-space:nowrap且AgentPicker重复用mode样式导致空间竞争。
 - 配色沿用白#fff/浅灰#f5f5f5/深文字#1a1a1a/细线#e7e7e7/蓝#3b82f6；部分历史能力用克制琥珀，不等同于整个会话故障。字体沿用Inter/系统Segoe UI，标题13px正文12px辅助11px。
 - 不引入新的设置面板：原头部状态条+可展开技术详情；原Composer两层横向分组、provider/model文本可缩、右侧发送固定。实际页截图仅CDP指定测试tab，不再桌面截图。
+
+## Skill完整性与真实模型目录
+- 直接读取已存在项目4857ccae会话4644a96e73ec4998b08893dffe09df5d的原生Skill目录：56项，包含5项H3提示词Skill；原斜杠菜单slice(0,8)且仅name匹配导致后排技能不可见/中文难搜。改为共享原生列表，完整滚动和名称+说明匹配，保留native调用。
+- 当前ComfyUI实际文件：diffusion_models7项、checkpoints4项；旧库存仅读diffusion且忽略目录、初始未知当已安装。新snapshot保留folder+filename与加载/失败状态；实际文件与工作流选项分开，Ref2VA不伪装FL2VA、checkpoint不冒充UNET。菜单使用原ca字体、边距和对比度，可用选项优先、文件库存可搜索、未就绪模板默认折叠。

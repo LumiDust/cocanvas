@@ -5,12 +5,13 @@ import { settingsAtom } from '../bot'
 import { defaultTarget } from '../comfy'
 import { DURATIONS, QUALITIES, RATIOS, RESOLUTIONS, SHOTS, STYLES, VIDEO_RATIOS, VIDEO_RESOLUTIONS } from '../genOptions'
 import { instancesAtom, instanceStatusAtom, targetOptions } from '../instances'
-import { isInstalled, isVideo, modelCandidates, modelOf, type ModelDef } from '../models'
+import { isInstalled, isVideo, loadModels, modelCandidates, modelInventoryAtom, modelOf, type ModelDef } from '../models'
 import type { GeneratorShape } from '../shapes/GeneratorShape'
 import { Chips } from './Chips'
 import { t } from '../i18n'
 import { Icons } from './icons'
 import { Popover } from './Popover'
+import { ModelPickerMenu } from './ModelPickerMenu'
 
 const COUNTS = [1, 2, 3, 4]
 const RES_LABELS: Record<string, string> = { '1K': '1K', '2K': '2K', custom: t('common.custom') }
@@ -57,21 +58,25 @@ export function SettingsPill({ p, video, quality, update }: { p: GeneratorShape[
 
 export function ModelPill({ models, model, runOn, onPick }: { models: ModelDef[]; model: ModelDef; runOn?: string; onPick: (id: string) => void }) {
   const [open, setOpen] = useState(false)
-  const candidates = useValue('generation workflow candidates', () => [...new Map([...models, ...modelCandidates(isVideo(model.id))].map(m => [m.id, m])).values()].sort((a, b) => Number(b.available === true) - Number(a.available === true)), [models, model.id, runOn])
+  const [refreshing, setRefreshing] = useState(false)
+  const [refreshError, setRefreshError] = useState('')
+  const inventory = useValue(modelInventoryAtom)
+  const candidates = useValue('generation workflow candidates', () => [...new Map([...models, ...modelCandidates(isVideo(model.id))].map(m => [m.id, m])).values()].sort((a, b) => Number(isInstalled(b.id, runOn)) - Number(isInstalled(a.id, runOn))), [models, model.id, runOn])
+  const installed = isInstalled(model.id, runOn)
+  const refresh = async () => {
+    if (refreshing) return
+    setRefreshing(true); setRefreshError('')
+    try { await loadModels() }
+    catch (cause) { setRefreshError(cause instanceof Error ? cause.message : String(cause)) }
+    finally { setRefreshing(false) }
+  }
   return (
     <Popover open={open} onOpenChange={setOpen} side="top" align="end" trigger={({ open: o, toggle }) => (
-      <button type="button" className="ca-gen__pill" data-open={o || undefined} onClick={toggle}>
-        <span className="ca-gen__pilltext">{model.label}</span>{!isInstalled(model.id, runOn) && <span className="ca-model__tag">{t('modelPrefs.notInstalled')}</span>}<span className="ca-gen__chev">{Icons.chevron}</span>
+      <button type="button" className="ca-gen__pill ca-model-picker-trigger" data-open={o || undefined} title={model.label} aria-label="选择模型与工作流" onClick={toggle}>
+        <span className="ca-gen__pilltext">{model.label}</span>{!installed && <span className="ca-model__tag">{inventory.status === 'ready' ? '未就绪' : '待检测'}</span>}<span className="ca-gen__chev">{Icons.chevron}</span>
       </button>
     )}>
-      <div className="ca-menu ca-models">
-        {candidates.map((m) => (
-          <button key={m.id} type="button" className="ca-menu__item" disabled={!isInstalled(m.id, runOn)} title={m.missing?.join('\n') || m.desc} onClick={() => { setOpen(false); onPick(m.id) }}>
-            <span className="ca-menu__grow ca-model"><span>{m.label}{(m.refs || m.control) && <span className="ca-model__tag">{m.refs ? t('genPanel.tagReferences') : t('genPanel.tagStructure')}</span>}</span><span className="ca-model__desc">{!isInstalled(m.id, runOn) ? `${t('modelPrefs.notInstalled')}${m.missing?.length ? ' · ' + m.missing.join(', ') : ''}` : m.desc}</span></span>
-            {m.id === model.id && <span className="ca-icon">{Icons.check}</span>}
-          </button>
-        ))}
-      </div>
+      <ModelPickerMenu models={candidates} selected={model.id} video={isVideo(model.id)} inventory={refreshError ? {...inventory,status:'error',error:refreshError} : inventory} available={id => isInstalled(id, runOn)} refreshing={refreshing} onRefresh={() => void refresh()} onPick={id => { setOpen(false); onPick(id) }} />
     </Popover>
   )
 }

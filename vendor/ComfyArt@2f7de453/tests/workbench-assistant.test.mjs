@@ -41,8 +41,8 @@ async function harness() {
     return { ok: true, status: 200, json: async () => clone(value) }
   }
   const defs = new Map([
-    ['custom:refVideo:Ref2VA.json', { id: 'custom:refVideo:Ref2VA.json', label: 'Ref2VA', feature: 'refVideo', file: 'Ref2VA.json', video: true, available: true, sizeMode: 'fixed' }],
-    ['custom:generate:Image.json', { id: 'custom:generate:Image.json', label: 'Image', feature: 'generate', file: 'Image.json', available: true, sizeMode: 'editable', defaultSize: { width: 768, height: 512 } }],
+    ['custom:refVideo:Ref2VA.json', { id: 'custom:refVideo:Ref2VA.json', label: 'Ref2VA', files: [], desc: 'Verified custom file workflow', feature: 'refVideo', file: 'Ref2VA.json', video: true, available: true, sizeMode: 'fixed' }],
+    ['custom:generate:Image.json', { id: 'custom:generate:Image.json', label: 'Image', files: [], desc: 'Verified custom image workflow', feature: 'generate', file: 'Image.json', available: true, sizeMode: 'editable', defaultSize: { width: 768, height: 512 } }],
   ])
   const selection = (id) => {
     const def = defs.get(id)
@@ -57,11 +57,12 @@ async function harness() {
     './notices': { notify: async () => {} },
     './ws': { onComfyEvent: (name, fn) => { listeners.set(name, fn); return () => listeners.delete(name) }, onReconnect: () => () => {} },
     './i18n': { t: (key) => key },
-    './models': { modelOf: id => defs.get(id) ?? { id, label: id }, isVideo: id => !!defs.get(id)?.video, isInstalled: id => defs.get(id)?.available !== false, modelCandidates: video => [...defs.values()].filter(m => !!m.video === video) },
+    './models': { loadModels: async () => {}, modelInventoryAtom: atom('', {status:'ready',files:[]}), modelOf: id => defs.get(id) ?? { id, label: id }, isVideo: id => !!defs.get(id)?.video, isInstalled: id => defs.get(id)?.available !== false, modelCandidates: video => [...defs.values()].filter(m => !!m.video === video) },
     './genOptions': { DURATIONS: [5, 10], QUALITIES: [['standard','Standard']], RATIOS: ['1:1','16:9'], RESOLUTIONS: ['1K','custom'], SHOTS: [], STYLES: [], VIDEO_RATIOS: ['16:9','1:1'], VIDEO_RESOLUTIONS: ['768p'] },
     './instances': { instancesAtom: atom('', []), instanceStatusAtom: atom('', {}), targetOptions: () => [['local','Local']] },
     './ui/Chips': { Chips: () => null },
-    './ui/Popover': { Popover: () => null },
+    './ui/ModelPickerMenu.css': {},
+    './ui/Popover': { Popover: ({children}) => children },
     './customWorkflows': { getWorkflowSelection: selection, loadWorkflowCatalog: async () => {} },
     './ui/AgentPanel': { chatViewAtom: atom('', 'closed') },
     './ui/icons': { Icons: {} },
@@ -331,12 +332,12 @@ test('workflow adoption leaves a newly selected card untouched when selection ch
 
 test('workflow menu keeps usable file candidates clickable while explaining unavailable built-in H3', async () => {
   const h = await harness(); await h.ready()
-  h.defs.set('t2v-minimax-h3.api.json', { id: 't2v-minimax-h3.api.json', label: 'MiniMax H3 built-in', video: true, available: false, missing: ['fl2va.safetensors'] })
+  h.defs.set('t2v-minimax-h3.api.json', { id: 't2v-minimax-h3.api.json', label: 'MiniMax H3 built-in', files: ['fl2va.safetensors'], desc: 'Preset template', video: true, available: false, missing: ['fl2va.safetensors'] })
   const ui = (await h.load('./ui/GenSettings')).namespace
   const picks = []
   const tree = ui.ModelPill({ models: [], model: h.defs.get('custom:refVideo:Ref2VA.json'), onPick: id => picks.push(id) })
   const buttons = []
-  const visit = node => { if (!node || typeof node !== 'object') return; if (node.type === 'button') buttons.push(node); for (const value of Object.values(node)) if (Array.isArray(value)) value.forEach(visit); else if (value && typeof value === 'object') visit(value) }
+  const visit = node => { if (!node || typeof node !== 'object') return; if (typeof node.type === 'function') { visit(node.type(node.props)); return } if (node.type === 'button') buttons.push(node); for (const value of Object.values(node)) if (Array.isArray(value)) value.forEach(visit); else if (value && typeof value === 'object') visit(value) }
   visit(tree)
   const available = buttons.find(b => JSON.stringify(b).includes('Ref2VA'))
   const unavailable = buttons.find(b => JSON.stringify(b).includes('fl2va.safetensors'))

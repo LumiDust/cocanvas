@@ -1,0 +1,22 @@
+/* Native catalogue only: never alter shared menus or composer toolbars. */
+.ca-native-skills { min-width: 0; width: 100%; }
+.ca-native-skills__intro { position: sticky; top: -4px; z-index: 1; padding: 6px 8px 5px; background: var(--ca-float); }
+.ca-native-skills__head { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 12px; line-height: 18px; }
+.ca-native-skills__head strong { font-weight: 600; }
+.ca-native-skills__head > span, .ca-native-skills__count { color: color-mix(in srgb, var(--ca-text) 65%, var(--ca-float)); font-size: 11px; }
+.ca-native-skills__search { display: block; box-sizing: border-box; width: 100%; min-width: 0; height: 32px; margin-top: 6px; padding: 4px 8px; border: 1px solid var(--ca-border); border-radius: 6px; background: var(--ca-field); color: var(--ca-text); font: inherit; }
+.ca-native-skills__search::placeholder { color: var(--ca-muted); }
+.ca-native-skills__search:focus-visible, .ca-native-skills__item:focus-visible { outline: 2px solid var(--ca-blue); outline-offset: -2px; }
+.ca-native-skills__count { margin-top: 3px; line-height: 18px; font-variant-numeric: tabular-nums; }
+.ca-native-skills__results { display: flex; flex-direction: column; max-height: 280px; overflow-y: auto; overscroll-behavior: contain; }
+.ca-native-skills .ca-native-skills__item { box-sizing: border-box; width: 100%; height: auto; min-height: 48px; padding: 6px 8px; }
+.ca-native-skills__text { display: flex; flex: 1; flex-direction: column; min-width: 0; gap: 1px; }
+.ca-native-skills__name, .ca-native-skills__description { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ca-native-skills__name { font-size: 12px; line-height: 18px; }
+.ca-native-skills__description { color: var(--ca-muted); font-size: 11px; line-height: 16px; }
+.ca-native-skills .ca-menu__key { flex: none; padding-left: 4px; font-size: 11px; }
+.ca-native-skills .ca-menu__empty { padding: 10px 8px; white-space: normal; overflow-wrap: anywhere; }
+.ca-native-skills [data-skill-status="error"] { color: var(--ca-error-text); }
+.ca-native-suggest .ca-native-skills__results { max-height: none; overflow: visible; }
+.ca-menu.ca-native-skill-menu { width: min(380px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); overflow: hidden; }
+.ca-native-skill-menu .ca-native-skills__results { max-height: clamp(64px, calc(100dvh - 232px), 280px); }

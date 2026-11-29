@@ -28,6 +28,8 @@ import { uuid } from '../id'
 import { isEnter } from './keys'
 import { composeTurnContext } from '../turnPolicy'
 import { turnPolicyAtom } from '../turnPolicyState'
+import { SkillChoices } from './SkillChoices'
+import './skill-choices.css'
 
 const MODES: [AgentMode, string, keyof typeof Icons][] = [['agent', t('composer.chat'), 'agent'], ['image', t('composer.image'), 'genImage'], ['video', t('common.video'), 'genVideo']]
 const REVIEW_PROMPT = t('composer.canvasReviewUseGetCanvas')
@@ -91,6 +93,7 @@ export function Composer({ editor, busy, onError }: { editor: Editor; busy: bool
   const [nativeSkills, setNativeSkills] = useState<DshNativeSkill[]>([])
   const [nativeSkillsError, setNativeSkillsError] = useState('')
   const [nativeSkillsLoading, setNativeSkillsLoading] = useState(false)
+  const [nativeSkillQuery, setNativeSkillQuery] = useState('')
 
   const shown = selected.filter((s) => !hidden.includes(s.id))
   const refs = [...shown, ...extra.map((id) => editor.getShape(id)).filter((s): s is RefShape => !!s && isRefShape(s) && !shown.some((x) => x.id === s.id))]
@@ -147,7 +150,6 @@ export function Composer({ editor, busy, onError }: { editor: Editor; busy: bool
   }
 
   const filtered = slash ? skills.filter((s) => s.name.includes(slash[1])) : skills
-  const nativeFiltered = slash ? nativeSkills.filter((s) => s.name.toLowerCase().includes(slash[1].toLowerCase())) : nativeSkills
   const mentions = at ? images.filter((s) => imageName(editor, s).toLowerCase().includes(at[1].toLowerCase())).slice(0, 8) : []
   const kitMentions = at ? library.filter((k) => k.name.toLowerCase().includes(at[1].toLowerCase()) && !kits.some((x) => x.id === k.id)).slice(0, 8) : []
   const clearAt = () => draftAtom.set(draft.slice(0, at!.index) + (at!.index ? ' ' : ''))
@@ -162,15 +164,11 @@ export function Composer({ editor, busy, onError }: { editor: Editor; busy: bool
       onDragLeave={() => setDrop(false)}
       onDrop={(e) => { setDrop(false); const files = imageFiles(e.dataTransfer); if (files.length) { e.preventDefault(); void uploadRefs(editor, files).catch(fail) } }}
     >
-      {(slash && (dshMode ? nativeFiltered.length : filtered.length) > 0) && (
-        <div className="ca-menu ca-composer__suggest">
+      {(slash && (dshMode || filtered.length > 0)) && (
+        <div className={`ca-menu ca-composer__suggest${dshMode ? ' ca-native-suggest' : ''}`}>
           {dshMode
-            ? nativeFiltered.slice(0, 8).map((s) => (
-              <button key={s.name} type="button" className="ca-menu__item" onClick={() => useNativeSkill(s)}>
-                <span className="ca-icon">{Icons.skill}</span><span className="ca-menu__grow">{s.name}</span><span className="ca-menu__key">原生</span>
-              </button>
-            ))
-            : filtered.slice(0, 8).map((s) => (
+            ? <SkillChoices skills={nativeSkills} query={slash[1]} loading={nativeSkillsLoading} error={nativeSkillsError} onPick={useNativeSkill} icon={Icons.skill} />
+            : filtered.map((s) => (
               <button key={s.id} type="button" className="ca-menu__item" onClick={() => useSkill(s)}>
                 <span className="ca-icon">{Icons.skill}</span><span className="ca-menu__grow">{s.name}</span>
               </button>
@@ -295,7 +293,7 @@ export function Composer({ editor, busy, onError }: { editor: Editor; busy: bool
             </div>
           )}
           {menu === 'skills' && (
-            <div className="ca-menu ca-skills">
+            <div className={`ca-menu ca-skills${dshMode ? ' ca-native-skill-menu' : ''}`}>
               <button type="button" className="ca-menu__item" onClick={() => setMenu('create')}>
                 <span className="ca-icon">{Icons.plus}</span><span className="ca-menu__grow">{t('composer.skillCreator')}</span>
               </button>
@@ -307,17 +305,7 @@ export function Composer({ editor, busy, onError }: { editor: Editor; busy: bool
               </button>
               <div className="ca-menu__sep" />
               {dshMode ? (
-                <>
-                  <div className="ca-gen__label">DSH 原生技能{nativeSkills.length ? ` · ${nativeSkills.length}` : ''}<span className="ca-menu__key">dsh-native</span></div>
-                  {nativeSkillsLoading && <div className="ca-menu__empty">正在读取项目原生技能…</div>}
-                  {nativeSkillsError && <div className="ca-menu__empty" role="alert">无法读取原生技能：{nativeSkillsError}</div>}
-                  {!nativeSkillsLoading && !nativeSkillsError && nativeSkills.length === 0 && <div className="ca-menu__empty">项目未暴露原生技能。</div>}
-                  {nativeSkills.map((s) => (
-                    <button key={s.name} type="button" className="ca-menu__item" title={s.description} onClick={() => useNativeSkill(s)}>
-                      <span className="ca-menu__grow">{s.name}</span><span className="ca-menu__key">原生</span>
-                    </button>
-                  ))}
-                </>
+                <SkillChoices skills={nativeSkills} query={nativeSkillQuery} onQueryChange={setNativeSkillQuery} loading={nativeSkillsLoading} error={nativeSkillsError} onPick={useNativeSkill} />
               ) : skills.map((s) => (
                 <button key={s.id} type="button" className="ca-menu__item" title={s.instructions} onClick={() => useSkill(s)}>
                   <span className="ca-menu__grow">{s.name}</span>

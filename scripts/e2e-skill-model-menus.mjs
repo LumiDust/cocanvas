@@ -1,0 +1,50 @@
+import assert from 'node:assert/strict'
+const origin='http://127.0.0.1:8206',cdp='http://127.0.0.1:9242',project='catalog-ui-'+crypto.randomUUID().slice(0,8),chatId='catalog-preview-existing'
+const catalog=await (await fetch('http://127.0.0.1:8190/api/comfyart/bot/chats/4644a96e73ec4998b08893dffe09df5d/skills')).json()
+assert.equal(catalog.source,'dsh-native');assert(catalog.skills.length>8)
+const expectedFiles=(await Promise.all(['diffusion_models','checkpoints'].map(async folder=>({folder,names:await(await fetch(origin+'/api/models/'+folder)).json()})))).flatMap(row=>row.names.map(name=>({folder:row.folder,name})))
+const settings={'enable-mcp':true,'enable-bot':true,'bot-provider':'dsh-workbench','bot-model-dsh-workbench':''}
+const provider={id:'dsh-workbench',label:'DSH完整项目助手',available:true,version:'bridge-v2',detail:'UI fixture',logged_in:null,stateful:true,attachments:false,reference_context:true,branch:false,installed:true,chat_supported:true,models:['fixture'],model_options:[{value:'fixture',label:'Fixture model',group:'原生'}]}
+const config={user:'default',enabled:true,mcp_enabled:true,agent_enabled:true,connection_ready:true,agent_ready:true,selected_provider:'dsh-workbench',default_agent:'dsh-workbench',providers:[provider],settings,diagnostics:[]}
+const chat={id:chatId,user:'default',project,title:'目录验证',provider:'dsh-workbench',run_mode:'ask',pinned:false,archived:false,busy:false,created_at:Date.now(),updated_at:Date.now()}
+const receipt={checks:[],nativeCatalog:catalog.skills.length,inventoryFiles:expectedFiles.length,mutations:0,errors:[]},pause=ms=>new Promise(r=>setTimeout(r,ms)),check=(name,value)=>{receipt.checks.push({name,pass:!!value});assert(value,name)}
+const connect=async url=>{const ws=new WebSocket(url),pending=new Map();let id=0;await new Promise((r,j)=>{ws.addEventListener('open',r,{once:true});ws.addEventListener('error',j,{once:true})});const c={on:()=>{},close:()=>ws.close(),send:(method,params={})=>new Promise((r,j)=>{const k=++id,t=setTimeout(()=>{pending.delete(k);j(Error(method+' timeout'))},15000);pending.set(k,{r,j,t});ws.send(JSON.stringify({id:k,method,params}))})};ws.addEventListener('message',e=>{const m=JSON.parse(e.data),p=pending.get(m.id);if(p){pending.delete(m.id);clearTimeout(p.t);m.error?p.j(Error(m.error.message)):p.r(m.result)}else c.on(m)});return c}
+let browser,page,target
+const ev=async expression=>{const r=await page.send('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw Error(r.exceptionDetails.exception?.description||r.exceptionDetails.text);return r.result.value}
+const wait=async(expression,name)=>{for(let i=0;i<240;i++){if(await ev('Boolean('+expression+')'))return;await pause(80)}throw Error(name+' timeout: '+await ev('document.body.innerText.slice(0,3500)'))}
+const click=async selector=>{await ev('(()=>{const e=document.querySelector('+JSON.stringify(selector)+');if(!e||e.disabled)throw Error("action unavailable");e.click()})()');await pause(100)}
+const input=async(selector,value)=>{await ev('(()=>{const e=document.querySelector('+JSON.stringify(selector)+');if(!e)throw Error("input missing");Object.getOwnPropertyDescriptor(e.tagName==="TEXTAREA"?HTMLTextAreaElement.prototype:HTMLInputElement.prototype,"value").set.call(e,'+JSON.stringify(value)+');e.dispatchEvent(new Event("input",{bubbles:true}))})()');await pause(130)}
+try{
+ browser=await connect((await(await fetch(cdp+'/json/version')).json()).webSocketDebuggerUrl);target=(await browser.send('Target.createTarget',{url:'about:blank',background:true})).targetId
+ page=await connect((await(await fetch(cdp+'/json/list')).json()).find(t=>t.id===target).webSocketDebuggerUrl)
+ page.on=async m=>{if(m.method==='Runtime.exceptionThrown')receipt.errors.push(m.params.exceptionDetails.exception?.description||m.params.exceptionDetails.text);if(m.method==='Fetch.requestPaused'){const r=m.params.request,p=new URL(r.url).pathname;let v,handled=true;try{
+  if(p==='/api/settings/Comfy.Locale')v='zh';else if(p==='/api/comfyart/settings')v=settings
+  else if(p==='/api/comfyart/bot/status'||p==='/api/comfyart/bot/agents')v=config
+  else if(p==='/api/comfyart/workbench/state')v={...config,project,agents:[provider],workspace:{name:'目录预览',path:'E:/CatalogPreview',exists:true,chosen:true},backend:{url:'http://127.0.0.1:8188',reachable:true,version:''}}
+  else if(p==='/api/comfyart/bot/chats'&&r.method==='GET')v={chats:[chat]}
+  else if(p==='/api/comfyart/bot/chats/'+chatId)v={chat,messages:[],native_sync:null}
+  else if(p==='/api/comfyart/bot/chats/'+chatId+'/session')v={session_id:'ui-fixture-session',archived:false}
+  else if(p==='/api/comfyart/bot/chats/'+chatId+'/skills')v={...catalog,project_id:project,session_id:'ui-fixture-session'}
+  else handled=false
+  if(r.method==='POST'&&(p.includes('/bot/chats')||p.endsWith('/prompt')||p.endsWith('/workbench/workspace'))){receipt.mutations++;v={error:'Preview is read-only'};handled=true}
+  if(handled)await page.send('Fetch.fulfillRequest',{requestId:m.params.requestId,responseCode:200,responseHeaders:[{name:'Content-Type',value:'application/json'}],body:Buffer.from(JSON.stringify(v)).toString('base64')});else await page.send('Fetch.continueRequest',{requestId:m.params.requestId})
+ }catch(e){receipt.errors.push(String(e.message))}}}
+ await page.send('Page.enable');await page.send('Runtime.enable');await page.send('Network.enable');await page.send('Network.setCacheDisabled',{cacheDisabled:true});await page.send('Fetch.enable',{patterns:[{urlPattern:origin+'/api/*',requestStage:'Request'}]});await page.send('Emulation.setDeviceMetricsOverride',{width:1360,height:950,deviceScaleFactor:1,mobile:false});await page.send('Page.bringToFront')
+ await page.send('Page.navigate',{url:origin+'/comfyart/?project='+project+'&new=1'});await wait('document.querySelector(".ca-split__chev")','page bootstrap');await click('.ca-agent .ca-split__chev');await wait('document.querySelector(".ca-history__item")','existing fixture');await click('.ca-history__item');await wait('document.querySelector(".ca-composer__input")','composer')
+ await input('.ca-composer__input','/');await wait('document.querySelectorAll(".ca-native-suggest [data-native-skill]").length>8','complete slash inventory')
+ const all=await ev('document.querySelectorAll(".ca-native-suggest [data-native-skill]").length');check('slash-does-not-truncate-native-catalog',all===catalog.skills.length)
+ const expected=['h3-prompt-writing','minimax-h3-character-sheets','minimax-h3-character-swap','minimax-h3-first-person-shorts','minimax-h3-prompt-collaborator']
+ const names=await ev('[...document.querySelectorAll(".ca-native-suggest [data-native-skill]")].map(e=>e.dataset.nativeSkill)');check('all-five-current-prompt-skills-are-present',expected.every(n=>names.includes(n)))
+ await input('.ca-composer__input','/提示词');const chinese=await ev('[...document.querySelectorAll(".ca-native-suggest [data-native-skill]")].map(e=>e.dataset.nativeSkill)');check('chinese-description-search-finds-prompt-skills',chinese.includes('minimax-h3-prompt-collaborator')&&chinese.includes('minimax-h3-character-sheets'))
+ await input('.ca-composer__input','/动作迁移');check('description-search-finds-character-swap',await ev('!!document.querySelector("[data-native-skill=minimax-h3-character-swap]")'))
+ await input('.ca-composer__input','/no-such-skill-zzz');check('no-match-status-is-visible',await ev('!!document.querySelector("[data-skill-status=empty]")'))
+ await input('.ca-composer__input','');await click('.ca-composer__mode');await ev('[...document.querySelectorAll(".ca-menu__item")].find(e=>e.textContent.trim()==="图像").click()')
+ await wait('document.querySelector(".ca-model-picker-trigger")','image model selector');await click('.ca-model-picker-trigger');await wait('document.querySelector(".ca-model-picker__head").innerText.includes("已检测")','real inventory loaded')
+ const actual=await ev('[...document.querySelectorAll(".ca-model-picker__file")].map(e=>e.title)');check('menu-lists-all-actual-comfyui-files',expectedFiles.every(f=>actual.includes(f.folder+'/'+f.name))&&actual.length===expectedFiles.length)
+ check('qwen-turbo-and-native-h3-files-are-visible',await ev('document.querySelector(".ca-model-picker__files").innerText.includes("qwen_image_2.1_turbo_int8_convrot")&&document.querySelector(".ca-model-picker__files").innerText.includes("minimax_h3_ref2va_pruned_int8_convrot")'))
+ check('unavailable-templates-start-collapsed',await ev('!document.querySelector(".ca-model-picker__templates")?.open'))
+ const enabled=await ev('[...document.querySelectorAll(".ca-model-picker__choice:not(:disabled)")].map(e=>e.textContent)');check('unmapped-checkpoints-are-not-fake-runnable-options',!enabled.some(n=>n.includes('ChenkinNoob')||n.includes('sam3.1')))
+ await input('.ca-model-picker__search','Chenkin');check('actual-checkpoint-name-is-searchable',await ev('document.querySelectorAll(".ca-model-picker__file").length===1&&document.querySelector(".ca-model-picker__files").innerText.includes("ChenkinNoob")'))
+ await input('.ca-model-picker__search','');const geometry=await ev('(()=>{const e=document.querySelector(".ca-model-picker"),r=e.getBoundingClientRect();return {width:r.width,height:r.height,right:r.right,bottom:r.bottom,scroll:e.scrollWidth,client:e.clientWidth,viewport:innerWidth}})()');receipt.geometry=geometry;check('model-menu-fits-viewport-and-has-no-horizontal-overflow',geometry.right<=geometry.viewport+1&&geometry.scroll<=geometry.client+1&&geometry.height<=560)
+ check('read-only-ui-test-created-no-native-session-or-generation',receipt.mutations===0);check('no-unhandled-browser-errors',receipt.errors.length===0);receipt.ok=true
+}catch(e){receipt.ok=false;receipt.error=e.stack||String(e);process.exitCode=1;if(page)receipt.body=await ev('document.body.innerText.slice(0,4300)').catch(()=>null)}finally{if(browser&&target)await browser.send('Target.closeTarget',{targetId:target}).catch(()=>{});page?.close();browser?.close();console.log(JSON.stringify(receipt,null,2))}

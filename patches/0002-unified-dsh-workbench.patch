@@ -3237,9 +3237,59 @@
  if (project && (params.has(NEW_PARAM) || await projectExists(project))) {
    const { App } = await import('./App')
    root.render(<StrictMode><App id={project} /></StrictMode>)
+--- /dev/null
++++ b/src/modelChoices.ts
+@@ -0,0 +1,7 @@
++interface ModelChoice { id:string;label:string;desc:string;files:string[] }
++/** Inventory files are not workflow ids; group only runnable choices supplied by the caller. */
++export function groupModelChoices<T extends ModelChoice>(models: readonly T[], available: (id:string)=>boolean, query='') {
++  const needle=query.trim().normalize('NFKC').toLocaleLowerCase()
++  const matches=models.filter(model=>!needle||[model.label,model.desc,...model.files].join(' ').normalize('NFKC').toLocaleLowerCase().includes(needle))
++  return {available:matches.filter(model=>available(model.id)),unavailable:matches.filter(model=>!available(model.id))}
++}
+--- /dev/null
++++ b/src/modelInventory.ts
+@@ -0,0 +1,37 @@
++export type ModelInventoryFolder = 'diffusion_models' | 'checkpoints'
++export interface ModelInventoryFile { name: string; folder: ModelInventoryFolder }
++export interface ModelInventory {
++  status: 'loading' | 'ready' | 'error'
++  files: ModelInventoryFile[]
++  error?: string
++  failedFolders?: ModelInventoryFolder[]
++}
++
++type InventoryRequest = (path: string) => Promise<{ ok: boolean; status: number; json(): Promise<unknown> }>
++const FOLDERS: ModelInventoryFolder[] = ['diffusion_models', 'checkpoints']
++const normalizeName = (name: string) => name.replaceAll('\\', '/')
++
++/** A bare workflow filename may live in a subfolder; explicit paths remain exact. */
++export function modelFileMatches(required: string, detected: string): boolean {
++  const expected = normalizeName(required)
++  const actual = normalizeName(detected)
++  return !!expected.trim() && (expected.includes('/') ? expected === actual : expected === actual.split('/').at(-1))
++}
++
++/** Observes files, not workflow compatibility; callers supply the authenticated request adapter. */
++export async function readModelInventory(request: InventoryRequest): Promise<ModelInventory> {
++  const lists = await Promise.all(FOLDERS.map(async (folder): Promise<{ files: ModelInventoryFile[]; error?: string }> => {
++    try {
++      const response = await request('/models/' + folder)
++      if (!response.ok) throw new Error('HTTP ' + response.status)
++      const names = await response.json()
++      if (!Array.isArray(names) || !names.every((name) => typeof name === 'string' && name.trim())) throw new Error('Expected a filename list')
++      return { files: [...new Set<string>(names.map(normalizeName))].map((name) => ({ name, folder })) }
++    } catch (error) {
++      return { files: [], error: folder + ': ' + (error instanceof Error ? error.message : String(error)) }
++    }
++  }))
++  const files = lists.flatMap((list) => list.files)
++  const errors = lists.flatMap((list) => list.error ? [list.error] : [])
++  return errors.length ? { status: 'error', files, error: errors.join('; '), failedFolders: FOLDERS.filter((_, index) => !!lists[index].error) } : { status: 'ready', files }
++}
 --- a/src/models.ts
 +++ b/src/models.ts
-@@ -1,7 +1,8 @@
+@@ -1,9 +1,13 @@
  import { atom } from 'tldraw'
  
  import { api, cloudMode, defaultTarget, lanMode, loadModelPaths, readUserJson, writeUserJson } from './comfy'
@@ -3248,8 +3298,13 @@
 +import { workflowModelId, type GeneratorFeature, type WorkflowCatalogEntry } from './workflowSelection'
  import { t } from './i18n'
  import { lanHas } from './instances'
++import { modelFileMatches, readModelInventory, type ModelInventory } from './modelInventory'
++
++export type { ModelInventory, ModelInventoryFile, ModelInventoryFolder } from './modelInventory'
  
-@@ -20,6 +21,13 @@
+ export interface ModelDef {
+   id: string
+@@ -20,6 +24,13 @@
    negative?: [string, string]
    lora?: string | null
    single?: boolean
@@ -3263,7 +3318,7 @@
  }
  
  export const IMAGE_MODELS: ModelDef[] = [
-@@ -66,13 +74,21 @@
+@@ -66,13 +77,21 @@
    { id: 't2v-minimax-h3.api.json', label: 'MiniMax H3', desc: t('models.syncedAudioAndVideoSupports'), files: ['minimax_h3_fl2va_pruned_int8_convrot.safetensors'], video: true },
  ]
  
@@ -3289,30 +3344,52 @@
  
  export interface ModelPrefs { auto: boolean; enabled: string[] }
  
-@@ -81,12 +97,15 @@
+@@ -81,12 +100,33 @@
  
  export const modelPrefsAtom = atom<ModelPrefs>('model prefs', { auto: true, enabled: ALL })
  export const installedAtom = atom<string[] | null>('installed models', null)
++/** Files detected on this backend are separate from executable workflow choices. */
++export const modelInventoryAtom = atom<ModelInventory>('model inventory', { status: 'loading', files: [] })
 +const missingBuiltinAtom = atom<Record<string, string[]>>('missing builtin models', {})
  
  export async function loadModels() {
-   const [prefs, files, paths] = await Promise.all([readUserJson<ModelPrefs | null>(FILE, null), api('/models/diffusion_models'), loadModelPaths()])
-   if (prefs) modelPrefsAtom.set(prefs)
-   const names: string[] = files.ok ? await files.json() : []
-+  missingBuiltinAtom.set(Object.fromEntries([...IMAGE_MODELS, ...VIDEO_MODELS].map((m) => [m.id, m.files.filter((f) => !names.includes(f) && !(f in paths))])))
-   installedAtom.set([...IMAGE_MODELS, ...VIDEO_MODELS].filter((m) => m.files.every((f) => names.includes(f) || f in paths)).map((m) => m.id))
+-  const [prefs, files, paths] = await Promise.all([readUserJson<ModelPrefs | null>(FILE, null), api('/models/diffusion_models'), loadModelPaths()])
+-  if (prefs) modelPrefsAtom.set(prefs)
+-  const names: string[] = files.ok ? await files.json() : []
+-  installedAtom.set([...IMAGE_MODELS, ...VIDEO_MODELS].filter((m) => m.files.every((f) => names.includes(f) || f in paths)).map((m) => m.id))
++  modelInventoryAtom.set({ status: 'loading', files: [] })
++  installedAtom.set(null)
++  missingBuiltinAtom.set({})
++  const [inventory, [prefsResult, pathsResult]] = await Promise.all([
++    readModelInventory(api),
++    Promise.allSettled([readUserJson<ModelPrefs | null>(FILE, null), loadModelPaths()]),
++  ])
++  if (prefsResult.status === 'fulfilled' && prefsResult.value) modelPrefsAtom.set(prefsResult.value)
++  const paths = pathsResult.status === 'fulfilled' ? pathsResult.value : {}
++  const names = inventory.files.filter((file) => file.folder === 'diffusion_models').map((file) => file.name)
++  // The server's model-path map is verified separately; never infer checkpoint/architecture aliases here.
++  const present = (file: string) => names.some((name) => modelFileMatches(file, name)) || (Object.hasOwn(paths, file) && typeof paths[file] === 'string' && !!paths[file].trim())
++  const verifiedMissing = pathsResult.status === 'fulfilled' && !inventory.failedFolders?.includes('diffusion_models')
++  const builtin = [...IMAGE_MODELS, ...VIDEO_MODELS]
++  missingBuiltinAtom.set(Object.fromEntries(builtin.map((m) => [m.id, verifiedMissing ? m.files.filter((file) => !present(file)) : []])))
++  installedAtom.set(builtin.filter((m) => m.files.every(present)).map((m) => m.id))
++  const errors = [inventory.error,
++    prefsResult.status === 'rejected' ? 'Model preferences: ' + String(prefsResult.reason) : undefined,
++    pathsResult.status === 'rejected' ? 'Model paths: ' + String(pathsResult.reason) : undefined,
++  ].filter((error): error is string => !!error)
++  modelInventoryAtom.set(errors.length ? { ...inventory, status: 'error', error: errors.join('; ') } : inventory)
 +  await loadWorkflowCatalog()
  }
  
  export async function saveModelPrefs(prefs: ModelPrefs) {
-@@ -94,19 +113,39 @@
+@@ -94,23 +134,45 @@
    await writeUserJson(FILE, prefs)
  }
  
 +/** All menu choices, including unavailable workflows with actionable missing items. */
 +export function modelCandidates(video: boolean): ModelDef[] {
 +  return [
-+    ...(video ? VIDEO_MODELS : IMAGE_MODELS).map((m) => ({ ...m, available: isInstalled(m.id), missing: isInstalled(m.id) ? [] : missingBuiltinAtom.get()[m.id] ?? m.files })),
++    ...(video ? VIDEO_MODELS : IMAGE_MODELS).map((m) => ({ ...m, available: isInstalled(m.id), missing: isInstalled(m.id) ? [] : missingBuiltinAtom.get()[m.id] ?? (modelInventoryAtom.get().status === 'ready' ? m.files : []) })),
 +    ...customModels().filter((m) => !!m.video === video),
 +  ]
 +}
@@ -3347,7 +3424,25 @@
 +  if (id.startsWith('custom:')) return false
    const installed = installedAtom.get()
    const def = [...IMAGE_MODELS, ...VIDEO_MODELS].find((m) => m.id === id)
-   if (cloudMode() || !installed || !def) return true
+-  if (cloudMode() || !installed || !def) return true
+-  const here = installed.includes(id)
++  if (!def) return false
++  // Cloud workflow availability is server-owned, not a claim about local model files.
++  if (cloudMode()) return true
++  const here = installed?.includes(id) ?? false
+   if (!lanMode() || runOn === 'local') return here
+   const lan = lanHas(def.files, runOn)
+   return runOn === 'auto' ? here || lan : lan
+--- /dev/null
++++ b/src/skillSearch.ts
+@@ -0,0 +1,7 @@
++export interface SearchableSkill { name: string; description?: string }
++
++/** Preserve native catalogue order, identity and completeness for every caller. */
++export function filterSkills<T extends SearchableSkill>(skills: readonly T[], query: string): T[] {
++  const search = query.trim().toLowerCase()
++  return skills.filter(skill => !search || skill.name.toLowerCase().includes(search) || (skill.description ?? '').toLowerCase().includes(search))
++}
 --- a/src/styles/canvas.css
 +++ b/src/styles/canvas.css
 @@ -66,6 +66,37 @@
@@ -3800,7 +3895,7 @@
  import { imageUrl } from '../comfy'
  import { VIDEO_RATIOS } from '../genOptions'
  import { errorText } from '../jobs'
-@@ -26,8 +26,10 @@
+@@ -26,8 +26,12 @@
  import { t } from '../i18n'
  import { uuid } from '../id'
  import { isEnter } from './keys'
@@ -3808,12 +3903,14 @@
 -const MODES: [AgentMode, string, keyof typeof Icons][] = [['agent', 'Agent', 'agent'], ['image', t('composer.image'), 'genImage'], ['video', t('common.video'), 'genVideo']]
 +import { composeTurnContext } from '../turnPolicy'
 +import { turnPolicyAtom } from '../turnPolicyState'
++import { SkillChoices } from './SkillChoices'
++import './skill-choices.css'
 +
 +const MODES: [AgentMode, string, keyof typeof Icons][] = [['agent', t('composer.chat'), 'agent'], ['image', t('composer.image'), 'genImage'], ['video', t('common.video'), 'genVideo']]
  const REVIEW_PROMPT = t('composer.canvasReviewUseGetCanvas')
  const SKILL_PROMPT = t('composer.turnTheApproachCompletedIn')
  
-@@ -84,6 +86,11 @@
+@@ -84,6 +88,12 @@
    const [hidden, setHidden] = useState<TLShapeId[]>([])
    const [drop, setDrop] = useState(false)
    const each = useEach()
@@ -3822,10 +3919,11 @@
 +  const [nativeSkills, setNativeSkills] = useState<DshNativeSkill[]>([])
 +  const [nativeSkillsError, setNativeSkillsError] = useState('')
 +  const [nativeSkillsLoading, setNativeSkillsLoading] = useState(false)
++  const [nativeSkillQuery, setNativeSkillQuery] = useState('')
  
    const shown = selected.filter((s) => !hidden.includes(s.id))
    const refs = [...shown, ...extra.map((id) => editor.getShape(id)).filter((s): s is RefShape => !!s && isRefShape(s) && !shown.some((x) => x.id === s.id))]
-@@ -91,8 +98,18 @@
+@@ -91,8 +101,18 @@
    const at = /(?:^|\s)@(\S*)$/.exec(draft)
  
    useEffect(() => {
@@ -3846,7 +3944,7 @@
  
    useEffect(() => {
      setHidden((h) => h.filter((id) => selected.some((s) => s.id === id)))
-@@ -107,6 +124,7 @@
+@@ -107,6 +127,7 @@
      if (selected.some((s) => s.id === id)) setHidden((h) => [...h, id])
    }
    const useSkill = (s: Skill) => { skillAtom.set(s); setMenu(null); if (slash) draftAtom.set('') }
@@ -3854,7 +3952,7 @@
  
    const fail = (e: unknown) => onError(errorText(e))
    const upload = (files: FileList | null) => uploadRefs(editor, Array.from(files ?? [])).catch(fail)
-@@ -124,15 +142,17 @@
+@@ -124,7 +145,7 @@
      const targets = refs.length > 1 ? each.targets(refs) : []
      each.reset()
      void (mode === 'agent'
@@ -3863,9 +3961,7 @@
        : generateDirect(editor, text, eachRuns(refs, targets, () => text), mode === 'video', onError)).catch(fail)
    }
  
-   const filtered = slash ? skills.filter((s) => s.name.includes(slash[1])) : skills
-+  const nativeFiltered = slash ? nativeSkills.filter((s) => s.name.toLowerCase().includes(slash[1].toLowerCase())) : nativeSkills
-   const mentions = at ? images.filter((s) => imageName(editor, s).toLowerCase().includes(at[1].toLowerCase())).slice(0, 8) : []
+@@ -133,6 +154,7 @@
    const kitMentions = at ? library.filter((k) => k.name.toLowerCase().includes(at[1].toLowerCase()) && !kits.some((x) => x.id === k.id)).slice(0, 8) : []
    const clearAt = () => draftAtom.set(draft.slice(0, at!.index) + (at!.index ? ' ' : ''))
    const modeInfo = MODES.find(([m]) => m === mode)!
@@ -3873,25 +3969,22 @@
  
    return (
      <div
-@@ -142,13 +162,19 @@
+@@ -142,13 +164,15 @@
        onDragLeave={() => setDrop(false)}
        onDrop={(e) => { setDrop(false); const files = imageFiles(e.dataTransfer); if (files.length) { e.preventDefault(); void uploadRefs(editor, files).catch(fail) } }}
      >
 -      {(slash && filtered.length > 0) && (
-+      {(slash && (dshMode ? nativeFiltered.length : filtered.length) > 0) && (
-         <div className="ca-menu ca-composer__suggest">
+-        <div className="ca-menu ca-composer__suggest">
 -          {filtered.slice(0, 8).map((s) => (
 -            <button key={s.id} type="button" className="ca-menu__item" onClick={() => useSkill(s)}>
 -              <span className="ca-icon">{Icons.skill}</span><span className="ca-menu__grow">{s.name}</span>
 -            </button>
 -          ))}
++      {(slash && (dshMode || filtered.length > 0)) && (
++        <div className={`ca-menu ca-composer__suggest${dshMode ? ' ca-native-suggest' : ''}`}>
 +          {dshMode
-+            ? nativeFiltered.slice(0, 8).map((s) => (
-+              <button key={s.name} type="button" className="ca-menu__item" onClick={() => useNativeSkill(s)}>
-+                <span className="ca-icon">{Icons.skill}</span><span className="ca-menu__grow">{s.name}</span><span className="ca-menu__key">原生</span>
-+              </button>
-+            ))
-+            : filtered.slice(0, 8).map((s) => (
++            ? <SkillChoices skills={nativeSkills} query={slash[1]} loading={nativeSkillsLoading} error={nativeSkillsError} onPick={useNativeSkill} icon={Icons.skill} />
++            : filtered.map((s) => (
 +              <button key={s.id} type="button" className="ca-menu__item" onClick={() => useSkill(s)}>
 +                <span className="ca-icon">{Icons.skill}</span><span className="ca-menu__grow">{s.name}</span>
 +              </button>
@@ -3899,7 +3992,7 @@
          </div>
        )}
        {(mentions.length > 0 || kitMentions.length > 0) && (
-@@ -195,6 +221,7 @@
+@@ -195,6 +219,7 @@
            ))}
          </div>
        )}
@@ -3907,7 +4000,7 @@
        <textarea
          className="ca-composer__input"
          value={draft}
-@@ -209,6 +236,31 @@
+@@ -209,6 +234,31 @@
            }
          }}
        />
@@ -3939,28 +4032,27 @@
        <div className="ca-composer__foot">
          <input ref={file} type="file" accept={FILE_ACCEPT} multiple hidden onChange={(e) => { void upload(e.target.files); e.target.value = '' }} />
          <Popover
-@@ -254,7 +306,19 @@
+@@ -243,7 +293,7 @@
+             </div>
+           )}
+           {menu === 'skills' && (
+-            <div className="ca-menu ca-skills">
++            <div className={`ca-menu ca-skills${dshMode ? ' ca-native-skill-menu' : ''}`}>
+               <button type="button" className="ca-menu__item" onClick={() => setMenu('create')}>
+                 <span className="ca-icon">{Icons.plus}</span><span className="ca-menu__grow">{t('composer.skillCreator')}</span>
+               </button>
+@@ -254,7 +304,9 @@
                  <span className="ca-icon">{Icons.files}</span><span className="ca-menu__grow">{t('composer.manageSkills')}</span>
                </button>
                <div className="ca-menu__sep" />
 -              {skills.map((s) => (
 +              {dshMode ? (
-+                <>
-+                  <div className="ca-gen__label">DSH 原生技能{nativeSkills.length ? ` · ${nativeSkills.length}` : ''}<span className="ca-menu__key">dsh-native</span></div>
-+                  {nativeSkillsLoading && <div className="ca-menu__empty">正在读取项目原生技能…</div>}
-+                  {nativeSkillsError && <div className="ca-menu__empty" role="alert">无法读取原生技能：{nativeSkillsError}</div>}
-+                  {!nativeSkillsLoading && !nativeSkillsError && nativeSkills.length === 0 && <div className="ca-menu__empty">项目未暴露原生技能。</div>}
-+                  {nativeSkills.map((s) => (
-+                    <button key={s.name} type="button" className="ca-menu__item" title={s.description} onClick={() => useNativeSkill(s)}>
-+                      <span className="ca-menu__grow">{s.name}</span><span className="ca-menu__key">原生</span>
-+                    </button>
-+                  ))}
-+                </>
++                <SkillChoices skills={nativeSkills} query={nativeSkillQuery} onQueryChange={setNativeSkillQuery} loading={nativeSkillsLoading} error={nativeSkillsError} onPick={useNativeSkill} />
 +              ) : skills.map((s) => (
                  <button key={s.id} type="button" className="ca-menu__item" title={s.instructions} onClick={() => useSkill(s)}>
                    <span className="ca-menu__grow">{s.name}</span>
                    {s.custom && <span className="ca-menu__key">{t('composer.personal')}</span>}
-@@ -281,35 +345,17 @@
+@@ -281,35 +333,17 @@
              </div>
            )}
          </Popover>
@@ -4103,16 +4195,22 @@
          </button>
 --- a/src/ui/GenSettings.tsx
 +++ b/src/ui/GenSettings.tsx
-@@ -5,7 +5,7 @@
+@@ -5,12 +5,13 @@
  import { defaultTarget } from '../comfy'
  import { DURATIONS, QUALITIES, RATIOS, RESOLUTIONS, SHOTS, STYLES, VIDEO_RATIOS, VIDEO_RESOLUTIONS } from '../genOptions'
  import { instancesAtom, instanceStatusAtom, targetOptions } from '../instances'
 -import { isInstalled, type ModelDef } from '../models'
-+import { isInstalled, isVideo, modelCandidates, modelOf, type ModelDef } from '../models'
++import { isInstalled, isVideo, loadModels, modelCandidates, modelInventoryAtom, modelOf, type ModelDef } from '../models'
  import type { GeneratorShape } from '../shapes/GeneratorShape'
  import { Chips } from './Chips'
  import { t } from '../i18n'
-@@ -34,7 +34,9 @@
+ import { Icons } from './icons'
+ import { Popover } from './Popover'
++import { ModelPickerMenu } from './ModelPickerMenu'
+ 
+ const COUNTS = [1, 2, 3, 4]
+ const RES_LABELS: Record<string, string> = { '1K': '1K', '2K': '2K', custom: t('common.custom') }
+@@ -34,7 +35,9 @@
  }
  
  export function settingsSummary(p: GeneratorShape['props'], video: boolean) {
@@ -4123,7 +4221,7 @@
    const size = p.resolution === 'custom' ? `${p.cw}×${p.ch}` : `${p.resolution} · ${p.ratio}`
    return t('genSettings.summary', size, p.count, p.transparent ? t('genSettings.transparent') : '')
  }
-@@ -43,9 +45,10 @@
+@@ -43,9 +46,10 @@
  
  export function SettingsPill({ p, video, quality, update }: { p: GeneratorShape['props']; video: boolean; quality: boolean; update: Update }) {
    const [open, setOpen] = useState(false)
@@ -4135,28 +4233,43 @@
      )}>
        <GenSettings p={p} video={video} quality={quality} update={update} />
      </Popover>
-@@ -54,6 +57,7 @@
+@@ -54,20 +58,25 @@
  
  export function ModelPill({ models, model, runOn, onPick }: { models: ModelDef[]; model: ModelDef; runOn?: string; onPick: (id: string) => void }) {
    const [open, setOpen] = useState(false)
-+  const candidates = useValue('generation workflow candidates', () => [...new Map([...models, ...modelCandidates(isVideo(model.id))].map(m => [m.id, m])).values()].sort((a, b) => Number(b.available === true) - Number(a.available === true)), [models, model.id, runOn])
++  const [refreshing, setRefreshing] = useState(false)
++  const [refreshError, setRefreshError] = useState('')
++  const inventory = useValue(modelInventoryAtom)
++  const candidates = useValue('generation workflow candidates', () => [...new Map([...models, ...modelCandidates(isVideo(model.id))].map(m => [m.id, m])).values()].sort((a, b) => Number(isInstalled(b.id, runOn)) - Number(isInstalled(a.id, runOn))), [models, model.id, runOn])
++  const installed = isInstalled(model.id, runOn)
++  const refresh = async () => {
++    if (refreshing) return
++    setRefreshing(true); setRefreshError('')
++    try { await loadModels() }
++    catch (cause) { setRefreshError(cause instanceof Error ? cause.message : String(cause)) }
++    finally { setRefreshing(false) }
++  }
    return (
      <Popover open={open} onOpenChange={setOpen} side="top" align="end" trigger={({ open: o, toggle }) => (
-       <button type="button" className="ca-gen__pill" data-open={o || undefined} onClick={toggle}>
-@@ -61,9 +65,9 @@
+-      <button type="button" className="ca-gen__pill" data-open={o || undefined} onClick={toggle}>
+-        <span className="ca-gen__pilltext">{model.label}</span>{!isInstalled(model.id, runOn) && <span className="ca-model__tag">{t('modelPrefs.notInstalled')}</span>}<span className="ca-gen__chev">{Icons.chevron}</span>
++      <button type="button" className="ca-gen__pill ca-model-picker-trigger" data-open={o || undefined} title={model.label} aria-label="选择模型与工作流" onClick={toggle}>
++        <span className="ca-gen__pilltext">{model.label}</span>{!installed && <span className="ca-model__tag">{inventory.status === 'ready' ? '未就绪' : '待检测'}</span>}<span className="ca-gen__chev">{Icons.chevron}</span>
        </button>
      )}>
-       <div className="ca-menu ca-models">
+-      <div className="ca-menu ca-models">
 -        {models.map((m) => (
 -          <button key={m.id} type="button" className="ca-menu__item" onClick={() => { setOpen(false); onPick(m.id) }}>
 -            <span className="ca-menu__grow ca-model"><span>{m.label}{(m.refs || m.control) && <span className="ca-model__tag">{m.refs ? t('genPanel.tagReferences') : t('genPanel.tagStructure')}</span>}</span><span className="ca-model__desc">{m.desc}</span></span>
-+        {candidates.map((m) => (
-+          <button key={m.id} type="button" className="ca-menu__item" disabled={!isInstalled(m.id, runOn)} title={m.missing?.join('\n') || m.desc} onClick={() => { setOpen(false); onPick(m.id) }}>
-+            <span className="ca-menu__grow ca-model"><span>{m.label}{(m.refs || m.control) && <span className="ca-model__tag">{m.refs ? t('genPanel.tagReferences') : t('genPanel.tagStructure')}</span>}</span><span className="ca-model__desc">{!isInstalled(m.id, runOn) ? `${t('modelPrefs.notInstalled')}${m.missing?.length ? ' · ' + m.missing.join(', ') : ''}` : m.desc}</span></span>
-             {m.id === model.id && <span className="ca-icon">{Icons.check}</span>}
-           </button>
-         ))}
-@@ -98,13 +102,17 @@
+-            {m.id === model.id && <span className="ca-icon">{Icons.check}</span>}
+-          </button>
+-        ))}
+-      </div>
++      <ModelPickerMenu models={candidates} selected={model.id} video={isVideo(model.id)} inventory={refreshError ? {...inventory,status:'error',error:refreshError} : inventory} available={id => isInstalled(id, runOn)} refreshing={refreshing} onRefresh={() => void refresh()} onPick={id => { setOpen(false); onPick(id) }} />
+     </Popover>
+   )
+ }
+@@ -98,13 +107,17 @@
  }
  
  export function GenSettings({ p, video, quality, update }: { p: GeneratorShape['props']; video: boolean; quality: boolean; update: Update }) {
@@ -4176,7 +4289,7 @@
            {p.resolution === 'custom' && (
              <div className="ca-style__row">
                <Dim label="W" value={p.cw} onCommit={(cw) => update({ cw })} />
-@@ -113,7 +121,7 @@
+@@ -113,7 +126,7 @@
            )}
          </>
        )}
@@ -4185,7 +4298,7 @@
          <>
            <div className="ca-gen__label">{t('genSettings.aspectRatio')}</div>
            <div className="ca-gen__ratios">
-@@ -126,7 +134,7 @@
+@@ -126,7 +139,7 @@
            </div>
          </>
        )}
@@ -4194,6 +4307,69 @@
          <>
            <div className="ca-gen__label">{t('genSettings.resolution')}</div>
            <Chips value={VIDEO_RESOLUTIONS.includes(p.resolution) ? p.resolution : VIDEO_RESOLUTIONS[0]} options={VIDEO_RESOLUTIONS.map((r) => [r, r] as [string, string])} onPick={(r) => update({ resolution: r })} gen />
+--- /dev/null
++++ b/src/ui/ModelPickerMenu.css
+@@ -0,0 +1,28 @@
++.ca-model-picker { width: min(354px, calc(100vw - 32px)); max-height: min(560px, calc(100dvh - 96px)); display:flex; flex-direction:column; gap:10px; padding:12px; box-sizing:border-box; color:var(--ca-text); background:var(--ca-float); font:12px/1.45 var(--ca-font); }
++.ca-model-picker__head { display:flex; align-items:center; justify-content:space-between; gap:10px; }
++.ca-model-picker__head > div { display:grid; gap:3px; min-width:0; }
++.ca-model-picker__head strong { font-size:13px; font-weight:600; }
++.ca-model-picker__head > div > span { color:color-mix(in srgb,var(--ca-text) 62%,var(--ca-float)); font-size:11px; }
++.ca-model-picker__refresh { display:grid; place-items:center; width:28px; height:28px; padding:5px; border:0; border-radius:6px; background:none; color:inherit; cursor:pointer; }
++.ca-model-picker__refresh:hover { background:var(--ca-hover); }
++.ca-model-picker__search { box-sizing:border-box; width:100%; height:32px; padding:0 9px; border:1px solid var(--ca-border); border-radius:7px; background:var(--ca-field); color:inherit; font:inherit; outline:none; }
++.ca-model-picker__search:focus { border-color:var(--ca-blue); }
++.ca-model-picker__body { overflow-y:auto; min-height:0; overscroll-behavior:contain; }
++.ca-model-picker__section-title { display:flex; justify-content:space-between; align-items:center; padding:3px 5px 7px; font-size:11px; font-weight:500; color:color-mix(in srgb,var(--ca-text) 68%,var(--ca-float)); }
++.ca-model-picker__section-title span,.ca-model-picker summary span { font-size:11px; font-weight:400; opacity:.65; margin-left:5px; }
++.ca-model-picker__choice { display:flex; align-items:center; justify-content:space-between; gap:8px; width:100%; min-height:48px; padding:9px 8px; border:0; border-radius:7px; background:none; color:inherit; font:inherit; text-align:left; cursor:pointer; }
++.ca-model-picker__choice:hover:not(:disabled) { background:var(--ca-hover); }
++.ca-model-picker__choice:disabled { cursor:default; opacity:.65; }
++.ca-model-picker__text { display:grid; gap:3px; min-width:0; }
++.ca-model-picker__name { display:flex; align-items:center; flex-wrap:wrap; gap:5px; font-weight:500; }
++.ca-model-picker__name small { font-size:10px; font-weight:400; padding:1px 4px; border-radius:3px; background:var(--ca-field); color:color-mix(in srgb,var(--ca-text) 65%,var(--ca-float)); }
++.ca-model-picker__description { font-size:11px; font-weight:400; color:color-mix(in srgb,var(--ca-text) 62%,var(--ca-float)); overflow-wrap:anywhere; }
++.ca-model-picker details { margin-top:8px; border-top:1px solid var(--ca-border); padding-top:10px; }
++.ca-model-picker summary { cursor:pointer; font-size:12px; font-weight:500; padding:0 5px; }
++.ca-model-picker details > p { margin:7px 5px; font-size:11px; line-height:1.5; color:color-mix(in srgb,var(--ca-text) 62%,var(--ca-float)); }
++.ca-model-picker__file { display:flex; align-items:flex-start; gap:8px; padding:7px 5px; border-bottom:1px solid var(--ca-border); }
++.ca-model-picker__file > span { flex:1; min-width:0; overflow-wrap:anywhere; font-size:11px; }
++.ca-model-picker__file > small { flex:none; font-size:10px; color:color-mix(in srgb,var(--ca-text) 60%,var(--ca-float)); }
++.ca-model-picker__empty,.ca-model-picker__notice { margin:5px; font-size:11px; color:color-mix(in srgb,var(--ca-text) 65%,var(--ca-float)); }
++.ca-model-picker__notice { padding:7px; border-radius:5px; background:var(--ca-field); }
++.ca-model-picker button:focus-visible,.ca-model-picker summary:focus-visible { outline:2px solid var(--ca-blue); outline-offset:1px; }
+--- /dev/null
++++ b/src/ui/ModelPickerMenu.tsx
+@@ -0,0 +1,29 @@
++import {useState} from 'react'
++import type {ModelDef} from '../models'
++import {groupModelChoices} from '../modelChoices'
++import {Icons} from './icons'
++import './ModelPickerMenu.css'
++
++interface InventoryView {status:'loading'|'ready'|'error';files:{name:string;folder:string}[];error?:string}
++interface Props {models:ModelDef[];selected:string;video:boolean;inventory:InventoryView;available:(id:string)=>boolean;refreshing:boolean;onRefresh:()=>void;onPick:(id:string)=>void}
++export function ModelPickerMenu({models,selected,video,inventory,available,refreshing,onRefresh,onPick}:Props) {
++ const [query,setQuery]=useState('')
++ const groups=groupModelChoices(models,available,query)
++ const needle=query.trim().normalize('NFKC').toLocaleLowerCase()
++ const files=inventory.files.filter(file=>!needle||(file.folder+' '+file.name).normalize('NFKC').toLocaleLowerCase().includes(needle))
++ const choices=(rows:ModelDef[],enabled:boolean)=>rows.map(model=><button key={model.id} type="button" className="ca-model-picker__choice" disabled={!enabled} title={enabled?model.desc:model.missing?.join('\n')||'当前文件或工作流条件未满足'} onClick={()=>enabled&&onPick(model.id)}>
++  <span className="ca-model-picker__text"><span className="ca-model-picker__name">{model.label}{(model.refs||model.control)&&<small>{model.refs?'参考图':'结构参考'}</small>}</span><span className="ca-model-picker__description">{enabled?model.desc:'预置模板 · 当前未就绪'}</span></span>{model.id===selected&&<span className="ca-icon" aria-label="当前选择">{Icons.check}</span>}
++ </button>)
++ return <div className="ca-model-picker" role="group" aria-label={video?'选择视频模型与工作流':'选择图像模型与工作流'}>
++  <div className="ca-model-picker__head"><div><strong>{video?'视频模型':'图像模型'}</strong><span>{inventory.status==='ready'?'ComfyUI 已检测 '+inventory.files.length+' 个文件项':inventory.status==='error'?'模型目录待确认':'正在读取 ComfyUI 模型…'}</span></div><button type="button" className="ca-model-picker__refresh" disabled={refreshing||inventory.status==='loading'} aria-label="重新检测模型库存" title="重新检测模型库存" onClick={onRefresh}><span className="ca-icon" aria-hidden="true">{Icons.rotate}</span></button></div>
++  <input className="ca-model-picker__search" aria-label="搜索模型或文件" placeholder="搜索模型、文件名…" value={query} onChange={e=>setQuery(e.target.value)} onKeyDown={e=>e.stopPropagation()} />
++  <div className="ca-model-picker__body">
++   {inventory.status==='error'&&<p className="ca-model-picker__notice" role="status" title={inventory.error}>模型目录读取未完成，请重新检测。{inventory.files.length>0&&' 下方仅显示已确认文件。'}</p>}
++   <div className="ca-model-picker__section-title">可运行工作流 <span>{groups.available.length}</span></div>
++   {choices(groups.available,true)}
++   {groups.available.length===0&&<p className="ca-model-picker__empty">{needle?'没有匹配的可运行工作流。':'当前模型文件尚无匹配的可运行工作流。'}</p>}
++   <details className="ca-model-picker__files" open><summary>ComfyUI 模型文件 <span>{files.length}</span></summary><p>这是本机文件库存；文件已检测不等同于工作流已接入，可直接使用的选项在上方。</p>{files.map(file=><div className="ca-model-picker__file" key={file.folder+':'+file.name} title={file.folder+'/'+file.name}><span>{file.name}</span><small>{file.folder==='checkpoints'?'Checkpoint':'Diffusion'}</small></div>)}{files.length===0&&<p>{needle?'没有匹配文件。':'尚未取得模型文件目录。'}</p>}</details>
++   {groups.unavailable.length>0&&<details className="ca-model-picker__templates"><summary>其它预置模板 <span>{groups.unavailable.length}</span></summary>{choices(groups.unavailable,false)}</details>}
++  </div>
++ </div>
++}
 --- /dev/null
 +++ b/src/ui/NativeSessionControls.css
 @@ -0,0 +1,46 @@
@@ -4579,6 +4755,48 @@
 +  )
 +}
 --- /dev/null
++++ b/src/ui/SkillChoices.tsx
+@@ -0,0 +1,39 @@
++import type { ReactNode } from 'react'
++import { filterSkills, type SearchableSkill } from '../skillSearch'
++
++export function SkillChoices<T extends SearchableSkill>({ skills, query, loading, error, onPick, onQueryChange, icon }: {
++  skills: readonly T[]
++  query: string
++  loading: boolean
++  error: string
++  onPick: (skill: T) => void
++  onQueryChange?: (query: string) => void
++  icon?: ReactNode
++}) {
++  const filtered = filterSkills(skills, query)
++  return (
++    <section className="ca-native-skills" data-source="dsh-native" aria-label="DSH 原生技能" aria-busy={loading || undefined}>
++      <div className="ca-native-skills__intro">
++        <div className="ca-native-skills__head"><strong>DSH 原生技能</strong><span>dsh-native</span></div>
++        {onQueryChange && (
++          <input type="search" className="ca-native-skills__search" aria-label="搜索 DSH 原生技能" placeholder="搜索名称或说明，如 H3 / 提示词" value={query} onChange={event => onQueryChange(event.target.value)} />
++        )}
++        <div className="ca-native-skills__count" data-skill-count={filtered.length} role="status" aria-live="polite">
++          {query.trim() ? `匹配 ${filtered.length} 项 / 全部 ${skills.length} 项` : `全部 ${skills.length} 项`}
++        </div>
++      </div>
++      <div className="ca-native-skills__results">
++        {loading ? <div className="ca-menu__empty" data-skill-status="loading" role="status">正在读取项目原生技能…</div>
++          : error ? <div className="ca-menu__empty" data-skill-status="error" role="alert">读取原生技能失败：{error}</div>
++          : filtered.length === 0 ? <div className="ca-menu__empty" data-skill-status="empty">{query.trim() ? '没有匹配的原生技能，请尝试名称或说明中的其他词。' : '项目未暴露原生技能。'}</div>
++          : filtered.map(skill => (
++            <button key={skill.name} type="button" className="ca-menu__item ca-native-skills__item" data-native-skill={skill.name} title={skill.description ? `${skill.name}\n${skill.description}` : skill.name} onClick={() => onPick(skill)}>
++              {icon && <span className="ca-icon">{icon}</span>}
++              <span className="ca-native-skills__text"><span className="ca-native-skills__name">{skill.name}</span><span className="ca-native-skills__description">{skill.description || '未提供说明'}</span></span>
++              <span className="ca-menu__key">原生</span>
++            </button>
++          ))}
++      </div>
++    </section>
++  )
++}
+--- /dev/null
 +++ b/src/ui/WorkbenchBar.css
 @@ -0,0 +1,35 @@
 +.cc-agent-settings { width: min(580px, calc(100vw - 32px)); }
@@ -4702,6 +4920,31 @@
 +    </div>}
 +  </section>
 +}
+--- /dev/null
++++ b/src/ui/skill-choices.css
+@@ -0,0 +1,22 @@
++/* Native catalogue only: never alter shared menus or composer toolbars. */
++.ca-native-skills { min-width: 0; width: 100%; }
++.ca-native-skills__intro { position: sticky; top: -4px; z-index: 1; padding: 6px 8px 5px; background: var(--ca-float); }
++.ca-native-skills__head { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 12px; line-height: 18px; }
++.ca-native-skills__head strong { font-weight: 600; }
++.ca-native-skills__head > span, .ca-native-skills__count { color: color-mix(in srgb, var(--ca-text) 65%, var(--ca-float)); font-size: 11px; }
++.ca-native-skills__search { display: block; box-sizing: border-box; width: 100%; min-width: 0; height: 32px; margin-top: 6px; padding: 4px 8px; border: 1px solid var(--ca-border); border-radius: 6px; background: var(--ca-field); color: var(--ca-text); font: inherit; }
++.ca-native-skills__search::placeholder { color: var(--ca-muted); }
++.ca-native-skills__search:focus-visible, .ca-native-skills__item:focus-visible { outline: 2px solid var(--ca-blue); outline-offset: -2px; }
++.ca-native-skills__count { margin-top: 3px; line-height: 18px; font-variant-numeric: tabular-nums; }
++.ca-native-skills__results { display: flex; flex-direction: column; max-height: 280px; overflow-y: auto; overscroll-behavior: contain; }
++.ca-native-skills .ca-native-skills__item { box-sizing: border-box; width: 100%; height: auto; min-height: 48px; padding: 6px 8px; }
++.ca-native-skills__text { display: flex; flex: 1; flex-direction: column; min-width: 0; gap: 1px; }
++.ca-native-skills__name, .ca-native-skills__description { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
++.ca-native-skills__name { font-size: 12px; line-height: 18px; }
++.ca-native-skills__description { color: var(--ca-muted); font-size: 11px; line-height: 16px; }
++.ca-native-skills .ca-menu__key { flex: none; padding-left: 4px; font-size: 11px; }
++.ca-native-skills .ca-menu__empty { padding: 10px 8px; white-space: normal; overflow-wrap: anywhere; }
++.ca-native-skills [data-skill-status="error"] { color: var(--ca-error-text); }
++.ca-native-suggest .ca-native-skills__results { max-height: none; overflow: visible; }
++.ca-menu.ca-native-skill-menu { width: min(380px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); overflow: hidden; }
++.ca-native-skill-menu .ca-native-skills__results { max-height: clamp(64px, calc(100dvh - 232px), 280px); }
 --- a/src/videoGraphs.ts
 +++ b/src/videoGraphs.ts
 @@ -6,8 +6,8 @@
@@ -5930,6 +6173,241 @@
 + assert.equal(p.agent,'选择智能体');assert.equal(p.model,'默认模型')
 +})
 --- /dev/null
++++ b/tests/model-choices.test.ts
+@@ -0,0 +1,13 @@
++import test from 'node:test'
++import assert from 'node:assert/strict'
++import { groupModelChoices } from '../src/modelChoices.ts'
++const entries=[{id:'qwen',label:'Qwen Image 2.1',desc:'中文图片',files:['qwen.safetensors']},{id:'missing',label:'Flux template',desc:'模板',files:['flux.safetensors']}]
++test('runnable workflow choices stay separate from unavailable templates',()=>{
++ const p=groupModelChoices(entries,id=>id==='qwen','')
++ assert.deepEqual(p.available.map(m=>m.id),['qwen']);assert.deepEqual(p.unavailable.map(m=>m.id),['missing'])
++})
++test('search matches a model label description or actual required filename',()=>{
++ assert.equal(groupModelChoices(entries,()=>true,'中文').available.length,1)
++ assert.equal(groupModelChoices(entries,()=>true,'QWEN.SAFETENSORS').available[0].id,'qwen')
++ assert.equal(groupModelChoices(entries,()=>true,'unknown').available.length,0)
++})
+--- /dev/null
++++ b/tests/model-inventory.test.mjs
+@@ -0,0 +1,174 @@
++import assert from 'node:assert/strict'
++import { readFile } from 'node:fs/promises'
++import { stripTypeScriptTypes } from 'node:module'
++import test from 'node:test'
++
++const source = await readFile(new URL('../src/modelInventory.ts', import.meta.url), 'utf8')
++const inventory = await import('data:text/javascript;base64,' + Buffer.from(stripTypeScriptTypes(source, { mode: 'transform' })).toString('base64'))
++
++const response = (value, status = 200) => ({ ok: status >= 200 && status < 300, status, json: async () => value })
++
++test('inventory reports both actual folders, normalizes Windows separators and preserves folder identity', async () => {
++  const requests = []
++  const snapshot = await inventory.readModelInventory(async (path) => {
++    requests.push(path)
++    return response(path.endsWith('/diffusion_models')
++      ? ['family\\anima_aestheticV11.safetensors', 'family/anima_aestheticV11.safetensors', 'qwen_image_2.1_int8_convrot.safetensors']
++      : ['anima_aestheticV11.safetensors', 'ChenkinNoob-XL-V0.5.safetensors'])
++  })
++  assert.deepEqual(requests, ['/models/diffusion_models', '/models/checkpoints'])
++  assert.deepEqual(snapshot, { status: 'ready', files: [
++    { name: 'family/anima_aestheticV11.safetensors', folder: 'diffusion_models' },
++    { name: 'qwen_image_2.1_int8_convrot.safetensors', folder: 'diffusion_models' },
++    { name: 'anima_aestheticV11.safetensors', folder: 'checkpoints' },
++    { name: 'ChenkinNoob-XL-V0.5.safetensors', folder: 'checkpoints' },
++  ] })
++})
++
++test('failed or malformed folder reads stay error with only currently verified files', async () => {
++  const failures = [
++    async () => response([], 503),
++    async () => { throw new Error('offline') },
++    async () => response({ files: ['unverified.safetensors'] }),
++    async () => response(['good.safetensors', null]),
++    async () => response(['']),
++    async () => ({ ok: true, status: 200, json: async () => { throw new Error('bad JSON') } }),
++  ]
++  for (const fail of failures) {
++    const snapshot = await inventory.readModelInventory(path => path.endsWith('/diffusion_models') ? fail() : Promise.resolve(response(['ChenkinNoob-XL-V0.5.safetensors'])))
++    assert.equal(snapshot.status, 'error')
++    assert.match(snapshot.error, /diffusion_models/)
++    assert.deepEqual(snapshot.files, [{ name: 'ChenkinNoob-XL-V0.5.safetensors', folder: 'checkpoints' }])
++  }
++  assert.deepEqual(await inventory.readModelInventory(async () => response([])), { status: 'ready', files: [] })
++})
++
++test('model matching is separator-aware and leaf-exact without architecture aliases or near-name matches', () => {
++  const matches = inventory.modelFileMatches
++  assert.equal(matches('qwen_image_2.1_int8_convrot.safetensors', 'Qwen\\qwen_image_2.1_int8_convrot.safetensors'), true)
++  assert.equal(matches('Qwen/qwen_image_2.1_int8_convrot.safetensors', 'Qwen\\qwen_image_2.1_int8_convrot.safetensors'), true)
++  assert.equal(matches('Qwen/qwen_image_2.1_int8_convrot.safetensors', 'Other/qwen_image_2.1_int8_convrot.safetensors'), false)
++  assert.equal(matches('qwen_image_2.1_int8_convrot.safetensors', 'qwen_image_2.1_turbo_int8_convrot.safetensors'), false)
++  assert.equal(matches('minimax_h3_fl2va_pruned_int8_convrot.safetensors', 'minimax_h3_ref2va_pruned_int8_convrot.safetensors'), false)
++  assert.equal(matches('anima_aestheticV11.safetensors', 'anima_aestheticV11.safetensors.backup'), false)
++  assert.equal(matches('anima_aestheticV11.safetensors', 'my_anima_aestheticV11.safetensors'), false)
++  assert.equal(matches('', ''), false)
++})
++
++const STOCK_DIFFUSION = [
++  'DasiwaMinimaxH3_dasiwaHybridV2_int8.safetensors', 'anima_aestheticV11.safetensors', 'illustriousXL_v01.safetensors',
++  'minimax_h3_ref2va_pruned_int8_convrot.safetensors', 'qwen_image_2.1_int8_convrot.safetensors',
++  'qwen_image_2.1_turbo_int8_convrot.safetensors', 'wan2.1_14B_SCAIL_2_int8_convrot.safetensors',
++]
++const STOCK_CHECKPOINTS = ['ChenkinNoob-XL-V0.5.safetensors', 'anima_aestheticV11.safetensors', 'illustriousXL_v01.safetensors', 'sam3.1_multiplex_fp16.safetensors']
++const QWEN = 'qwen-image-2.1-t2i.api.json'
++const MINIMAX = 't2v-minimax-h3.api.json'
++
++async function modelHarness(options = {}) {
++  const vm = await import('node:vm')
++  const atom = (_name, initial) => { let value = initial; return { get: () => value, set: next => { value = next } } }
++  const state = { lists: { diffusion_models: STOCK_DIFFUSION, checkpoints: STOCK_CHECKPOINTS }, failures: [], cloud: false, lan: false, remote: false, paths: {}, prefs: { auto: false, enabled: [QWEN] }, ...options }
++  const requests = []
++  let catalogLoads = 0
++  const mocks = {
++    tldraw: { atom },
++    './comfy': {
++      api: async path => {
++        assert(path === '/models/diffusion_models' || path === '/models/checkpoints', 'metadata-only inventory read')
++        requests.push(path)
++        const folder = path.split('/').at(-1)
++        return response(structuredClone(state.lists[folder]), state.failures.includes(folder) ? 503 : 200)
++      },
++      cloudMode: () => state.cloud, lanMode: () => state.lan, defaultTarget: () => 'local',
++      loadModelPaths: async () => { if (state.pathError) throw new Error('paths offline'); return structuredClone(state.paths) },
++      readUserJson: async () => structuredClone(state.prefs), writeUserJson: async () => { throw new Error('no writes') },
++    },
++    './customWorkflows': {
++      CUSTOM_GENERATE: 'custom:generate', getWorkflowSelection: () => undefined,
++      loadWorkflowCatalog: async () => { catalogLoads++ }, workflowCatalogAtom: atom('', options.entries ?? []), workflowConfigAtom: atom('', {}),
++    },
++    './workflowSelection': { workflowModelId: (feature, file) => 'custom:' + feature + ':' + encodeURIComponent(file) },
++    './i18n': { t: key => key }, './instances': { lanHas: () => state.remote }, './modelInventory': inventory,
++  }
++  const context = vm.createContext({ console })
++  const modelSource = await readFile(new URL('../src/models.ts', import.meta.url), 'utf8')
++  const module = new vm.SourceTextModule(stripTypeScriptTypes(modelSource, { mode: 'transform' }), { context })
++  await module.link(name => {
++    const values = mocks[name]
++    assert(values, 'unexpected import ' + name)
++    return new vm.SyntheticModule(Object.keys(values), function () { for (const [key, value] of Object.entries(values)) this.setExport(key, value) }, { context })
++  })
++  await module.evaluate()
++  return { models: module.namespace, state, requests, catalogLoads: () => catalogLoads }
++}
++
++test('loadModels publishes the actual 7 diffusion and 4 checkpoint files without inventing executable checkpoint workflows', async () => {
++  const app = await modelHarness()
++  assert.equal(app.models.isInstalled(QWEN), false, 'unloaded local inventory is unknown, not installed')
++  await app.models.loadModels()
++  const snapshot = app.models.modelInventoryAtom.get()
++  assert.equal(snapshot.status, 'ready')
++  assert.equal(snapshot.files.filter(file => file.folder === 'diffusion_models').length, 7)
++  assert.equal(snapshot.files.filter(file => file.folder === 'checkpoints').length, 4)
++  assert.deepEqual(snapshot.files.filter(file => file.folder === 'diffusion_models').map(file => file.name), STOCK_DIFFUSION)
++  assert.deepEqual(snapshot.files.filter(file => file.folder === 'checkpoints').map(file => file.name), STOCK_CHECKPOINTS)
++  assert.deepEqual(app.requests, ['/models/diffusion_models', '/models/checkpoints'])
++  assert.deepEqual([...app.models.installedAtom.get()], [QWEN])
++  assert.equal(app.models.isInstalled(MINIMAX), false, 'Ref2VA is not an alias for FL2VA')
++  assert.equal(app.models.modelCandidates(false).some(model => model.id.includes('ChenkinNoob')), false)
++  assert.equal(app.models.modelPrefsAtom.get().auto, false)
++  assert.deepEqual([...app.models.modelPrefsAtom.get().enabled], [QWEN])
++  assert.equal(app.catalogLoads(), 1)
++})
++
++test('refresh clears stale installed claims and distinguishes failed reads from verified missing files', async () => {
++  const app = await modelHarness()
++  await app.models.loadModels()
++  app.state.failures = ['diffusion_models', 'checkpoints']
++  const refresh = app.models.loadModels()
++  assert.equal(app.models.modelInventoryAtom.get().status, 'loading')
++  assert.equal(app.models.modelInventoryAtom.get().files.length, 0)
++  assert.equal(app.models.isInstalled(QWEN), false)
++  await refresh
++  const snapshot = app.models.modelInventoryAtom.get()
++  assert.equal(snapshot.status, 'error')
++  assert.match(snapshot.error, /diffusion_models: HTTP 503/)
++  assert.match(snapshot.error, /checkpoints: HTTP 503/)
++  assert.equal(snapshot.files.length, 0)
++  assert.equal(app.models.installedModels(false).length, 0)
++  assert.equal(app.models.modelCandidates(false).find(model => model.id === QWEN).missing.length, 0, 'a failed read is not proof that a file is absent')
++  app.state.failures = ['checkpoints']
++  await app.models.loadModels()
++  assert.equal(app.models.modelInventoryAtom.get().status, 'error')
++  assert.equal(app.models.isInstalled(QWEN), true, 'a failed checkpoint query does not erase verified diffusion presence')
++  assert(app.models.modelCandidates(true).find(model => model.id === MINIMAX).missing.includes('minimax_h3_fl2va_pruned_int8_convrot.safetensors'))
++})
++
++test('stock subfolders and approved model paths remain usable without treating checkpoints or empty mappings as diffusion models', async () => {
++  const app = await modelHarness({ lists: { diffusion_models: ['Qwen\\qwen_image_2.1_int8_convrot.safetensors'], checkpoints: STOCK_CHECKPOINTS }, paths: { 'minimax_h3_fl2va_pruned_int8_convrot.safetensors': 'approved/h3.safetensors', 'z_image_turbo_bf16.safetensors': '' } })
++  await app.models.loadModels()
++  assert.equal(app.models.isInstalled(QWEN), true)
++  assert.equal(app.models.isInstalled(MINIMAX), true, 'server-approved model path remains an explicit source of truth')
++  assert.equal(app.models.isInstalled('z-image-turbo-t2i.api.json'), false)
++  app.state.paths = {}
++  app.state.lists = { diffusion_models: [], checkpoints: ['qwen_image_2.1_int8_convrot.safetensors'] }
++  await app.models.loadModels()
++  assert.equal(app.models.isInstalled(QWEN), false, 'same-named checkpoint is not an executable UNET workflow')
++  app.state.pathError = true
++  await app.models.loadModels()
++  assert.equal(app.models.modelInventoryAtom.get().status, 'error')
++  assert.match(app.models.modelInventoryAtom.get().error, /Model paths:.*paths offline/)
++  assert.equal(app.models.modelCandidates(false).find(model => model.id === QWEN).missing.length, 0)
++})
++
++test('local unknown availability does not override deliberate LAN and cloud execution semantics', async () => {
++  const app = await modelHarness({ failures: ['diffusion_models', 'checkpoints'], lan: true, remote: true })
++  await app.models.loadModels()
++  assert.equal(app.models.isInstalled(QWEN, 'local'), false)
++  assert.equal(app.models.isInstalled(QWEN, 'auto'), true)
++  assert.equal(app.models.isInstalled(QWEN, 'worker'), true)
++  app.state.cloud = true
++  assert.equal(app.models.isInstalled(MINIMAX), true, 'cloud availability is server-owned rather than a local-file claim')
++  assert.equal(app.models.isInstalled('unknown-workflow.api.json'), false)
++  assert.equal(app.models.modelInventoryAtom.get().files.length, 0)
++})
+--- /dev/null
++++ b/tests/model-picker-menu.test.mjs
+@@ -0,0 +1,39 @@
++import test from 'node:test'
++import assert from 'node:assert/strict'
++import {readFile} from 'node:fs/promises'
++import vm from 'node:vm'
++import {transformWithOxc} from 'vite'
++
++async function fixture(overrides={}){
++ let values=[],cursor=0,root
++ const react={useState:v=>{const i=cursor++;if(!(i in values))values[i]=v;return[values[i],v=>{values[i]=v}]}}
++ const jsx=(type,props)=>({type,props})
++ const group=(models,available,query)=>{const q=query.trim().toLowerCase(),m=models.filter(m=>[m.label,m.desc,...m.files].join(' ').toLowerCase().includes(q));return{available:m.filter(m=>available(m.id)),unavailable:m.filter(m=>!available(m.id))}}
++ const modules={react,'react/jsx-runtime':{jsx,jsxs:jsx},'../modelChoices':{groupModelChoices:group},'./icons':{Icons:{check:'check',rotate:'rotate'}},'./ModelPickerMenu.css':{}}
++ const context=vm.createContext({console})
++ const file=await readFile(new URL('../src/ui/ModelPickerMenu.tsx',import.meta.url),'utf8')
++ const source=await transformWithOxc(file,'ModelPickerMenu.tsx',{jsx:{runtime:'automatic'}})
++ const mod=new vm.SourceTextModule(source.code,{context})
++ await mod.link(name=>{assert(modules[name],name);const v=modules[name];return new vm.SyntheticModule(Object.keys(v),function(){for(const[k,x]of Object.entries(v))this.setExport(k,x)},{context})})
++ await mod.evaluate()
++ const picked=[],props={models:[{id:'qwen',label:'Qwen Image 2.1',desc:'中文图像',files:['qwen.safetensors']},{id:'template',label:'Other template',desc:'未适配模板',files:['missing.safetensors']}],selected:'qwen',video:false,inventory:{status:'ready',files:[{name:'qwen.safetensors',folder:'diffusion_models'},{name:'actual-unmapped.safetensors',folder:'checkpoints'}]},available:id=>id==='qwen',refreshing:false,onRefresh:()=>{},onPick:id=>picked.push(id),...overrides}
++ const render=()=>{cursor=0;root=mod.namespace.ModelPickerMenu(props)}
++ const nodes=()=>{const out=[];const visit=n=>{if(Array.isArray(n))n.forEach(visit);else if(n&&typeof n==='object'){out.push(n);visit(n.props?.children)}};visit(root);return out}
++ const text=n=>Array.isArray(n)?n.map(text).join(''):typeof n==='string'||typeof n==='number'?String(n):n&&typeof n==='object'?text(n.props?.children):''
++ render();return{props,picked,render,nodes,text:()=>text(root)}
++}
++test('actual files appear without pretending every checkpoint is a runnable workflow',async()=>{
++ const h=await fixture();assert.match(h.text(),/已检测 2 个文件项/);assert.match(h.text(),/actual-unmapped.safetensors/)
++ const options=h.nodes().filter(n=>n.type==='button'&&n.props.className==='ca-model-picker__choice')
++ assert.equal(options.length,2);assert.equal(options[0].props.disabled,false);assert.equal(options[1].props.disabled,true)
++ options[0].props.onClick();options[1].props.onClick();assert.deepEqual(h.picked,['qwen'])
++ assert.equal(h.nodes().find(n=>n.type==='details'&&n.props.className==='ca-model-picker__templates').props.open,undefined)
++})
++test('typed search filters actual filenames as well as available model labels',async()=>{
++ const h=await fixture();h.nodes().find(n=>n.type==='input').props.onChange({target:{value:'actual-unmapped'}});h.render()
++ assert.match(h.text(),/actual-unmapped.safetensors/);assert(!h.text().includes('Qwen Image 2.1'))
++})
++test('failed inventory reads never advertise a complete detection',async()=>{
++ const h=await fixture({inventory:{status:'error',files:[],error:'模型目录读取失败'}})
++ assert.match(h.text(),/模型目录待确认/);assert.match(h.text(),/模型目录读取未完成/);assert.equal(h.nodes().find(n=>n.props?.className==='ca-model-picker__notice').props.title,'模型目录读取失败');assert(!h.text().includes('已检测 0'))
++})
+--- /dev/null
 +++ b/tests/native-session-controls.test.mjs
 @@ -0,0 +1,158 @@
 +import assert from 'node:assert/strict'
@@ -6512,6 +6990,60 @@
 +from pathlib import Path
 +import runpy
 +runpy.run_path(str(Path(__file__).with_name('test_workbench_reference_context.py')), run_name='__main__')
+--- /dev/null
++++ b/tests/skill-search.test.ts
+@@ -0,0 +1,51 @@
++import test from 'node:test'
++import assert from 'node:assert/strict'
++import { filterSkills } from '../src/skillSearch.ts'
++
++// Synthetic catalogue size mirrors the observed 56-entry native response.
++// These five names are real native skills, deliberately placed past row eight.
++const h3Skills = [
++  { name: 'h3-prompt-writing', description: 'Write MiniMax H3 video generation prompts.' },
++  { name: 'minimax-h3-character-sheets', description: 'H3 角色四视图、动作图与英文提示词。' },
++  { name: 'minimax-h3-character-swap', description: 'MiniMax H3 视频角色替换与动作迁移提示词。' },
++  { name: 'minimax-h3-first-person-shorts', description: 'H3 第一人称二次元短片提示词。' },
++  { name: 'minimax-h3-prompt-collaborator', description: '用中文协作梳理 H3 视频提示词。' },
++]
++const catalogue = [
++  ...Array.from({ length: 51 }, (_, index) => ({ name: `fixture-skill-${index}`, description: 'Synthetic unrelated skill' })),
++  ...h3Skills,
++]
++
++test('an empty slash query retains all 56 native choices, original order and original entries', () => {
++  const results = filterSkills(catalogue, '')
++  assert.equal(results.length, 56)
++  assert.deepEqual(results.slice(51).map(skill => skill.name), [
++    'h3-prompt-writing',
++    'minimax-h3-character-sheets',
++    'minimax-h3-character-swap',
++    'minimax-h3-first-person-shorts',
++    'minimax-h3-prompt-collaborator',
++  ])
++  assert.equal(results[55], catalogue[55])
++})
++
++test('native names and descriptions are searchable case-insensitively in either menu', () => {
++  assert.deepEqual(filterSkills(catalogue, ' H3 ').map(skill => skill.name), [
++    'h3-prompt-writing',
++    'minimax-h3-character-sheets',
++    'minimax-h3-character-swap',
++    'minimax-h3-first-person-shorts',
++    'minimax-h3-prompt-collaborator',
++  ])
++  assert.deepEqual(filterSkills(catalogue, '提示词').map(skill => skill.name), [
++    'minimax-h3-character-sheets',
++    'minimax-h3-character-swap',
++    'minimax-h3-first-person-shorts',
++    'minimax-h3-prompt-collaborator',
++  ])
++  assert.deepEqual(filterSkills(catalogue, '动作迁移').map(skill => skill.name), ['minimax-h3-character-swap'])
++  assert.deepEqual(filterSkills(catalogue, 'PROMPTS').map(skill => skill.name), ['h3-prompt-writing'])
++  assert.deepEqual(filterSkills([{ name: 'No description' }], 'missing'), [])
++  assert.deepEqual(filterSkills(catalogue, 'not-in-the-catalogue'), [])
++  assert.equal(catalogue.length, 56)
++})
 --- a/tests/test_bot_api.py
 +++ b/tests/test_bot_api.py
 @@ -20,7 +20,15 @@
@@ -7330,7 +7862,7 @@
 +})
 --- /dev/null
 +++ b/tests/workbench-assistant.test.mjs
-@@ -0,0 +1,419 @@
+@@ -0,0 +1,420 @@
 +import assert from 'node:assert/strict'
 +import { readFile } from 'node:fs/promises'
 +import test from 'node:test'
@@ -7374,8 +7906,8 @@
 +    return { ok: true, status: 200, json: async () => clone(value) }
 +  }
 +  const defs = new Map([
-+    ['custom:refVideo:Ref2VA.json', { id: 'custom:refVideo:Ref2VA.json', label: 'Ref2VA', feature: 'refVideo', file: 'Ref2VA.json', video: true, available: true, sizeMode: 'fixed' }],
-+    ['custom:generate:Image.json', { id: 'custom:generate:Image.json', label: 'Image', feature: 'generate', file: 'Image.json', available: true, sizeMode: 'editable', defaultSize: { width: 768, height: 512 } }],
++    ['custom:refVideo:Ref2VA.json', { id: 'custom:refVideo:Ref2VA.json', label: 'Ref2VA', files: [], desc: 'Verified custom file workflow', feature: 'refVideo', file: 'Ref2VA.json', video: true, available: true, sizeMode: 'fixed' }],
++    ['custom:generate:Image.json', { id: 'custom:generate:Image.json', label: 'Image', files: [], desc: 'Verified custom image workflow', feature: 'generate', file: 'Image.json', available: true, sizeMode: 'editable', defaultSize: { width: 768, height: 512 } }],
 +  ])
 +  const selection = (id) => {
 +    const def = defs.get(id)
@@ -7390,11 +7922,12 @@
 +    './notices': { notify: async () => {} },
 +    './ws': { onComfyEvent: (name, fn) => { listeners.set(name, fn); return () => listeners.delete(name) }, onReconnect: () => () => {} },
 +    './i18n': { t: (key) => key },
-+    './models': { modelOf: id => defs.get(id) ?? { id, label: id }, isVideo: id => !!defs.get(id)?.video, isInstalled: id => defs.get(id)?.available !== false, modelCandidates: video => [...defs.values()].filter(m => !!m.video === video) },
++    './models': { loadModels: async () => {}, modelInventoryAtom: atom('', {status:'ready',files:[]}), modelOf: id => defs.get(id) ?? { id, label: id }, isVideo: id => !!defs.get(id)?.video, isInstalled: id => defs.get(id)?.available !== false, modelCandidates: video => [...defs.values()].filter(m => !!m.video === video) },
 +    './genOptions': { DURATIONS: [5, 10], QUALITIES: [['standard','Standard']], RATIOS: ['1:1','16:9'], RESOLUTIONS: ['1K','custom'], SHOTS: [], STYLES: [], VIDEO_RATIOS: ['16:9','1:1'], VIDEO_RESOLUTIONS: ['768p'] },
 +    './instances': { instancesAtom: atom('', []), instanceStatusAtom: atom('', {}), targetOptions: () => [['local','Local']] },
 +    './ui/Chips': { Chips: () => null },
-+    './ui/Popover': { Popover: () => null },
++    './ui/ModelPickerMenu.css': {},
++    './ui/Popover': { Popover: ({children}) => children },
 +    './customWorkflows': { getWorkflowSelection: selection, loadWorkflowCatalog: async () => {} },
 +    './ui/AgentPanel': { chatViewAtom: atom('', 'closed') },
 +    './ui/icons': { Icons: {} },
@@ -7664,12 +8197,12 @@
 +
 +test('workflow menu keeps usable file candidates clickable while explaining unavailable built-in H3', async () => {
 +  const h = await harness(); await h.ready()
-+  h.defs.set('t2v-minimax-h3.api.json', { id: 't2v-minimax-h3.api.json', label: 'MiniMax H3 built-in', video: true, available: false, missing: ['fl2va.safetensors'] })
++  h.defs.set('t2v-minimax-h3.api.json', { id: 't2v-minimax-h3.api.json', label: 'MiniMax H3 built-in', files: ['fl2va.safetensors'], desc: 'Preset template', video: true, available: false, missing: ['fl2va.safetensors'] })
 +  const ui = (await h.load('./ui/GenSettings')).namespace
 +  const picks = []
 +  const tree = ui.ModelPill({ models: [], model: h.defs.get('custom:refVideo:Ref2VA.json'), onPick: id => picks.push(id) })
 +  const buttons = []
-+  const visit = node => { if (!node || typeof node !== 'object') return; if (node.type === 'button') buttons.push(node); for (const value of Object.values(node)) if (Array.isArray(value)) value.forEach(visit); else if (value && typeof value === 'object') visit(value) }
++  const visit = node => { if (!node || typeof node !== 'object') return; if (typeof node.type === 'function') { visit(node.type(node.props)); return } if (node.type === 'button') buttons.push(node); for (const value of Object.values(node)) if (Array.isArray(value)) value.forEach(visit); else if (value && typeof value === 'object') visit(value) }
 +  visit(tree)
 +  const available = buttons.find(b => JSON.stringify(b).includes('Ref2VA'))
 +  const unavailable = buttons.find(b => JSON.stringify(b).includes('fl2va.safetensors'))
