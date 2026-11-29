@@ -875,6 +875,7 @@
   "models.greatAtLayoutLogosAnd": "Great at layout, logos and text posters (the Agent writes a structured description first)",
   "models.highOverallQualityAccurateChinese": "High overall quality, accurate Chinese and English text, supports multiple reference images",
   "models.solidDetailAndCompositionSupports": "Solid detail and composition, supports structural control such as lineart, depth and pose",
+  "models.minimaxH3ReferenceVideo": "Reference image, video or audio to synchronised video",
   "models.syncedAudioAndVideoSupports": "Synced audio and video, supports first frame and storyboard",
   "multiToolbar.align": "Align",
   "multiToolbar.alignBottom": "Align Bottom",

@@ -10,7 +10,7 @@ import { DEFAULT_STRENGTH, modeOf, modesFor, refControlsOf, refModeFor, refModes
 import { RefControls } from './RefControls'
 import { errorText, jobOf } from '../jobs'
 import type { GeneratorShape } from '../shapes/GeneratorShape'
-import { modelCandidates, isVideo, modelOf } from '../models'
+import { isInstalled, modelInventoryAtom, modelCandidates, isVideo, modelOf } from '../models'
 import { GeneratorAssistantActions, modelSelectionPatch } from '../workbenchAssistant'
 import { loadWorkflowCatalog, workflowCatalogAtom } from '../customWorkflows'
 import { instancesAtom } from '../instances'
@@ -59,6 +59,8 @@ export function GenPanel({ onError }: { onError: (msg: string) => void }) {
   useEffect(() => { prompt.current?.focus() }, [shape?.id])
   useEffect(() => { void loadWorkflowCatalog().catch(() => undefined) }, [])
 
+  const inventory = useValue(modelInventoryAtom)
+  const workflowReady = useValue('selected generator workflow readiness', () => !!shape && isInstalled(shape.props.workflow, runOnOf(shape)), [shape?.props.workflow, shape?.meta.runOn])
   if (!shape || !rect || running || canvasPick) return null
   const p = shape.props
   const update = (patch: Partial<GeneratorShape['props']>) => {
@@ -178,7 +180,7 @@ export function GenPanel({ onError }: { onError: (msg: string) => void }) {
     }
   }
   const submit = () => {
-    if (!ready) return
+    if (!ready || !workflowReady) return
     generate(editor, shape, onError).catch((e) => onError(errorText(e)))
   }
 
@@ -197,6 +199,7 @@ export function GenPanel({ onError }: { onError: (msg: string) => void }) {
 
   return (
     <div ref={panel} className="ca-gen" data-lan={lan || undefined} style={{ left, top }} onPointerDown={(e) => e.stopPropagation()} onWheel={(e) => e.stopPropagation()}>
+      {!workflowReady && <div className="ca-gen__workflow-status" role="status"><strong>{inventory.status === 'loading' ? '正在检测工作流依赖…' : '当前工作流未就绪'}</strong><span>{inventory.status === 'loading' ? '草稿可以编辑，检测完成后再生成。' : '请在模型菜单选择或导入与模型文件匹配的工作流；检测到 Ref2VA 文件不会自动替换成 FL2VA。'}</span>{inventory.status !== 'loading' && models.find(item => item.id === p.workflow)?.missing?.length ? <span>缺少：{models.find(item => item.id === p.workflow)?.missing?.join('；')}</span> : null}</div>}
       <div className="ca-gen__refs">
         {refs.map((src) => (
           <span key={src} className="ca-gen__ref" data-off={video || used.includes(src) ? undefined : true} title={video || used.includes(src) ? undefined : unusedReason(src)}>
@@ -294,7 +297,7 @@ export function GenPanel({ onError }: { onError: (msg: string) => void }) {
         <div className="ca-gen__spacer" />
         {lan && <RunOnPill runOn={validTarget(shape.meta.runOn)} onPick={(runOn) => setMeta({ runOn })} />}
         <ModelPill models={models} model={model} runOn={runOnOf(shape)} onPick={chooseWorkflow} />
-        <button type="button" className="ca-gen__send" disabled={!ready} title={t('common.generate')} onClick={submit}>
+        <button type="button" className="ca-gen__send" disabled={!ready || !workflowReady} title={workflowReady ? t('common.generate') : '工作流未就绪，请先选择匹配工作流'} onClick={submit}>
           <span className="ca-icon">{Icons.send}</span>
         </button>
       </div>

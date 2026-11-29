@@ -5,7 +5,8 @@ import type { LoraPick } from './loras'
 import { ask, stripThink } from './llm'
 import { freeSpot, spawnHolder, startJob, type ErrorSink, type GenInfo } from './jobs'
 import { GENERATOR, type GeneratorShape } from './shapes/GeneratorShape'
-import { agentModels, isVideo, modelCandidates, modelOf } from './models'
+import { agentModels, isInstalled, isVideo, modelCandidates, modelOf } from './models'
+import { chooseGeneratorWorkflow } from './generatorWorkflow'
 import { customGraph, getWorkflowSelection, withAlpha } from './customWorkflows'
 import { t } from './i18n'
 import { applyRefs, PALETTE_MODE, refControlsOf, refHints, refLimit, refModesOf, refStrengthsOf, usableRefs } from './refModes'
@@ -28,7 +29,7 @@ const H3_MAX_SECONDS = 3600 / 24
 export type VideoMode = 'frames' | 'refs' | 'motion' | 'lipsync'
 const VIDEO_MODES: VideoMode[] = ['refs', 'motion', 'lipsync']
 export const videoModeOf = (shape: GeneratorShape): VideoMode => {
-  const feature = getWorkflowSelection(shape.props.workflow)?.feature
+  const feature = getWorkflowSelection(shape.props.workflow)?.feature ?? modelOf(shape.props.workflow)?.feature
   if (feature && feature !== 'generate') return feature === 'refVideo' ? 'refs' : feature === 'video' ? 'frames' : feature
   return VIDEO_MODES.includes(shape.meta.videoMode as VideoMode) ? shape.meta.videoMode as VideoMode : 'frames'
 }
@@ -59,8 +60,8 @@ export function targetSize({ ratio, resolution, workflow, cw, ch }: GeneratorSha
 
 export function createGenerator(editor: Editor, video = false, props: Partial<GeneratorShape['props']> = {}, focus = true, from?: [number, number]): TLShapeId {
   const id = createShapeId()
-  const workflow = props.workflow || modelCandidates(video).find((m) => m.available === true)?.id || agentModels(video)[0]?.id
-  if (!workflow) throw new Error(video ? 'No available video workflow; check workflow dependencies.' : 'No available image workflow; check workflow dependencies.')
+  const workflow = chooseGeneratorWorkflow(props.workflow, modelCandidates(video), agentModels(video)[0]?.id)
+  if (!workflow) throw new Error(video ? '尚未配置视频工作流，请先导入对应工作流。' : '尚未配置图像工作流，请先导入对应工作流。')
   const model = modelOf(workflow)
   if (!model) throw new Error('Unknown workflow: ' + workflow)
   const size = model.defaultSize
@@ -134,6 +135,10 @@ async function generateGraph(shape: GeneratorShape): Promise<Built> {
   const selected = getWorkflowSelection(workflow)
   const definition = modelOf(workflow)
   if (!definition) throw new Error('Unknown workflow: ' + workflow)
+  if (!isInstalled(workflow, runOnOf(shape))) {
+    const missing = modelCandidates(isVideo(workflow)).find(model => model.id === workflow)?.missing ?? []
+    throw new Error('当前工作流未就绪：' + definition.label + (missing.length ? '；' + missing.join('；') : '。请检查模型文件与工作流依赖。'))
+  }
   if (definition.available === false) throw new Error('Workflow unavailable: ' + definition.label + ': ' + definition.missing?.join('; '))
   const model = isVideo(workflow) ? null : definition
   const colors = isVideo(workflow) ? [] : colorsOf(shape)

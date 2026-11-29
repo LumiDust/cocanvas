@@ -2981,13 +2981,14 @@
    const result = outputOf(source, markers)!
 --- a/src/generate.ts
 +++ b/src/generate.ts
-@@ -5,14 +5,14 @@
+@@ -5,14 +5,15 @@
  import { ask, stripThink } from './llm'
  import { freeSpot, spawnHolder, startJob, type ErrorSink, type GenInfo } from './jobs'
  import { GENERATOR, type GeneratorShape } from './shapes/GeneratorShape'
 -import { agentModels, isVideo, modelOf } from './models'
 -import { CUSTOM_GENERATE, customGraph, withAlpha } from './customWorkflows'
-+import { agentModels, isVideo, modelCandidates, modelOf } from './models'
++import { agentModels, isInstalled, isVideo, modelCandidates, modelOf } from './models'
++import { chooseGeneratorWorkflow } from './generatorWorkflow'
 +import { customGraph, getWorkflowSelection, withAlpha } from './customWorkflows'
  import { t } from './i18n'
  import { applyRefs, PALETTE_MODE, refControlsOf, refHints, refLimit, refModesOf, refStrengthsOf, usableRefs } from './refModes'
@@ -2999,20 +3000,20 @@
  
  export function scenesOf(shape: GeneratorShape): Scene[] {
    return (shape.meta.scenes as Scene[] | undefined) ?? []
-@@ -27,7 +27,11 @@
+@@ -27,7 +28,11 @@
  
  export type VideoMode = 'frames' | 'refs' | 'motion' | 'lipsync'
  const VIDEO_MODES: VideoMode[] = ['refs', 'motion', 'lipsync']
 -export const videoModeOf = (shape: GeneratorShape): VideoMode => (VIDEO_MODES.includes(shape.meta.videoMode as VideoMode) ? shape.meta.videoMode as VideoMode : 'frames')
 +export const videoModeOf = (shape: GeneratorShape): VideoMode => {
-+  const feature = getWorkflowSelection(shape.props.workflow)?.feature
++  const feature = getWorkflowSelection(shape.props.workflow)?.feature ?? modelOf(shape.props.workflow)?.feature
 +  if (feature && feature !== 'generate') return feature === 'refVideo' ? 'refs' : feature === 'video' ? 'frames' : feature
 +  return VIDEO_MODES.includes(shape.meta.videoMode as VideoMode) ? shape.meta.videoMode as VideoMode : 'frames'
 +}
  export const motionOf = (shape: GeneratorShape) => (shape.meta.motion as string | undefined) ?? null
  export const speechOf = (shape: GeneratorShape) => (shape.meta.speech as string | undefined) ?? null
  
-@@ -46,6 +50,7 @@
+@@ -46,6 +51,7 @@
  
  export function targetSize({ ratio, resolution, workflow, cw, ch }: GeneratorShape['props']): [number, number] {
    const r = ratioOf(ratio)
@@ -3020,15 +3021,15 @@
    if (isVideo(workflow)) return videoSize(r, VIDEO_AREAS[resolution] ?? VIDEO_AREAS['768p'])
    if (resolution === 'custom') return [snap16(cw), snap16(ch)]
    const short = SHORT_SIDE[resolution] ?? 1024
-@@ -54,11 +59,18 @@
+@@ -54,11 +60,18 @@
  
  export function createGenerator(editor: Editor, video = false, props: Partial<GeneratorShape['props']> = {}, focus = true, from?: [number, number]): TLShapeId {
    const id = createShapeId()
 -  const ratio = props.ratio ?? (video ? VIDEO_RATIOS[0] : '1:1')
 -  const workflow = props.workflow || agentModels(video)[0].id
 -  const [w, h] = targetSize({ ...editor.getShapeUtil<GeneratorShape>(GENERATOR).getDefaultProps(), ...props, ratio, workflow })
-+  const workflow = props.workflow || modelCandidates(video).find((m) => m.available === true)?.id || agentModels(video)[0]?.id
-+  if (!workflow) throw new Error(video ? 'No available video workflow; check workflow dependencies.' : 'No available image workflow; check workflow dependencies.')
++  const workflow = chooseGeneratorWorkflow(props.workflow, modelCandidates(video), agentModels(video)[0]?.id)
++  if (!workflow) throw new Error(video ? '尚未配置视频工作流，请先导入对应工作流。' : '尚未配置图像工作流，请先导入对应工作流。')
 +  const model = modelOf(workflow)
 +  if (!model) throw new Error('Unknown workflow: ' + workflow)
 +  const size = model.defaultSize
@@ -3043,7 +3044,7 @@
    if (focus) {
      editor.setCurrentTool('select')
      editor.select(id)
-@@ -119,10 +131,14 @@
+@@ -119,10 +132,18 @@
    const { ratio, count, workflow, duration, transparent, quality, style } = shape.props
    const suffix = (isVideo(workflow) ? SHOTS : STYLES).find(([k]) => k === style)?.[2]
    const refs = refsOf(shape)
@@ -3051,6 +3052,10 @@
 +  const selected = getWorkflowSelection(workflow)
 +  const definition = modelOf(workflow)
 +  if (!definition) throw new Error('Unknown workflow: ' + workflow)
++  if (!isInstalled(workflow, runOnOf(shape))) {
++    const missing = modelCandidates(isVideo(workflow)).find(model => model.id === workflow)?.missing ?? []
++    throw new Error('当前工作流未就绪：' + definition.label + (missing.length ? '；' + missing.join('；') : '。请检查模型文件与工作流依赖。'))
++  }
 +  if (definition.available === false) throw new Error('Workflow unavailable: ' + definition.label + ': ' + definition.missing?.join('; '))
 +  const model = isVideo(workflow) ? null : definition
    const colors = isVideo(workflow) ? [] : colorsOf(shape)
@@ -3060,7 +3065,7 @@
      ? viewUrl(await uploadImage(await paletteImage(colors), `palette-mosaic-${colors.join('').replace(/#/g, '')}.png`))
      : null
    const used = palette ? [...picked, { src: palette, mode: PALETTE_MODE }] : picked
-@@ -133,27 +149,40 @@
+@@ -133,27 +154,40 @@
      colors.length > 0 && palettePrompt(colors),
    ].filter(Boolean).join(' ')
    if (isVideo(workflow)) {
@@ -3110,7 +3115,7 @@
      const loras = lorasOf(shape)
      const start = baseOf(shape)
      const [image, image2] = picked.map((r) => annotated(r.src))
-@@ -163,7 +192,7 @@
+@@ -163,7 +197,7 @@
          applyLoras(graph, markers.unet, loras)
        }
        if (transparent) withAlpha(graph, markers, result)
@@ -3119,6 +3124,14 @@
      if (!custom) throw new Error(t('customWorkflows.generateGone', model.label))
      return custom
    }
+--- /dev/null
++++ b/src/generatorWorkflow.ts
+@@ -0,0 +1,5 @@
++interface GeneratorCandidate { id:string; available?:boolean }
++/** Creating an editable card is separate from submitting a runnable workflow. */
++export function chooseGeneratorWorkflow(requested:string|undefined,candidates:readonly GeneratorCandidate[],suggested:string|undefined):string|undefined {
++ return requested || candidates.find(model=>model.available===true)?.id || suggested || candidates[0]?.id
++}
 --- a/src/home/HomeApp.tsx
 +++ b/src/home/HomeApp.tsx
 @@ -5,6 +5,9 @@
@@ -3172,6 +3185,14 @@
    "composer.image": "Image",
    "composer.instructionsForTheAgentDeliverables": "Instructions for the Agent: deliverables, aspect ratios, style rules…",
    "composer.manageSkills": "Manage Skills",
+@@ -862,6 +875,7 @@
+   "models.greatAtLayoutLogosAnd": "Great at layout, logos and text posters (the Agent writes a structured description first)",
+   "models.highOverallQualityAccurateChinese": "High overall quality, accurate Chinese and English text, supports multiple reference images",
+   "models.solidDetailAndCompositionSupports": "Solid detail and composition, supports structural control such as lineart, depth and pose",
++  "models.minimaxH3ReferenceVideo": "Reference image, video or audio to synchronised video",
+   "models.syncedAudioAndVideoSupports": "Synced audio and video, supports first frame and storyboard",
+   "multiToolbar.align": "Align",
+   "multiToolbar.alignBottom": "Align Bottom",
 --- a/src/locales/zh.json
 +++ b/src/locales/zh.json
 @@ -53,7 +53,7 @@
@@ -3224,6 +3245,14 @@
    "composer.image": "图像",
    "composer.instructionsForTheAgentDeliverables": "写给 Agent 的说明：交付物、比例、风格规则…",
    "composer.manageSkills": "管理技能",
+@@ -862,6 +875,7 @@
+   "models.greatAtLayoutLogosAnd": "擅长排版、Logo 和文字海报（先由 Agent 写结构化描述）",
+   "models.highOverallQualityAccurateChinese": "综合质量高，中英文字准确，支持多张参考图",
+   "models.solidDetailAndCompositionSupports": "细节与构图稳健，支持线稿、景深、姿势等结构控制",
++  "models.minimaxH3ReferenceVideo": "用参考图、视频或音频生成同步音画视频",
+   "models.syncedAudioAndVideoSupports": "音画同步，支持首帧和分镜",
+   "multiToolbar.align": "对齐",
+   "multiToolbar.alignBottom": "底对齐",
 --- a/src/main.tsx
 +++ b/src/main.tsx
 @@ -14,6 +14,10 @@
@@ -3318,7 +3347,11 @@
  }
  
  export const IMAGE_MODELS: ModelDef[] = [
-@@ -66,13 +77,21 @@
+@@ -63,16 +74,25 @@
+ ]
+ 
+ export const VIDEO_MODELS: ModelDef[] = [
++  { id: 'r2v-minimax-h3.api.json', label: 'MiniMax H3 参考视频', desc: t('models.minimaxH3ReferenceVideo'), files: ['minimax_h3_ref2va_pruned_int8_convrot.safetensors'], video: true, feature: 'refVideo' },
    { id: 't2v-minimax-h3.api.json', label: 'MiniMax H3', desc: t('models.syncedAudioAndVideoSupports'), files: ['minimax_h3_fl2va_pruned_int8_convrot.safetensors'], video: true },
  ]
  
@@ -3344,7 +3377,7 @@
  
  export interface ModelPrefs { auto: boolean; enabled: string[] }
  
-@@ -81,12 +100,33 @@
+@@ -81,12 +101,33 @@
  
  export const modelPrefsAtom = atom<ModelPrefs>('model prefs', { auto: true, enabled: ALL })
  export const installedAtom = atom<string[] | null>('installed models', null)
@@ -3382,7 +3415,7 @@
  }
  
  export async function saveModelPrefs(prefs: ModelPrefs) {
-@@ -94,23 +134,45 @@
+@@ -94,23 +135,45 @@
    await writeUserJson(FILE, prefs)
  }
  
@@ -3510,7 +3543,7 @@
  .ca-side__missing { display: flex; align-items: center; justify-content: center; width: 100%; height: 100%; color: var(--ca-muted); }
  .ca-side__missing svg { width: 28%; height: 28%; }
  .ca-side__badge { position: absolute; right: 4px; bottom: 4px; display: flex; width: 18px; height: 18px; padding: 3px; border-radius: 6px; background: rgba(0,0,0,.55); color: #fff; box-sizing: border-box; }
-@@ -294,3 +295,28 @@
+@@ -294,3 +295,31 @@
  .ca-pickbar { position: absolute; top: 16px; left: 50%; transform: translateX(-50%); z-index: 300; gap: 10px; padding-left: 14px; }
  .ca-libpick { overflow-y: auto; padding: 8px; }
  .ca-libpick .ca-assets__grid { margin-bottom: 8px; }
@@ -3539,6 +3572,9 @@
 +.ca-composer__tools .ca-icon { width: 17px; height: 17px; }
 +.ca-composer button:focus-visible { outline: 2px solid var(--ca-blue); outline-offset: 2px; }
 +@container (max-width: 270px) { .ca-composer__setup { gap: 2px; } .ca-agentpick-trigger { gap: 5px; padding: 0 6px; } .ca-composer__tools .ca-bar__btn { padding: 0 4px; } }
++.ca-gen__workflow-status { display: grid; gap: 3px; padding: 8px 10px; border: 1px solid var(--ca-border); border-radius: 8px; background: var(--ca-field); font: 11px/1.5 var(--ca-font); overflow-wrap: anywhere; margin-bottom: 8px; }
++.ca-gen__workflow-status strong { font-weight: 500; color: var(--ca-text); }
++.ca-gen__workflow-status span { color: color-mix(in srgb, var(--ca-text) 65%, var(--ca-float)); }
 --- /dev/null
 +++ b/src/turnPolicy.ts
 @@ -0,0 +1,16 @@
@@ -4093,6 +4129,21 @@
        </div>
      </div>
    )
+--- a/src/ui/Dock.tsx
++++ b/src/ui/Dock.tsx
+@@ -51,7 +51,11 @@
+   const upload = useRef<HTMLInputElement>(null)
+   const layout = useRef<HTMLInputElement>(null)
+ 
+-  const gen = (v: boolean) => () => { setMenu(false); dockVideoAtom.set(v); createGenerator(editor, v) }
++  const gen = (v: boolean) => () => {
++    setMenu(false)
++    try { createGenerator(editor, v); dockVideoAtom.set(v) }
++    catch (cause) { onError(errorText(cause)) }
++  }
+   const pickTool = (id: string) => {
+     setInsert(false)
+     if (id === 'text') editor.setCurrentTool(TEXT)
 --- a/src/ui/ErrorToasts.tsx
 +++ b/src/ui/ErrorToasts.tsx
 @@ -6,6 +6,13 @@
@@ -4116,13 +4167,13 @@
  import { errorText, jobOf } from '../jobs'
  import type { GeneratorShape } from '../shapes/GeneratorShape'
 -import { installedModels, isVideo, modelOf } from '../models'
-+import { modelCandidates, isVideo, modelOf } from '../models'
++import { isInstalled, modelInventoryAtom, modelCandidates, isVideo, modelOf } from '../models'
 +import { GeneratorAssistantActions, modelSelectionPatch } from '../workbenchAssistant'
 +import { loadWorkflowCatalog, workflowCatalogAtom } from '../customWorkflows'
  import { instancesAtom } from '../instances'
  import { AssetGrid } from './AssetPicker'
  import { ColorPicker } from './ColorPicker'
-@@ -47,13 +49,15 @@
+@@ -47,14 +49,18 @@
    const [smart, setSmart] = useState(false)
    const file = useRef<HTMLInputElement>(null)
    const uploadTo = useRef<Target>('ref')
@@ -4135,11 +4186,15 @@
    const library = useValue('library images', () => libraryAtom.get().filter((x) => itemImages(x).length), [])
  
    useEffect(() => { prompt.current?.focus() }, [shape?.id])
+-
 +  useEffect(() => { void loadWorkflowCatalog().catch(() => undefined) }, [])
- 
++
++  const inventory = useValue(modelInventoryAtom)
++  const workflowReady = useValue('selected generator workflow readiness', () => !!shape && isInstalled(shape.props.workflow, runOnOf(shape)), [shape?.props.workflow, shape?.meta.runOn])
    if (!shape || !rect || running || canvasPick) return null
    const p = shape.props
-@@ -64,6 +68,13 @@
+   const update = (patch: Partial<GeneratorShape['props']>) => {
+@@ -64,6 +70,13 @@
        Object.assign(next, { w, h })
      }
      editor.updateShape<GeneratorShape>({ id: shape.id, type: shape.type, props: next })
@@ -4153,7 +4208,16 @@
    }
    const video = isVideo(p.workflow)
    const refs = refsOf(shape)
-@@ -176,6 +187,7 @@
+@@ -167,7 +180,7 @@
+     }
+   }
+   const submit = () => {
+-    if (!ready) return
++    if (!ready || !workflowReady) return
+     generate(editor, shape, onError).catch((e) => onError(errorText(e)))
+   }
+ 
+@@ -176,6 +189,7 @@
    const floor = host.height - 72 - size.h
    const top = Math.max(EDGE, Math.min(rect.b + GAP, floor))
    const model = modelOf(p.workflow) ?? models[0]
@@ -4161,7 +4225,15 @@
    const available = modesFor(model)
    const modeFor = (src: string) => refModeFor(model, modes[src])?.id
    const used = usableRefs(model, refs, modes).map((r) => r.src)
-@@ -251,11 +263,11 @@
+@@ -185,6 +199,7 @@
+ 
+   return (
+     <div ref={panel} className="ca-gen" data-lan={lan || undefined} style={{ left, top }} onPointerDown={(e) => e.stopPropagation()} onWheel={(e) => e.stopPropagation()}>
++      {!workflowReady && <div className="ca-gen__workflow-status" role="status"><strong>{inventory.status === 'loading' ? '正在检测工作流依赖…' : '当前工作流未就绪'}</strong><span>{inventory.status === 'loading' ? '草稿可以编辑，检测完成后再生成。' : '请在模型菜单选择或导入与模型文件匹配的工作流；检测到 Ref2VA 文件不会自动替换成 FL2VA。'}</span>{inventory.status !== 'loading' && models.find(item => item.id === p.workflow)?.missing?.length ? <span>缺少：{models.find(item => item.id === p.workflow)?.missing?.join('；')}</span> : null}</div>}
+       <div className="ca-gen__refs">
+         {refs.map((src) => (
+           <span key={src} className="ca-gen__ref" data-off={video || used.includes(src) ? undefined : true} title={video || used.includes(src) ? undefined : unusedReason(src)}>
+@@ -251,11 +266,11 @@
        </div>
        {video && (
          <div className="ca-panel__chips ca-gen__modes">
@@ -4178,7 +4250,7 @@
          </div>
        )}
        {base && !video && (
-@@ -275,12 +287,13 @@
+@@ -275,13 +290,14 @@
            }
          }}
        />}
@@ -4189,10 +4261,12 @@
          <div className="ca-gen__spacer" />
          {lan && <RunOnPill runOn={validTarget(shape.meta.runOn)} onPick={(runOn) => setMeta({ runOn })} />}
 -        <ModelPill models={models} model={model} runOn={runOnOf(shape)} onPick={(id) => update({ workflow: id })} />
+-        <button type="button" className="ca-gen__send" disabled={!ready} title={t('common.generate')} onClick={submit}>
 +        <ModelPill models={models} model={model} runOn={runOnOf(shape)} onPick={chooseWorkflow} />
-         <button type="button" className="ca-gen__send" disabled={!ready} title={t('common.generate')} onClick={submit}>
++        <button type="button" className="ca-gen__send" disabled={!ready || !workflowReady} title={workflowReady ? t('common.generate') : '工作流未就绪，请先选择匹配工作流'} onClick={submit}>
            <span className="ca-icon">{Icons.send}</span>
          </button>
+       </div>
 --- a/src/ui/GenSettings.tsx
 +++ b/src/ui/GenSettings.tsx
 @@ -5,12 +5,13 @@
@@ -6173,6 +6247,22 @@
 + assert.equal(p.agent,'选择智能体');assert.equal(p.model,'默认模型')
 +})
 --- /dev/null
++++ b/tests/generator-workflow.test.ts
+@@ -0,0 +1,13 @@
++import test from 'node:test'
++import assert from 'node:assert/strict'
++import { chooseGeneratorWorkflow } from '../src/generatorWorkflow.ts'
++test('video entry opens an editable draft even when every known template is unready',()=>{
++ assert.equal(chooseGeneratorWorkflow(undefined,[{id:'known-video',available:false}],undefined),'known-video')
++})
++test('available file workflows still take precedence over the unready default template',()=>{
++ assert.equal(chooseGeneratorWorkflow(undefined,[{id:'missing',available:false},{id:'verified-file',available:true}],'missing'),'verified-file')
++})
++test('an explicit workflow choice is preserved and an empty catalogue stays visibly unsupported',()=>{
++ assert.equal(chooseGeneratorWorkflow('explicit',[{id:'other',available:true}],'preferred'),'explicit')
++ assert.equal(chooseGeneratorWorkflow(undefined,[],undefined),undefined)
++})
+--- /dev/null
 +++ b/tests/model-choices.test.ts
 @@ -0,0 +1,13 @@
 +import test from 'node:test'
@@ -6190,7 +6280,7 @@
 +})
 --- /dev/null
 +++ b/tests/model-inventory.test.mjs
-@@ -0,0 +1,174 @@
+@@ -0,0 +1,177 @@
 +import assert from 'node:assert/strict'
 +import { readFile } from 'node:fs/promises'
 +import { stripTypeScriptTypes } from 'node:module'
@@ -6306,8 +6396,11 @@
 +  assert.deepEqual(snapshot.files.filter(file => file.folder === 'diffusion_models').map(file => file.name), STOCK_DIFFUSION)
 +  assert.deepEqual(snapshot.files.filter(file => file.folder === 'checkpoints').map(file => file.name), STOCK_CHECKPOINTS)
 +  assert.deepEqual(app.requests, ['/models/diffusion_models', '/models/checkpoints'])
-+  assert.deepEqual([...app.models.installedAtom.get()], [QWEN])
-+  assert.equal(app.models.isInstalled(MINIMAX), false, 'Ref2VA is not an alias for FL2VA')
++  assert.deepEqual([...app.models.installedAtom.get()], [QWEN, 'r2v-minimax-h3.api.json'])
++  assert.equal(app.models.isInstalled(MINIMAX), false, 'T2V FL2VA remains unready')
++  assert.equal(app.models.isInstalled('r2v-minimax-h3.api.json'), true, 'installed Ref2VA file backs its own reference workflow')
++  assert.deepEqual([...app.models.modelOf('r2v-minimax-h3.api.json').files], ['minimax_h3_ref2va_pruned_int8_convrot.safetensors'])
++  assert.deepEqual([...app.models.modelOf(MINIMAX).files], ['minimax_h3_fl2va_pruned_int8_convrot.safetensors'], 'reference and T2V workflows are not aliases')
 +  assert.equal(app.models.modelCandidates(false).some(model => model.id.includes('ChenkinNoob')), false)
 +  assert.equal(app.models.modelPrefsAtom.get().auto, false)
 +  assert.deepEqual([...app.models.modelPrefsAtom.get().enabled], [QWEN])
@@ -8326,7 +8419,7 @@
 +})
 --- /dev/null
 +++ b/tests/workflow-selection.test.mjs
-@@ -0,0 +1,417 @@
+@@ -0,0 +1,418 @@
 +import assert from 'node:assert/strict'
 +import { readFile } from 'node:fs/promises'
 +import { stripTypeScriptTypes } from 'node:module'
@@ -8678,7 +8771,8 @@
 +  app.workflows.workflowCatalogAtom.set([])
 +  app.models.installedAtom.set([])
 +  assert.equal(app.models.agentModels(true).length, 0)
-+  assert.throws(() => generator.namespace.createGenerator({}, true), /No available video workflow/)
++  assert.equal(app.models.isInstalled('r2v-minimax-h3.api.json'), false)
++  await assert.rejects(generator.namespace.generate({}, generatorShape('r2v-minimax-h3.api.json'), () => {}), /未就绪|not ready/)
 +  assert.equal(app.builtinLoads.length, 0)
 +})
 +

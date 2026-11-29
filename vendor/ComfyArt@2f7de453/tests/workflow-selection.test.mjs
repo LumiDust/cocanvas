@@ -349,7 +349,8 @@ test('empty installed-model list and removed selected files never silently fall 
   app.workflows.workflowCatalogAtom.set([])
   app.models.installedAtom.set([])
   assert.equal(app.models.agentModels(true).length, 0)
-  assert.throws(() => generator.namespace.createGenerator({}, true), /No available video workflow/)
+  assert.equal(app.models.isInstalled('r2v-minimax-h3.api.json'), false)
+  await assert.rejects(generator.namespace.generate({}, generatorShape('r2v-minimax-h3.api.json'), () => {}), /未就绪|not ready/)
   assert.equal(app.builtinLoads.length, 0)
 })
 

@@ -42,3 +42,8 @@
 ## Skill完整性与真实模型目录
 - 直接读取已存在项目4857ccae会话4644a96e73ec4998b08893dffe09df5d的原生Skill目录：56项，包含5项H3提示词Skill；原斜杠菜单slice(0,8)且仅name匹配导致后排技能不可见/中文难搜。改为共享原生列表，完整滚动和名称+说明匹配，保留native调用。
 - 当前ComfyUI实际文件：diffusion_models7项、checkpoints4项；旧库存仅读diffusion且忽略目录、初始未知当已安装。新snapshot保留folder+filename与加载/失败状态；实际文件与工作流选项分开，Ref2VA不伪装FL2VA、checkpoint不冒充UNET。菜单使用原ca字体、边距和对比度，可用选项优先、文件库存可搜索、未就绪模板默认折叠。
+
+## 视频按钮无效的根因
+- `generate.ts:createGenerator` 在 `modelCandidates(video)` 无 available 时抛 `No available video workflow`；`Dock.tsx` 的 `gen` 未捕获，异常只进控制台，界面无反馈。
+- 旧 `isInstalled` 在库存未知时返回 true，掩盖了缺 FL2VA；真实库存上线后 T2V 模板不再可用，问题暴露。
+- 已安装 `minimax_h3_ref2va_...` 对应 `r2v-minimax-h3.api.json`（第123行 UNETLoader 正是该文件），但 VIDEO_MODELS 只定义了 T2V/FL2VA。新增 Ref2VA 定义并按 feature→refs 模式分派后，参考视频可真实执行；T2V 仍保持未就绪而非伪造。

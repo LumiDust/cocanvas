@@ -320,3 +320,6 @@ textarea.ca-genblock__text { flex: 1; resize: none; border: none; outline: none;
 .ca-composer__tools .ca-icon { width: 17px; height: 17px; }
 .ca-composer button:focus-visible { outline: 2px solid var(--ca-blue); outline-offset: 2px; }
 @container (max-width: 270px) { .ca-composer__setup { gap: 2px; } .ca-agentpick-trigger { gap: 5px; padding: 0 6px; } .ca-composer__tools .ca-bar__btn { padding: 0 4px; } }
+.ca-gen__workflow-status { display: grid; gap: 3px; padding: 8px 10px; border: 1px solid var(--ca-border); border-radius: 8px; background: var(--ca-field); font: 11px/1.5 var(--ca-font); overflow-wrap: anywhere; margin-bottom: 8px; }
+.ca-gen__workflow-status strong { font-weight: 500; color: var(--ca-text); }
+.ca-gen__workflow-status span { color: color-mix(in srgb, var(--ca-text) 65%, var(--ca-float)); }

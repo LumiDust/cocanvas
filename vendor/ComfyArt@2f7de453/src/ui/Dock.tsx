@@ -51,7 +51,11 @@ export function Dock({ onError }: { onError: (msg: string) => void }) {
   const upload = useRef<HTMLInputElement>(null)
   const layout = useRef<HTMLInputElement>(null)
 
-  const gen = (v: boolean) => () => { setMenu(false); dockVideoAtom.set(v); createGenerator(editor, v) }
+  const gen = (v: boolean) => () => {
+    setMenu(false)
+    try { createGenerator(editor, v); dockVideoAtom.set(v) }
+    catch (cause) { onError(errorText(cause)) }
+  }
   const pickTool = (id: string) => {
     setInsert(false)
     if (id === 'text') editor.setCurrentTool(TEXT)

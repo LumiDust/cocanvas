@@ -74,6 +74,7 @@ export const IMAGE_MODELS: ModelDef[] = [
 ]
 
 export const VIDEO_MODELS: ModelDef[] = [
+  { id: 'r2v-minimax-h3.api.json', label: 'MiniMax H3 参考视频', desc: t('models.minimaxH3ReferenceVideo'), files: ['minimax_h3_ref2va_pruned_int8_convrot.safetensors'], video: true, feature: 'refVideo' },
   { id: 't2v-minimax-h3.api.json', label: 'MiniMax H3', desc: t('models.syncedAudioAndVideoSupports'), files: ['minimax_h3_fl2va_pruned_int8_convrot.safetensors'], video: true },
 ]
 
