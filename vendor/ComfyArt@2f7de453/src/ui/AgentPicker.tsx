@@ -7,6 +7,8 @@ import { Icons } from './icons'
 import { Popover } from './Popover'
 import { t } from '../i18n'
 import { agentPickerPresentation } from '../composerPresentation'
+import { TURN_POLICIES } from '../turnPolicy'
+import { turnPolicyAtom, setTurnPolicy } from '../turnPolicyState'
 
 export const botSettingsOpenAtom = atom('bot settings open', false)
 
@@ -17,6 +19,7 @@ export function AgentPicker({ onError }: { onError: (msg: string) => void }) {
   const chat = useValue('current chat', () => chatsAtom.get().find((c) => c.id === chatIdAtom.get()) ?? null, [])
   const started = useValue('chat started', () => messagesAtom.get().length > 0, [])
   const pending = useValue(newProviderAtom)
+  const policy = useValue(turnPolicyAtom)
   const providerId = chat?.provider ?? (pending || defaultProvider())
   const provider = providers.find((p) => p.id === providerId)
   const modelKey = `bot-model-${providerId}`
@@ -70,6 +73,14 @@ export function AgentPicker({ onError }: { onError: (msg: string) => void }) {
             </div>
           </>
         )}
+        <div className="ca-menu__sep" />
+        <div className="ca-gen__title">{t('agentPicker.executionMode')}</div>
+        {TURN_POLICIES.map(p => (
+          <button key={p.id} type="button" className="ca-menu__item" title={p.instruction} onClick={() => setTurnPolicy(p.id)}>
+            <span className="ca-menu__grow">{t(p.labelKey)}<span className="ca-menu__key"> {t(p.hintKey)}</span></span>
+            {p.id === policy && <span className="ca-icon">{Icons.check}</span>}
+          </button>
+        ))}
         <div className="ca-menu__sep" />
         <label className="ca-notice__push">
           <input

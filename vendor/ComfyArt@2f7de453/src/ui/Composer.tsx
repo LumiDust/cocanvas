@@ -26,6 +26,8 @@ import { Popover } from './Popover'
 import { t } from '../i18n'
 import { uuid } from '../id'
 import { isEnter } from './keys'
+import { composeTurnContext } from '../turnPolicy'
+import { turnPolicyAtom } from '../turnPolicyState'
 
 const MODES: [AgentMode, string, keyof typeof Icons][] = [['agent', t('composer.chat'), 'agent'], ['image', t('composer.image'), 'genImage'], ['video', t('common.video'), 'genVideo']]
 const REVIEW_PROMPT = t('composer.canvasReviewUseGetCanvas')
@@ -140,7 +142,7 @@ export function Composer({ editor, busy, onError }: { editor: Editor; busy: bool
     const targets = refs.length > 1 ? each.targets(refs) : []
     each.reset()
     void (mode === 'agent'
-      ? sendToAgent(editor, text, refs, skill, kits, docs, targets.length ? eachLine(refs, targets) : '')
+      ? sendToAgent(editor, text, refs, skill, kits, docs, composeTurnContext(policy, targets.length ? eachLine(refs, targets) : ''))
       : generateDirect(editor, text, eachRuns(refs, targets, () => text), mode === 'video', onError)).catch(fail)
   }
 
@@ -150,6 +152,7 @@ export function Composer({ editor, busy, onError }: { editor: Editor; busy: bool
   const kitMentions = at ? library.filter((k) => k.name.toLowerCase().includes(at[1].toLowerCase()) && !kits.some((x) => x.id === k.id)).slice(0, 8) : []
   const clearAt = () => draftAtom.set(draft.slice(0, at!.index) + (at!.index ? ' ' : ''))
   const modeInfo = MODES.find(([m]) => m === mode)!
+  const policy = useValue('turn policy', () => turnPolicyAtom.get(), [])
 
   return (
     <div
