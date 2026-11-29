@@ -5,7 +5,7 @@ import { saveNow, saveStateAtom } from '../autosave'
 import { api } from '../comfy'
 import { createWorkbenchClient, type WorkspaceChoice, type WorkspaceEntry } from '../workbenchState'
 import { Modal } from './Modal'
-import { DirectoryPicker } from './DirectoryPicker'
+import { createNativeDirectoryPicker } from '../workspaceDirectories'
 import './ProjectSettings.css'
 
 export const projectSettingsOpenAtom = atom<boolean>('project settings open', false)
@@ -13,6 +13,7 @@ export const projectSettingsOpenAtom = atom<boolean>('project settings open', fa
 interface ProjectSettingsProps { editor: Editor; projectId: string; onError: (msg: string) => void }
 
 const client = createWorkbenchClient(api)
+const nativeDirectoryPicker = createNativeDirectoryPicker(api)
 const messageOf = (error: unknown) => error instanceof Error ? error.message : String(error)
 
 /** Mount once beside the other app dialogs; both project headers share this atom. */
@@ -35,6 +36,7 @@ function ProjectSettingsForm({ editor, projectId, onError }: ProjectSettingsProp
   const [confirmation, setConfirmation] = useState<WorkspaceChoice | null>(null)
   const lifetime = useRef<AbortController | null>(null)
   const busy = useRef(false)
+  const nativePicker = useRef<AbortController | null>(null)
   const latest = useRef({ editor, projectId, onError })
   latest.current = { editor, projectId, onError }
 
@@ -43,6 +45,7 @@ function ProjectSettingsForm({ editor, projectId, onError }: ProjectSettingsProp
     && projectSettingsOpenAtom.get()
 
   useEffect(() => {
+    nativePicker.current?.abort(); nativePicker.current = null
     setTitle(editor.getDocumentSettings().name); setConfirmation(null); setError(''); setChoosingDirectory(false)
     busy.current = false; setSaving(false)
   }, [editor, projectId])
@@ -64,11 +67,11 @@ function ProjectSettingsForm({ editor, projectId, onError }: ProjectSettingsProp
         setLoadError(message); latest.current.onError(message)
       })
       .finally(() => { if (isCurrent(controller)) setLoading(false) })
-    return () => { controller.abort() }
+    return () => { controller.abort(); nativePicker.current?.abort() }
   }, [editor, projectId, readAttempt])
 
   const close = () => {
-    lifetime.current?.abort()
+    lifetime.current?.abort(); nativePicker.current?.abort(); nativePicker.current = null
     projectSettingsOpenAtom.set(false)
   }
   const changed = (field: 'title' | 'name' | 'path', value: string) => {
@@ -76,6 +79,27 @@ function ProjectSettingsForm({ editor, projectId, onError }: ProjectSettingsProp
     if (field === 'title') setTitle(value)
     else if (field === 'name') setName(value)
     else setPath(value)
+  }
+  const chooseDirectory = async () => {
+    const owner = lifetime.current
+    if (!owner || !isCurrent(owner) || nativePicker.current || busy.current || loading || !workspace) return
+    const controller = new AbortController()
+    nativePicker.current = controller; setChoosingDirectory(true); setError('')
+    try {
+      const result = await nativeDirectoryPicker(projectId, path, AbortSignal.any([owner.signal, controller.signal, AbortSignal.timeout(150000)]))
+      if (controller.signal.aborted || nativePicker.current !== controller || !isCurrent(owner) || !result.selected) return
+      changed('path', result.path)
+      if (!name.trim()) setName(result.path.split(/[\\/]/).filter(Boolean).at(-1) || '工作区')
+    } catch (cause) {
+      if (controller.signal.aborted || !isCurrent(owner)) return
+      const message = messageOf(cause)
+      setError(message); latest.current.onError(message)
+    } finally {
+      if (nativePicker.current === controller) {
+        nativePicker.current = null
+        if (isCurrent(owner)) setChoosingDirectory(false)
+      }
+    }
   }
   const save = async (confirmed = false) => {
     const controller = lifetime.current
@@ -133,10 +157,10 @@ function ProjectSettingsForm({ editor, projectId, onError }: ProjectSettingsProp
           </label>
           <div className="ca-rename__field">
             <label htmlFor="project-settings-workspace-path">工作区绝对路径</label>
-            <div className="ca-project-settings__path-row"><input id="project-settings-workspace-path" className="ca-panel__input" name="workspace-path" value={path} placeholder="E:/Projects/MyFilm" spellCheck={false} disabled={loading || saving || !workspace || choosingDirectory} onChange={event => changed('path', event.target.value)} aria-describedby="project-settings-workspace-hint" /><button type="button" className="ca-panel__secondary" disabled={loading || saving || !workspace} aria-expanded={choosingDirectory} onClick={() => setChoosingDirectory(value => !value)}>选择目录</button></div>
+            <div className="ca-project-settings__path-row"><input id="project-settings-workspace-path" className="ca-panel__input" name="workspace-path" value={path} placeholder="E:/Projects/MyFilm" spellCheck={false} disabled={loading || saving || !workspace || choosingDirectory} onChange={event => changed('path', event.target.value)} aria-describedby="project-settings-workspace-hint" /><button type="button" className="ca-panel__secondary" disabled={loading || saving || !workspace || choosingDirectory} onClick={() => void chooseDirectory()}>{choosingDirectory ? '选择中…' : '选择目录'}</button></div>
           </div>
-          {choosingDirectory && <DirectoryPicker key={projectId} projectId={projectId} initialPath={path} onCancel={() => setChoosingDirectory(false)} onChoose={selected => { const controller = lifetime.current; if (!controller || !isCurrent(controller)) return; changed('path', selected); if (!name.trim()) setName(selected.split(/[\\/]/).filter(Boolean).at(-1) || '工作区'); setChoosingDirectory(false) }} />}
-          <p className="ca-project-settings__hint" id="project-settings-workspace-hint">由你选择文件目录。目录不存在时，保存后会先请你确认创建。{!workspace?.chosen && '首次设置时，两项留空即可仅保存项目名称。'}</p>
+          {choosingDirectory && <p className="ca-project-settings__hint" role="status">已打开 Windows 文件夹窗口，可在系统窗口中选择、新建目录或重命名。取消选择会保留当前草稿；系统窗口内的新建、重命名按 Windows 原生行为生效。</p>}
+          <p className="ca-project-settings__hint" id="project-settings-workspace-hint">“选择目录”打开 Windows 原生窗口，支持系统新建文件夹、重命名和右键菜单。也可直接输入绝对路径；目录不存在时，保存后会先请你确认创建。{!workspace?.chosen && '首次设置时，两项留空即可仅保存项目名称。'}</p>
           <p className="ca-project-settings__hint">工作区仅用于此项目的新对话；已有会话继续使用原先绑定的目录。</p>
           {loadError && <div className="ca-project-settings__error" role="alert"><p>{loadError}</p><p>仍可仅保存项目名称，已有工作区绑定保持原样。</p><button type="button" className="ca-panel__secondary" disabled={loading || saving} onClick={() => setReadAttempt(value => value + 1)}>重新读取工作区</button></div>}
         </section>

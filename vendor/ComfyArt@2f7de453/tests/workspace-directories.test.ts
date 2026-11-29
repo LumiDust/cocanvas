@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { createDirectoryBrowser } from '../src/workspaceDirectories.ts'
+import { createDirectoryBrowser, createNativeDirectoryPicker } from '../src/workspaceDirectories.ts'
 
 const page = {path:'E:/场景 文件',parent:'E:/',roots:[{name:'E:',path:'E:/'}],directories:[{name:'镜头 01',path:'E:/场景 文件/镜头 01'}],has_more:false,next_offset:null}
 test('directory browsing uses the authenticated read-only transport and encodes absolute Unicode paths',async()=>{
@@ -31,4 +31,27 @@ test('directory permission and offline responses are visible; malformed rows nev
   await assert.rejects(createDirectoryBrowser(async()=>new Response('<html>offline</html>',{status:503}))('P','E:/'),/无效响应/)
   await assert.rejects(createDirectoryBrowser(async()=>Response.json({...page,directories:[{name:'bad',path:42}]}))('P','E:/'),/目录/)
   await assert.rejects(createDirectoryBrowser(async()=>Response.json({...page,next_offset:-2,has_more:true}))('P','E:/'),/目录/)
+})
+
+test('native chooser posts only the current project and initial path, preserving identity and cancellation',async()=>{
+  const calls: Array<{path:string;init?:RequestInit}>=[],controller=new AbortController()
+  const choose=createNativeDirectoryPicker(async(path,init)=>{calls.push({path,init});return Response.json({selected:true,path:'E:/素材/镜头 01'})})
+  assert.deepEqual(await choose('P','E:/素材',controller.signal),{selected:true,path:'E:/素材/镜头 01'})
+  assert.equal(calls[0].path,'/comfyart/workbench/choose-directory')
+  assert.equal(calls[0].init?.method,'POST')
+  assert.deepEqual(JSON.parse(String(calls[0].init?.body)),{project:'P',path:'E:/素材'})
+  assert.equal(calls[0].init?.signal,controller.signal)
+  assert.equal(calls[0].init?.cache,'no-store')
+})
+
+test('native chooser cancellation is a normal result without a fabricated directory',async()=>{
+  const choose=createNativeDirectoryPicker(async()=>Response.json({selected:false,path:null}))
+  assert.deepEqual(await choose('P',''),{selected:false,path:null})
+})
+
+test('native chooser never treats malformed success as a chosen folder and preserves clear errors',async()=>{
+  await assert.rejects(createNativeDirectoryPicker(async()=>Response.json({selected:true,path:null}))('P'),/原生/)
+  await assert.rejects(createNativeDirectoryPicker(async()=>Response.json({selected:false,path:'E:/fake'}))('P'),/原生/)
+  await assert.rejects(createNativeDirectoryPicker(async()=>Response.json({error:'系统窗口已打开'},{status:409}))('P'),/系统窗口已打开/)
+  await assert.rejects(createNativeDirectoryPicker(async()=>new Response('offline',{status:503}))('P'),/无效响应/)
 })

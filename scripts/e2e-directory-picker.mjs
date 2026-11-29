@@ -1,8 +1,13 @@
 import assert from 'node:assert/strict'
 import path from 'node:path'
-const origin=process.env.COCANVAS_URL||'http://127.0.0.1:8194',cdp=process.env.CDP_URL||'http://127.0.0.1:9232'
-const project='picker-'+crypto.randomUUID().slice(0,8),fixture=path.resolve('.runtime/directory-picker-fixture'),scene=path.join(fixture,'场景 素材'),chosen=path.join(scene,'镜头 01')
-const receipt={project,checks:[],workspaceWrites:[],browseRequests:0,agentRequests:0,gpuRequests:0,errors:[]}
+import {execFile} from 'node:child_process'
+import {promisify} from 'node:util'
+const exec=promisify(execFile)
+const origin=process.env.COCANVAS_URL||'http://127.0.0.1:8196',cdp=process.env.CDP_URL||'http://127.0.0.1:9234'
+const owner=Number(process.env.NATIVE_PICKER_OWNER_PID),python=process.env.PICKER_TEST_PYTHON||'C:/ComfyUI-aki-v3/python/python.exe'
+assert(Number.isSafeInteger(owner)&&owner>0,'NATIVE_PICKER_OWNER_PID must be the isolated acceptance host')
+const project='native-picker-'+crypto.randomUUID().slice(0,8),chosen=path.resolve('.runtime/directory-picker-fixture/场景 素材/镜头 01')
+const receipt={project,checks:[],nativeWindows:[],workspaceWrites:[],customBrowseRequests:0,agentRequests:0,gpuRequests:0,errors:[]}
 const check=(name,value)=>{receipt.checks.push({name,pass:!!value});assert(value,name)}
 const pause=ms=>new Promise(r=>setTimeout(r,ms))
 const api=async route=>{const r=await fetch(origin+'/api/comfyart/'+route);if(!r.ok)throw Error(route+': '+r.status);return r.json()}
@@ -13,48 +18,50 @@ const wait=async(expression,label)=>{for(let i=0;i<200;i++){if(await ev('Boolean
 const click=async expression=>{await ev('(()=>{const e='+expression+';if(!e||e.disabled)throw Error("button unavailable");e.click()})()');await pause(70)}
 const button=(scope,label)=>'[...document.querySelectorAll('+JSON.stringify(scope+' button')+')].find(b=>b.textContent.trim()==='+JSON.stringify(label)+')'
 const input=async(selector,value)=>{await ev('(()=>{const e=document.querySelector('+JSON.stringify(selector)+');if(!e||e.disabled)throw Error("input unavailable");Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(e,'+JSON.stringify(value)+');e.dispatchEvent(new Event("input",{bubbles:true}))})()');await pause(60)}
-const current=p=>'document.querySelector(".ca-directory-picker__current")?.textContent==='+JSON.stringify(p)+'&&document.querySelector(".ca-directory-picker__list")?.getAttribute("aria-busy")==="false"'
-const enter=async p=>{await click('[...document.querySelectorAll("[data-directory-path]")].find(b=>b.dataset.directoryPath==='+JSON.stringify(p)+')');await wait(current(p),'enter '+p)}
-const open=async()=>{await click(button('.ca-project-settings','选择目录'));await wait('document.querySelector(".ca-directory-picker .ca-panel__primary")&&!document.querySelector(".ca-directory-picker .ca-panel__primary").disabled','directory list')}
+
+const driver=async action=>{const args=['-X','utf8','scripts/windows-native-picker-driver.py','--owner-pid',String(owner),'--action',action,'--timeout','18'];const r=await exec(python,args,{timeout:22000,windowsHide:true});return JSON.parse(r.stdout)}
+const picker=()=>button('.ca-project-settings','选择目录')
 try{
  browser=await connect((await (await fetch(cdp+'/json/version')).json()).webSocketDebuggerUrl)
  target=(await browser.send('Target.createTarget',{url:'about:blank',background:true})).targetId
  page=await connect((await (await fetch(cdp+'/json/list')).json()).find(t=>t.id===target).webSocketDebuggerUrl)
- page.on=m=>{if(m.method==='Runtime.exceptionThrown')receipt.errors.push(m.params.exceptionDetails.exception?.description||m.params.exceptionDetails.text);if(m.method==='Network.requestWillBeSent'){const r=m.params.request,p=new URL(r.url).pathname;if(p.endsWith('/workbench/directories'))receipt.browseRequests++;if(r.method==='POST'&&p.endsWith('/workbench/workspace'))receipt.workspaceWrites.push(JSON.parse(r.postData||'{}'));if(r.method==='POST'&&p.includes('/bot/chats'))receipt.agentRequests++;if(r.method==='POST'&&p.endsWith('/prompt'))receipt.gpuRequests++}}
+ page.on=m=>{if(m.method==='Runtime.exceptionThrown')receipt.errors.push(m.params.exceptionDetails.exception?.description||m.params.exceptionDetails.text);if(m.method==='Network.requestWillBeSent'){const r=m.params.request,p=new URL(r.url).pathname;if(p.endsWith('/workbench/directories'))receipt.customBrowseRequests++;if(r.method==='POST'&&p.endsWith('/workbench/workspace'))receipt.workspaceWrites.push(JSON.parse(r.postData||'{}'));if(r.method==='POST'&&p.includes('/bot/chats'))receipt.agentRequests++;if(r.method==='POST'&&p.endsWith('/prompt'))receipt.gpuRequests++}}
  await page.send('Page.enable');await page.send('Runtime.enable');await page.send('Network.enable');await page.send('Network.setCacheDisabled',{cacheDisabled:true});await page.send('Emulation.setDeviceMetricsOverride',{width:1440,height:1050,deviceScaleFactor:1,mobile:false});await page.send('Page.bringToFront')
  await page.send('Page.navigate',{url:origin+'/comfyart/?project='+project+'&new=1'})
  await wait('document.querySelector(".ca-head__settings")','original project entry');await click('document.querySelector(".ca-head__settings")')
  await wait('document.querySelector(".ca-project-settings [name=workspace-path]")&&!document.querySelector(".ca-project-settings [name=workspace-path]").disabled','project settings ready')
- const originalTitle=await ev('document.querySelector(".ca-head__name").value')
- check('picker-button-next-to-original-path-input',await ev('!!document.querySelector(".ca-project-settings__path-row button")'))
- await open()
- check('blank-workspace-opens-real-host-directory',await ev('!!document.querySelector(".ca-directory-picker__current").textContent&&!document.querySelector(".ca-directory-picker__current").textContent.includes("Users")'))
- check('drive-roots-available',await ev('document.querySelectorAll(".ca-directory-picker select option").length>=1'))
- await page.send('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});await page.send('Input.dispatchKeyEvent',{type:'keyUp',key:'Escape',code:'Escape',windowsVirtualKeyCode:27})
- await wait('!document.querySelector(".ca-directory-picker")&&document.querySelector(".ca-project-settings")','Escape only closes picker')
- check('escape-preserves-original-project-dialog',await ev('!!document.querySelector(".ca-project-settings")'))
- await open();await input('.ca-directory-picker [aria-label="浏览目录路径"]',fixture)
- check('edited-address-cannot-select-stale-location',await ev('document.querySelector(".ca-directory-picker .ca-panel__primary").disabled'))
- await click(button('.ca-directory-picker','转到'));await wait(current(fixture),'fixture root')
- check('files-are-not-listed',await ev('![...document.querySelectorAll(".ca-directory-picker [data-directory-path]")].some(b=>b.textContent.includes("不是目录.txt"))'))
- await enter(scene);await click('document.querySelector(".ca-directory-picker [aria-label=返回上级目录]")');await wait(current(fixture),'parent')
- check('parent-navigation-keeps-absolute-host-path',await ev(current(fixture)))
- await enter(scene);await enter(chosen);await click(button('.ca-directory-picker','取消选择'))
- check('cancel-picker-keeps-existing-draft',await ev('document.querySelector(".ca-project-settings [name=workspace-path]").value===""'))
- check('browse-and-cancel-do-not-write-workspace',receipt.workspaceWrites.length===0&&!(await api('workbench/state?project='+project)).workspace.chosen)
- await open();await input('.ca-directory-picker [aria-label="浏览目录路径"]',fixture);await click(button('.ca-directory-picker','转到'));await wait(current(fixture),'second root');await enter(scene);await enter(chosen)
- await click(button('.ca-directory-picker','使用此目录'));await wait('!document.querySelector(".ca-directory-picker")','choice fills draft')
- check('choice-fills-absolute-path',await ev('document.querySelector(".ca-project-settings [name=workspace-path]").value==='+JSON.stringify(chosen)))
- check('empty-workspace-name-suggests-folder-name',await ev('document.querySelector(".ca-project-settings [name=workspace-name]").value==="镜头 01"'))
- check('choice-is-not-an-implicit-save',receipt.workspaceWrites.length===0&&await ev('document.querySelector(".ca-head__name").value==='+JSON.stringify(originalTitle)))
- await input('.ca-project-settings [name=project-name]','目录选择验收');await click('document.querySelector(".ca-project-settings button[type=submit]")')
- await wait('!document.querySelector(".ca-project-settings")','explicit project save')
+ await click(picker());const initial=await driver('cancel');receipt.nativeWindows.push(initial)
+ await wait('document.querySelector(".ca-project-settings__path-row button")?.textContent==="选择目录"','initial native cancel')
+ check('blank-initial-path-opens-native-system-dialog',initial.windowClass==='#32770'&&initial.shellControls.some(c=>/DirectUI|DUIView/.test(c)))
+ check('initial-native-cancel-does-not-invent-a-workspace',await ev('document.querySelector(".ca-project-settings [name=workspace-path]").value===""')&&receipt.workspaceWrites.length===0)
+ await input('.ca-project-settings [name=workspace-path]',chosen);await input('.ca-project-settings [name=workspace-name]','保持我的名称')
+ check('no-custom-folder-browser',await ev('!document.querySelector(".ca-directory-picker")'))
+ await click(picker());await wait('document.querySelector(".ca-project-settings").innerText.includes("选择中…")','native request pending')
+ const cancelled=await driver('cancel');receipt.nativeWindows.push(cancelled)
+ check('actual-modern-windows-shell-dialog',cancelled.windowClass==='#32770'&&cancelled.title==='选择工作区目录'&&cancelled.shellControls.some(c=>/DirectUI|DUIView/.test(c)))
+ await wait('document.querySelector(".ca-project-settings__path-row button")?.textContent==="选择目录"','native cancel result')
+ check('native-cancel-keeps-current-draft',await ev('document.querySelector(".ca-project-settings [name=workspace-path]").value==='+JSON.stringify(chosen)+'&&document.querySelector(".ca-project-settings [name=workspace-name]").value==="保持我的名称"'))
+ check('cancel-is-not-a-workspace-save',receipt.workspaceWrites.length===0)
+ await click(picker());const selected=await driver('choose');receipt.nativeWindows.push(selected)
+ await wait('document.querySelector(".ca-project-settings__path-row button")?.textContent==="选择目录"','native selection result')
+ const selectedPath=await ev('document.querySelector(".ca-project-settings [name=workspace-path]").value')
+ check('native-selection-returns-full-unicode-path',path.resolve(selectedPath)===chosen)
+ check('native-selection-preserves-workspace-name',await ev('document.querySelector(".ca-project-settings [name=workspace-name]").value==="保持我的名称"'))
+ check('native-selection-only-changes-draft',receipt.workspaceWrites.length===0&&!(await api('workbench/state?project='+project)).workspace.chosen)
+ check('no-self-built-directory-enumeration',receipt.customBrowseRequests===0&&await ev('!document.querySelector(".ca-directory-picker")'))
+ await input('.ca-project-settings [name=project-name]','Windows原生目录验收');await click('document.querySelector(".ca-project-settings button[type=submit]")')
+ await wait('!document.querySelector(".ca-project-settings")','explicit save')
  const state=await api('workbench/state?project='+project)
- check('explicit-save-binds-chosen-directory',state.workspace.chosen&&path.resolve(state.workspace.path)===chosen&&state.workspace.name==='镜头 01')
- check('existing-directory-never-created-by-picker',receipt.workspaceWrites.length===1&&receipt.workspaceWrites[0].create===false)
- await page.send('Page.reload',{ignoreCache:true});await wait('document.querySelector(".ca-head__name")?.value==="目录选择验收"','reload persistence')
- await click('document.querySelector(".ca-head__settings")');await wait('document.querySelector(".ca-project-settings [name=workspace-path]")?.value==='+JSON.stringify(chosen),'persisted directory')
- check('selected-directory-survives-reload',await ev('document.querySelector(".ca-project-settings [name=workspace-path]").value==='+JSON.stringify(chosen)))
- check('zero-agent-and-generation-requests',receipt.agentRequests===0&&receipt.gpuRequests===0);check('no-unhandled-browser-errors',receipt.errors.length===0)
+ check('original-explicit-save-binds-native-path',state.workspace.chosen&&path.resolve(state.workspace.path)===chosen&&state.workspace.name==='保持我的名称')
+ check('existing-directory-does-not-trigger-creation',receipt.workspaceWrites.length===1&&receipt.workspaceWrites[0].create===false)
+ await page.send('Page.reload',{ignoreCache:true});await wait('document.querySelector(".ca-head__name")?.value==="Windows原生目录验收"','reload persistence');await click('document.querySelector(".ca-head__settings")')
+ await wait('document.querySelector(".ca-project-settings [name=workspace-path]")&&!document.querySelector(".ca-project-settings [name=workspace-path]").disabled','reopened project')
+ check('native-chosen-workspace-survives-reload',path.resolve(await ev('document.querySelector(".ca-project-settings [name=workspace-path]").value'))===chosen)
+ await click(picker());const pending=await driver('inspect');receipt.nativeWindows.push(pending)
+ await click(button('.ca-project-settings','取消'));await wait('!document.querySelector(".ca-project-settings")','modal closed')
+ const released=await driver('wait-closed');check('closing-form-releases-owned-native-window',released.closed===true)
+ check('zero-model-and-generation-dispatch',receipt.agentRequests===0&&receipt.gpuRequests===0)
+ check('no-unhandled-browser-errors',receipt.errors.length===0)
  receipt.ok=true
-}catch(e){receipt.ok=false;receipt.error=e.stack||String(e);process.exitCode=1;if(page)receipt.body=await ev('document.body.innerText.slice(0,4000)').catch(()=>null)}finally{if(browser&&target)await browser.send('Target.closeTarget',{targetId:target}).catch(()=>{});page?.close();browser?.close();console.log(JSON.stringify(receipt,null,2))}
+}catch(e){receipt.ok=false;receipt.error=e.stack||String(e);process.exitCode=1;if(page)receipt.body=await ev('document.body.innerText.slice(0,3500)').catch(()=>null);try{await driver('cancel')}catch{}}
+finally{if(browser&&target)await browser.send('Target.closeTarget',{targetId:target}).catch(()=>{});page?.close();browser?.close();console.log(JSON.stringify(receipt,null,2))}

@@ -765,7 +765,7 @@
 +    return 'Load the matching native DSH skill with its original skill tool; requested name is user data: ' + json.dumps(skill_name, ensure_ascii=False) + '. Do not replace it with a flattened ComfyArt instruction pack.\n\n' + text
 --- /dev/null
 +++ b/api/workbench_state.py
-@@ -0,0 +1,179 @@
+@@ -0,0 +1,240 @@
 +"""Workbench state: what the canvas needs to know before it can start a conversation.
 +
 +One endpoint answers three questions the page asks on load: which agent runtimes
@@ -785,7 +785,7 @@
 +
 +from aiohttp import ClientSession, web
 +
-+from ..bot import directory_browser, workspace_store
++from ..bot import directory_browser, native_directory_picker, workspace_store
 +from .agent_configuration import collect_agent_configuration
 +from ._common import bad_request, error, json_body, request_user, routes
 +
@@ -793,6 +793,10 @@
 +COMFY_URL_KEY = "cocanvas.comfy_url"
 +BACKEND_PROBE_KEY = "comfyart.backend_probe"
 +BACKEND_TIMEOUT_S = 5.0
++NATIVE_PICKER_KEY = "comfyart.native_directory_picker"
++_OPEN_DIRECTORY_PICKERS: dict[int, web.Request] = {}
++PICKER_LOCAL_ONLY = "目录选择窗口只能在这台运行共绘的电脑上打开"
++PICKER_SAME_ORIGIN_ONLY = "目录选择窗口只接受本页面的同源请求"
 +
 +
 +def _offline(url: str, detail: str = "") -> dict[str, Any]:
@@ -867,11 +871,7 @@
 +@routes.get("/comfyart/workbench/directories")
 +async def workbench_directories(request: web.Request) -> web.Response:
 +    user = request_user(request)
-+    try:
-+        local = ipaddress.ip_address(request.remote).is_loopback
-+    except (TypeError, ValueError):
-+        local = False
-+    if not local:
++    if not _is_loopback(request):
 +        return error("目录浏览只能在这台运行共绘的电脑上进行", 403)
 +    for key in request.query:
 +        if key not in {"project", "path", "offset", "limit"}:
@@ -911,6 +911,67 @@
 +    except workspace_store.WorkspaceError as exc:
 +        return error(str(exc), exc.status)
 +    return web.json_response({"user": user, "project": project, **outcome})
++
++
++@routes.post("/comfyart/workbench/choose-directory")
++async def workbench_choose_directory(request: web.Request) -> web.Response:
++    """Open the native folder window for this machine and report the choice.
++
++    The window is a local capability, so identity, loopback and same-origin are
++    all settled before any UI appears. Choosing is never saving: nothing here
++    writes a workspace, and a selected answer must already be an existing
++    absolute directory.
++    """
++    user = request_user(request)
++    if not _is_loopback(request):
++        return error(PICKER_LOCAL_ONLY, 403)
++    if not _same_origin(request):
++        return error(PICKER_SAME_ORIGIN_ONLY, 403)
++    if not native_directory_picker.platform_supported():
++        return error(native_directory_picker.UNSUPPORTED_MESSAGE, 501)
++    body = await json_body(request)
++    if set(body) - {"project", "path"}:
++        raise bad_request("unexpected directory picker field")
++    project = _text_field(body, "project", required=True)
++    if "\x00" in project:
++        raise bad_request("project must be a nonempty string without NUL characters")
++    requested = _text_field(body, "path", required=False)
++    if requested and ("\x00" in requested or not os.path.isabs(requested)):
++        raise bad_request("path must be an absolute directory path")
++    if requested and os.path.lexists(requested) and not os.path.isdir(requested):
++        raise bad_request("path must name a directory")
++    app_id = id(request.app)
++    if app_id in _OPEN_DIRECTORY_PICKERS:
++        return error(native_directory_picker.BUSY_MESSAGE, 409)
++    workspace = workspace_store.get_workspace(project, user)
++    initial = native_directory_picker.resolve_initial_directory(
++        workspace.get("path") if workspace.get("exists") else None, requested or None)
++    chooser = request.app.get(NATIVE_PICKER_KEY)
++    if chooser is None:
++        chooser = native_directory_picker.choose_directory
++    _OPEN_DIRECTORY_PICKERS[app_id] = request
++    try:
++        answer = native_directory_picker.normalize_answer(
++            await chooser(initial, request=request))
++    except native_directory_picker.DirectoryPickerError as exc:
++        return error(str(exc), exc.status)
++    finally:
++        _OPEN_DIRECTORY_PICKERS.pop(app_id, None)
++    return web.json_response(answer)
++
++
++def _is_loopback(request: web.Request) -> bool:
++    """Only this machine may browse its disks or open a native window for them."""
++    try:
++        return ipaddress.ip_address(request.remote).is_loopback
++    except (TypeError, ValueError):
++        return False
++
++
++def _same_origin(request: web.Request) -> bool:
++    """A supplied Origin must name this same page origin; same-document requests omit it."""
++    supplied = request.headers.getall("Origin", [])
++    return not supplied or (len(supplied) == 1 and supplied[0] == request.scheme + "://" + request.host)
 +
 +
 +def _browse_project_directories(project: str, user: str, path: str | None,
@@ -1142,6 +1203,250 @@
 +    if notice:
 +        result["notice"] = notice
 +    return result
+--- /dev/null
++++ b/bot/native_directory_picker.py
+@@ -0,0 +1,241 @@
++"""Native folder picker: one modal Windows Shell window, owned by a child process.
++
++The webpage requests a native folder window from its local backend. The host
++keeps answering HTTP while the window is open. This module owns that seam:
++it resolves the
++directory the window starts in, runs windows_directory_dialog.py as a hidden
++child process, and reports exactly {"selected": bool, "path": str | None}.
++
++Choosing is not saving. Nothing here writes a workspace, and an answer is only
++accepted when it names an existing absolute directory. The window is owned: the
++child is killed and reaped when it times out, when the caller's page closes, or
++when the request is cancelled.
++"""
++from __future__ import annotations
++
++import asyncio
++import contextlib
++import json
++import os
++from pathlib import Path
++import sys
++from typing import Any
++
++HELPER_NAME = "windows_directory_dialog.py"
++HELPER_TIMEOUT_S = 120.0
++CLOSE_POLL_S = 0.05
++STDOUT_LIMIT = 65536
++CREATE_NO_WINDOW = 0x08000000
++
++UNSUPPORTED_MESSAGE = "当前系统不支持原生目录窗口，请直接输入绝对路径"
++BUSY_MESSAGE = "目录选择窗口已经打开，请先在窗口中完成选择"
++TIMEOUT_MESSAGE = "目录选择窗口长时间没有响应，已结束本次选择"
++CANCELLED_MESSAGE = "页面连接已关闭，已结束目录选择"
++UNEXPECTED_MESSAGE = "原生目录窗口返回了无法识别的结果"
++
++class DirectoryPickerError(Exception):
++    """A directory-picker failure carrying the HTTP status the route should use."""
++
++    def __init__(self, message: str, status: int = 400) -> None:
++        super().__init__(message)
++        self.status = status
++
++
++class DirectoryPickerUnavailable(DirectoryPickerError):
++    def __init__(self, message: str = UNSUPPORTED_MESSAGE) -> None:
++        super().__init__(message, 501)
++
++
++class DirectoryPickerBusy(DirectoryPickerError):
++    def __init__(self, message: str = BUSY_MESSAGE) -> None:
++        super().__init__(message, 409)
++
++
++class DirectoryPickerCancelled(DirectoryPickerError):
++    def __init__(self, message: str = CANCELLED_MESSAGE) -> None:
++        super().__init__(message, 499)
++
++
++class DirectoryPickerTimeout(DirectoryPickerError):
++    def __init__(self, message: str = TIMEOUT_MESSAGE) -> None:
++        super().__init__(message, 504)
++
++
++def platform_supported() -> bool:
++    """The Shell folder window exists only on Windows; other hosts keep manual paths."""
++    return os.name == "nt"
++
++
++def helper_script_path() -> str:
++    """Absolute path of the owned child script; never resolved through the caller's cwd."""
++    return os.path.join(os.path.dirname(os.path.abspath(__file__)), HELPER_NAME)
++
++
++def resolve_initial_directory(workspace_path: str | None, requested: str | None = None,
++                              *, cwd: str | None = None) -> str:
++    """Return the existing absolute directory the window should open at.
++
++    An explicit path wins, and a missing one falls back to its nearest existing
++    parent so the window never opens somewhere the user did not ask for. Without
++    an explicit path: this project's chosen workspace when it still exists, else
++    the host's working directory, else that directory's nearest existing parent.
++    """
++    if isinstance(requested, str) and requested.strip():
++        return _nearest_existing_directory(requested)
++    fallback = cwd or _current_directory()
++    if isinstance(workspace_path, str) and workspace_path.strip() and _is_directory(workspace_path):
++        return os.path.abspath(workspace_path)
++    return _nearest_existing_directory(fallback)
++
++
++def normalize_answer(payload: Any) -> dict[str, Any]:
++    """Validate one picker answer; both the child parser and the route use this."""
++    if not isinstance(payload, dict):
++        raise DirectoryPickerError(UNEXPECTED_MESSAGE, 500)
++    selected = payload.get("selected")
++    if not isinstance(selected, bool):
++        raise DirectoryPickerError(UNEXPECTED_MESSAGE, 500)
++    if not selected:
++        return {"selected": False, "path": None}
++    path = payload.get("path")
++    if not isinstance(path, str) or not os.path.isabs(path) or not _is_directory(path):
++        raise DirectoryPickerError(UNEXPECTED_MESSAGE, 500)
++    return {"selected": True, "path": os.path.abspath(path)}
++
++
++async def choose_directory(initial_path: str, *, request: Any = None,
++                           timeout: float = HELPER_TIMEOUT_S) -> dict[str, Any]:
++    """Open one native folder window and report the user's answer.
++
++    request is the aiohttp request whose connection owns the window: if the page
++    closes while the window waits, the owned child is killed instead of leaving a
++    modal window behind. Every exit path kills and reaps the child.
++    """
++    if not platform_supported():
++        raise DirectoryPickerUnavailable()
++    starter = asyncio.create_task(_start_helper(initial_path))
++    try:
++        process = await asyncio.shield(starter)
++    except asyncio.CancelledError:
++        # Subprocess creation can finish after request cancellation. Retain its
++        # ownership receipt, then close exactly that child before propagating.
++        try:
++            process = await starter
++        except Exception:
++            pass
++        else:
++            await _terminate(process)
++        raise
++    try:
++        return await _collect(process, request=request, timeout=timeout)
++    finally:
++        cleanup = asyncio.create_task(_terminate(process))
++        try:
++            await asyncio.shield(cleanup)
++        except asyncio.CancelledError:
++            await cleanup
++            raise
++
++
++async def _start_helper(initial_path: str) -> Any:
++    script = helper_script_path()
++    if not os.path.isfile(script):
++        raise DirectoryPickerError("原生目录窗口组件缺失", 500)
++    executable = sys.executable
++    if not executable:
++        raise DirectoryPickerError("找不到可用的 Python 解释器来打开目录窗口", 500)
++    options: dict[str, Any] = {
++        "stdin": asyncio.subprocess.DEVNULL,
++        "stdout": asyncio.subprocess.PIPE,
++        "stderr": asyncio.subprocess.DEVNULL,
++    }
++    if os.name == "nt":
++        options["creationflags"] = CREATE_NO_WINDOW
++    try:
++        return await asyncio.create_subprocess_exec(
++            executable, "-X", "utf8", script, str(initial_path), **options)
++    except OSError as exc:
++        raise DirectoryPickerError("无法启动原生目录窗口", 500) from exc
++
++
++async def _collect(process: Any, *, request: Any, timeout: float) -> dict[str, Any]:
++    reader = asyncio.ensure_future(_read_helper(process))
++    watcher = asyncio.ensure_future(_connection_closed(request))
++    try:
++        done, _ = await asyncio.wait({reader, watcher}, timeout=timeout,
++                                     return_when=asyncio.FIRST_COMPLETED)
++        if reader in done:
++            raw = reader.result()
++            if process.returncode != 0:
++                raise DirectoryPickerError(UNEXPECTED_MESSAGE, 500)
++            return _decode(raw)
++        if watcher in done:
++            raise DirectoryPickerCancelled()
++        raise DirectoryPickerTimeout()
++    finally:
++        for task in (reader, watcher):
++            if not task.done():
++                task.cancel()
++        await asyncio.gather(reader, watcher, return_exceptions=True)
++
++
++async def _read_helper(process: Any) -> bytes:
++    stdout, _ = await process.communicate()
++    return stdout or b""
++
++
++async def _connection_closed(request: Any) -> None:
++    if request is None:
++        await asyncio.Event().wait()
++    while True:
++        transport = getattr(request, "transport", None)
++        if transport is None or transport.is_closing():
++            return
++        await asyncio.sleep(CLOSE_POLL_S)
++
++
++def _decode(raw: bytes) -> dict[str, Any]:
++    if not raw or len(raw) > STDOUT_LIMIT:
++        raise DirectoryPickerError(UNEXPECTED_MESSAGE, 500)
++    try:
++        payload = json.loads(raw.decode("utf-8", "strict").strip())
++    except (UnicodeDecodeError, ValueError):
++        raise DirectoryPickerError(UNEXPECTED_MESSAGE, 500) from None
++    if isinstance(payload, dict):
++        detail = payload.get("error")
++        if isinstance(detail, str) and detail.strip():
++            raise DirectoryPickerError(detail.strip()[:240], 500)
++    return normalize_answer(payload)
++
++
++async def _terminate(process: Any) -> None:
++    """Dispose only the child receipt returned by our own subprocess factory."""
++    if process.returncode is None:
++        with contextlib.suppress(ProcessLookupError):
++            process.kill()
++    await process.wait()
++
++
++def _current_directory() -> str:
++    try:
++        return os.getcwd()
++    except OSError:
++        return os.path.abspath(os.sep)
++
++
++def _is_directory(path: str) -> bool:
++    try:
++        return os.path.isdir(path)
++    except (OSError, ValueError):
++        return False
++
++
++def _nearest_existing_directory(raw: str) -> str:
++    try:
++        start = Path(os.path.abspath(raw))
++    except (OSError, TypeError, ValueError):
++        start = Path(_current_directory())
++    for candidate in (start, *start.parents):
++        if _is_directory(str(candidate)):
++            return str(candidate)
++    return start.anchor or os.path.abspath(os.sep)
 --- a/bot/providers.py
 +++ b/bot/providers.py
 @@ -16,6 +16,7 @@
@@ -1176,6 +1481,228 @@
                      user_text=provider_text if provider_text is not None else text,
                      resume_token=chat.get("resume_token"),
                      history=history,
+--- /dev/null
++++ b/bot/windows_directory_dialog.py
+@@ -0,0 +1,219 @@
++"""Standalone modern Windows Shell folder dialog (stdlib only).
++
++CLI: python -X utf8 <absolute script path> <existing absolute initial directory>
++stdout is exactly one small UTF-8 JSON object; errors use a nonzero exit code.
++No ComfyUI imports, shell commands, PowerShell, or process-global settings.
++"""
++from __future__ import annotations
++
++import ctypes
++import json
++import os
++import sys
++import uuid
++
++TITLE = "选择工作区目录"
++OK_LABEL = "选择此文件夹"
++CLSID_FILE_OPEN_DIALOG = "dc1c5a9c-e88a-4dde-a5a1-60f82a20aef7"
++IID_FILE_OPEN_DIALOG = "d57c7288-d4ad-4768-be02-9d969532d960"
++IID_SHELL_ITEM = "43826d1e-e718-42ee-bc55-a1e261c37bfe"
++COINIT_APARTMENTTHREADED = 0x2
++COINIT_DISABLE_OLE1DDE = 0x4
++CLSCTX_INPROC_SERVER = 0x1
++FOS_PICKFOLDERS = 0x20
++FOS_FORCEFILESYSTEM = 0x40
++FOS_PATHMUSTEXIST = 0x800
++FOS_NOCHANGEDIR = 0x8
++FOS_DONTADDTORECENT = 0x02000000
++FOLDER_OPTIONS = (FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST
++                  | FOS_NOCHANGEDIR | FOS_DONTADDTORECENT)
++SIGDN_FILESYSPATH = 0x80058000
++HRESULT_CANCELLED = 0x800704C7
++HRESULT = ctypes.c_int32
++DWORD = ctypes.c_uint32
++VOID_P = ctypes.c_void_p
++
++
++class GUID(ctypes.Structure):
++    _fields_ = [("Data1", ctypes.c_uint32), ("Data2", ctypes.c_uint16),
++                ("Data3", ctypes.c_uint16), ("Data4", ctypes.c_ubyte * 8)]
++
++    @classmethod
++    def parse(cls, value: str) -> GUID:
++        return cls.from_buffer_copy(uuid.UUID(value).bytes_le)
++
++
++def _check(hr: int) -> None:
++    if hr & 0x80000000:
++        raise OSError("Windows folder dialog failed (HRESULT 0x%08X)" % (hr & 0xffffffff))
++
++
++def _call(pointer, index: int, restype, argtypes, *args):
++    table = ctypes.cast(pointer, ctypes.POINTER(ctypes.POINTER(VOID_P))).contents
++    method = ctypes.WINFUNCTYPE(restype, VOID_P, *argtypes)(table[index])
++    return method(pointer, *args)
++
++
++class WindowsShell:
++    """Own the native ctypes/COM adapter; the orchestration also accepts a fake."""
++
++    def __init__(self) -> None:
++        self.ole32 = ctypes.WinDLL("ole32", use_last_error=True)
++        self.shell32 = ctypes.WinDLL("shell32", use_last_error=True)
++        self.user32 = ctypes.WinDLL("user32", use_last_error=True)
++        self.ole32.CoInitializeEx.argtypes = [VOID_P, DWORD]
++        self.ole32.CoInitializeEx.restype = HRESULT
++        self.ole32.CoUninitialize.argtypes = []
++        self.ole32.CoUninitialize.restype = None
++        self.ole32.CoCreateInstance.argtypes = [ctypes.POINTER(GUID), VOID_P, DWORD,
++                                               ctypes.POINTER(GUID), ctypes.POINTER(VOID_P)]
++        self.ole32.CoCreateInstance.restype = HRESULT
++        self.ole32.CoTaskMemFree.argtypes = [VOID_P]
++        self.ole32.CoTaskMemFree.restype = None
++        self.shell32.SHCreateItemFromParsingName.argtypes = [ctypes.c_wchar_p, VOID_P,
++                                                            ctypes.POINTER(GUID),
++                                                            ctypes.POINTER(VOID_P)]
++        self.shell32.SHCreateItemFromParsingName.restype = HRESULT
++        self.user32.GetForegroundWindow.argtypes = []
++        self.user32.GetForegroundWindow.restype = VOID_P
++        self.user32.GetWindowTextW.argtypes = [VOID_P, ctypes.c_wchar_p, ctypes.c_int]
++        self.user32.GetWindowTextW.restype = ctypes.c_int
++
++    def initialize(self) -> None:
++        _check(self.ole32.CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE))
++
++    def uninitialize(self) -> None:
++        self.ole32.CoUninitialize()
++
++    def release(self, pointer) -> None:
++        if pointer:
++            _call(pointer, 2, DWORD, [])
++
++    def create_dialog(self):
++        pointer = VOID_P()
++        clsid, iid = GUID.parse(CLSID_FILE_OPEN_DIALOG), GUID.parse(IID_FILE_OPEN_DIALOG)
++        hr = self.ole32.CoCreateInstance(ctypes.byref(clsid), None, CLSCTX_INPROC_SERVER,
++                                         ctypes.byref(iid), ctypes.byref(pointer))
++        if hr & 0x80000000:
++            self.release(pointer)
++            _check(hr)
++        return pointer
++
++    def options(self, dialog) -> int:
++        value = DWORD()
++        _check(_call(dialog, 10, HRESULT, [ctypes.POINTER(DWORD)], ctypes.byref(value)))
++        return value.value
++
++    def set_options(self, dialog, value: int) -> None:
++        _check(_call(dialog, 9, HRESULT, [DWORD], value))
++
++    def folder(self, path: str):
++        pointer, iid = VOID_P(), GUID.parse(IID_SHELL_ITEM)
++        hr = self.shell32.SHCreateItemFromParsingName(path, None, ctypes.byref(iid),
++                                                     ctypes.byref(pointer))
++        if hr & 0x80000000:
++            self.release(pointer)
++            _check(hr)
++        return pointer
++
++    def set_folder(self, dialog, folder) -> None:
++        _check(_call(dialog, 12, HRESULT, [VOID_P], folder))
++
++    def set_title(self, dialog, title: str) -> None:
++        _check(_call(dialog, 17, HRESULT, [ctypes.c_wchar_p], title))
++
++    def set_ok_label(self, dialog, label: str) -> None:
++        _check(_call(dialog, 18, HRESULT, [ctypes.c_wchar_p], label))
++
++    def foreground_window(self):
++        # An HTTP request can outlive focus changes; never make an unrelated app modal.
++        owner = self.user32.GetForegroundWindow()
++        if not owner:
++            return None
++        caption = ctypes.create_unicode_buffer(512)
++        self.user32.GetWindowTextW(owner, caption, len(caption))
++        title = caption.value.casefold()
++        return owner if any(name in title for name in ("共绘", "cocanvas", "comfyart")) else None
++
++    def show(self, dialog, owner) -> int:
++        return _call(dialog, 3, HRESULT, [VOID_P], owner)
++
++    def result(self, dialog):
++        pointer = VOID_P()
++        hr = _call(dialog, 20, HRESULT, [ctypes.POINTER(VOID_P)], ctypes.byref(pointer))
++        if hr & 0x80000000:
++            self.release(pointer)
++            _check(hr)
++        return pointer
++
++    def filesystem_path(self, item) -> str:
++        display = VOID_P()
++        try:
++            _check(_call(item, 5, HRESULT, [DWORD, ctypes.POINTER(VOID_P)],
++                         SIGDN_FILESYSPATH, ctypes.byref(display)))
++            if not display:
++                raise OSError("Windows folder dialog returned no filesystem path")
++            return ctypes.wstring_at(display)
++        finally:
++            if display:
++                self.ole32.CoTaskMemFree(display)
++
++
++def choose_directory(initial_path: str, *, shell=None) -> dict:
++    """Show a modern IFileOpenDialog folder picker; release every owned COM value."""
++    if not isinstance(initial_path, str) or "\x00" in initial_path or not os.path.isabs(initial_path):
++        raise ValueError("initial directory must be an existing absolute directory")
++    if not os.path.isdir(initial_path):
++        raise ValueError("initial directory must be an existing absolute directory")
++    api = shell if shell is not None else WindowsShell()
++    initialized = False
++    dialog = folder = selected = None
++    try:
++        api.initialize()
++        initialized = True
++        dialog = api.create_dialog()
++        api.set_options(dialog, api.options(dialog) | FOLDER_OPTIONS)
++        folder = api.folder(initial_path)
++        api.set_folder(dialog, folder)
++        api.set_title(dialog, TITLE)
++        api.set_ok_label(dialog, OK_LABEL)
++        hr = api.show(dialog, api.foreground_window())
++        if hr & 0xffffffff == HRESULT_CANCELLED:
++            return {"selected": False, "path": None}
++        _check(hr)
++        selected = api.result(dialog)
++        path = api.filesystem_path(selected)
++        if not os.path.isabs(path) or not os.path.isdir(path):
++            raise OSError("Windows folder dialog returned no existing absolute directory")
++        return {"selected": True, "path": os.path.abspath(path)}
++    finally:
++        try:
++            for pointer in (selected, folder, dialog):
++                if pointer is not None:
++                    api.release(pointer)
++        finally:
++            if initialized:
++                api.uninitialize()
++
++
++def main(argv=None, *, chooser=choose_directory, output=None) -> int:
++    args = sys.argv[1:] if argv is None else argv
++    sink = sys.stdout if output is None else output
++    status = 0
++    if len(args) != 1:
++        answer, status = {"error": "expected one absolute initial directory"}, 2
++    elif os.name != "nt":
++        answer, status = {"error": "Windows folder dialog is not supported on this host"}, 1
++    else:
++        try:
++            answer = chooser(args[0])
++        except (OSError, ValueError):
++            answer, status = {"error": "Windows folder dialog failed"}, 1
++    sink.write(json.dumps(answer, ensure_ascii=False, separators=(",", ":")) + "\n")
++    sink.flush()
++    return status
++
++
++if __name__ == "__main__":
++    sys.stdout.reconfigure(encoding="utf-8", errors="strict")
++    raise SystemExit(main())
 --- /dev/null
 +++ b/bot/workbench_dsh.py
 @@ -0,0 +1,326 @@
@@ -3138,93 +3665,6 @@
                  <button key={s.id} type="button" className="ca-menu__item" title={s.instructions} onClick={() => useSkill(s)}>
                    <span className="ca-menu__grow">{s.name}</span>
                    {s.custom && <span className="ca-menu__key">{t('composer.personal')}</span>}
---- /dev/null
-+++ b/src/ui/DirectoryPicker.css
-@@ -0,0 +1,21 @@
-+.ca-directory-picker { border: 1px solid var(--ca-border); border-radius: 9px; padding: 12px; background: var(--ca-float); color: var(--ca-text); display: flex; flex-direction: column; gap: 9px; min-width: 0; }
-+.ca-directory-picker__head, .ca-directory-picker__navigation, .ca-directory-picker__address, .ca-directory-picker__actions { display: flex; align-items: center; gap: 8px; }
-+.ca-directory-picker__head { justify-content: space-between; }
-+.ca-directory-picker__head strong { font-size: 13px; font-weight: 500; }
-+.ca-directory-picker__navigation label, .ca-directory-picker__address input { flex: 1; min-width: 0; }
-+.ca-directory-picker input, .ca-directory-picker select { width: 100%; box-sizing: border-box; border: 1px solid var(--ca-border); border-radius: 6px; color: var(--ca-text); background: var(--ca-field); padding: 7px 8px; font: inherit; }
-+.ca-directory-picker input:focus, .ca-directory-picker select:focus { outline: 1px solid var(--ca-blue); }
-+.ca-directory-picker button { flex-shrink: 0; min-height: 30px; font: inherit; }
-+.ca-directory-picker__current { font-size: 11px; opacity: .7; overflow-wrap: anywhere; }
-+.ca-directory-picker__list { min-height: 100px; max-height: 220px; overflow: auto; border: 1px solid var(--ca-border); border-radius: 6px; padding: 4px; }
-+.ca-directory-picker__list p { padding: 10px; opacity: .7; font-size: 12px; margin: 0; }
-+.ca-directory-picker__folder { display: flex; align-items: center; width: 100%; gap: 8px; border: 0; background: transparent; color: inherit; padding: 7px; text-align: left; border-radius: 5px; cursor: pointer; }
-+.ca-directory-picker__folder:hover { background: var(--ca-hover); }
-+.ca-directory-picker__folder span:nth-child(2) { flex: 1; overflow-wrap: anywhere; }
-+.ca-directory-picker__folder .ca-icon { color: var(--ca-blue); }
-+.ca-directory-picker__more { width: 100%; background: none; border: 0; color: var(--ca-blue); cursor: pointer; }
-+.ca-directory-picker__hint { font-size: 11px; line-height: 1.5; opacity: .65; margin: 0; }
-+.ca-directory-picker__error { color: var(--ca-error-text); font-size: 12px; }
-+.ca-directory-picker__error p { margin: 0 0 6px; }
-+.ca-directory-picker__actions { justify-content: flex-end; }
-+.ca-directory-picker__sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
---- /dev/null
-+++ b/src/ui/DirectoryPicker.tsx
-@@ -0,0 +1,60 @@
-+import { useEffect, useRef, useState } from 'react'
-+import { api } from '../comfy'
-+import { createDirectoryBrowser, type DirectoryPage } from '../workspaceDirectories'
-+import { Icons } from './icons'
-+import { useEscape } from './escape'
-+import './DirectoryPicker.css'
-+
-+const read = createDirectoryBrowser(api)
-+interface Props { projectId: string; initialPath: string; onChoose: (path: string) => void; onCancel: () => void }
-+
-+/** Lives inside ProjectSettings. Navigation and selection are drafts, not filesystem writes. */
-+export function DirectoryPicker({ projectId, initialPath, onChoose, onCancel }: Props) {
-+  const [page, setPage] = useState<DirectoryPage | null>(null)
-+  const [address, setAddress] = useState(initialPath)
-+  const [loading, setLoading] = useState(true)
-+  const [error, setError] = useState('')
-+  const epoch = useRef(0)
-+  const pending = useRef<AbortController | null>(null)
-+
-+  async function browse(path: string, offset = 0) {
-+    pending.current?.abort()
-+    const controller = new AbortController(), current = ++epoch.current
-+    pending.current = controller; setLoading(true); setError('')
-+    try {
-+      const result = await read(projectId, path, offset, AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]))
-+      if (controller.signal.aborted || current !== epoch.current) return
-+      setPage(previous => offset && previous?.path === result.path ? { ...result, directories: [...previous.directories, ...result.directories] } : result)
-+      setAddress(result.path)
-+    } catch (cause) {
-+      if (!controller.signal.aborted && current === epoch.current) setError(cause instanceof Error ? cause.message : String(cause))
-+    } finally { if (!controller.signal.aborted && current === epoch.current) setLoading(false) }
-+  }
-+
-+  useEffect(() => { void browse(initialPath); return () => { pending.current?.abort(); epoch.current++ } }, [projectId, initialPath])
-+  const close = () => { pending.current?.abort(); epoch.current++; onCancel() }
-+  useEscape(true, close)
-+  const choose = () => { if (!page || loading || error || address.trim() !== page.path) return; pending.current?.abort(); epoch.current++; onChoose(page.path) }
-+  const root = page?.roots.find(r => page.path.toLocaleLowerCase().startsWith(r.path.toLocaleLowerCase()))?.path ?? ''
-+
-+  return <section className="ca-directory-picker" role="group" aria-label="选择工作区目录" onKeyDown={event => { event.stopPropagation(); if (event.key === 'Escape') { event.preventDefault(); close() } }}>
-+    <div className="ca-directory-picker__head"><strong>选择工作区目录</strong><button type="button" className="ca-panel__icon" aria-label="关闭目录选择器" onClick={close}>×</button></div>
-+    <div className="ca-directory-picker__navigation">
-+      <label><span className="ca-directory-picker__sr">磁盘或根目录</span><select aria-label="磁盘或根目录" value={root} disabled={loading || !page?.roots.length} onChange={event => void browse(event.target.value)}>{!root && <option value="">选择磁盘</option>}{page?.roots.map(r => <option key={r.path} value={r.path}>{r.name}</option>)}</select></label>
-+      <button type="button" className="ca-panel__secondary" disabled={loading || !page?.parent} onClick={() => page?.parent && void browse(page.parent)} aria-label="返回上级目录">↑ 上级</button>
-+    </div>
-+    <div className="ca-directory-picker__address"><input aria-label="浏览目录路径" disabled={loading} value={address} spellCheck={false} onChange={event => setAddress(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); void browse(address) } }} /><button type="button" className="ca-panel__secondary" disabled={loading} onClick={() => void browse(address)}>转到</button></div>
-+    <div className="ca-directory-picker__current" aria-label="当前目录">{page?.path || '正在读取目录…'}</div>
-+    <div className="ca-directory-picker__list" aria-busy={loading} role="list" aria-label="子目录">
-+      {loading && !page && <p>正在读取目录…</p>}
-+      {page?.directories.map(d => <div key={d.path} role="listitem"><button type="button" className="ca-directory-picker__folder" data-directory-path={d.path} disabled={loading} title={'进入 ' + d.path} onClick={() => void browse(d.path)}><span className="ca-icon">{Icons.folder}</span><span>{d.name}</span><span aria-hidden="true">›</span></button></div>)}
-+      {!loading && page?.directories.length === 0 && !error && <p>此目录没有子目录，可直接选择当前目录。</p>}
-+      {page?.has_more && <button type="button" className="ca-directory-picker__more" disabled={loading} onClick={() => page.next_offset !== null && void browse(page.path, page.next_offset)}>{loading ? '正在读取…' : '显示更多目录'}</button>}
-+    </div>
-+    {page && address.trim() !== page.path && <p className="ca-directory-picker__hint">路径已输入，点“转到”读取该目录后再选择。</p>}
-+    {page?.notice && <p className="ca-directory-picker__hint">{page.notice}</p>}
-+    {error && <div className="ca-directory-picker__error" role="alert"><p>{error}</p><button type="button" className="ca-panel__secondary" disabled={loading} onClick={() => void browse(address)}>重新读取</button></div>}
-+    <p className="ca-directory-picker__hint">浏览运行共绘的这台电脑，仅选择目录；不会上传文件、创建目录或保存工作区。</p>
-+    <div className="ca-directory-picker__actions"><button type="button" className="ca-panel__secondary" onClick={close}>取消选择</button><button type="button" className="ca-panel__primary" disabled={loading || !!error || !page || address.trim() !== page.path} onClick={choose}>使用此目录</button></div>
-+  </section>
-+}
 --- a/src/ui/ErrorToasts.tsx
 +++ b/src/ui/ErrorToasts.tsx
 @@ -6,6 +6,13 @@
@@ -3527,7 +3967,7 @@
 +.ca-project-settings .ca-rename__body { max-height: calc(100dvh - 130px); overflow-y: auto; }
 --- /dev/null
 +++ b/src/ui/ProjectSettings.tsx
-@@ -0,0 +1,159 @@
+@@ -0,0 +1,183 @@
 +import { useEffect, useRef, useState, type FormEvent } from 'react'
 +import { atom, useValue, type Editor } from 'tldraw'
 +
@@ -3535,7 +3975,7 @@
 +import { api } from '../comfy'
 +import { createWorkbenchClient, type WorkspaceChoice, type WorkspaceEntry } from '../workbenchState'
 +import { Modal } from './Modal'
-+import { DirectoryPicker } from './DirectoryPicker'
++import { createNativeDirectoryPicker } from '../workspaceDirectories'
 +import './ProjectSettings.css'
 +
 +export const projectSettingsOpenAtom = atom<boolean>('project settings open', false)
@@ -3543,6 +3983,7 @@
 +interface ProjectSettingsProps { editor: Editor; projectId: string; onError: (msg: string) => void }
 +
 +const client = createWorkbenchClient(api)
++const nativeDirectoryPicker = createNativeDirectoryPicker(api)
 +const messageOf = (error: unknown) => error instanceof Error ? error.message : String(error)
 +
 +/** Mount once beside the other app dialogs; both project headers share this atom. */
@@ -3565,6 +4006,7 @@
 +  const [confirmation, setConfirmation] = useState<WorkspaceChoice | null>(null)
 +  const lifetime = useRef<AbortController | null>(null)
 +  const busy = useRef(false)
++  const nativePicker = useRef<AbortController | null>(null)
 +  const latest = useRef({ editor, projectId, onError })
 +  latest.current = { editor, projectId, onError }
 +
@@ -3573,6 +4015,7 @@
 +    && projectSettingsOpenAtom.get()
 +
 +  useEffect(() => {
++    nativePicker.current?.abort(); nativePicker.current = null
 +    setTitle(editor.getDocumentSettings().name); setConfirmation(null); setError(''); setChoosingDirectory(false)
 +    busy.current = false; setSaving(false)
 +  }, [editor, projectId])
@@ -3594,11 +4037,11 @@
 +        setLoadError(message); latest.current.onError(message)
 +      })
 +      .finally(() => { if (isCurrent(controller)) setLoading(false) })
-+    return () => { controller.abort() }
++    return () => { controller.abort(); nativePicker.current?.abort() }
 +  }, [editor, projectId, readAttempt])
 +
 +  const close = () => {
-+    lifetime.current?.abort()
++    lifetime.current?.abort(); nativePicker.current?.abort(); nativePicker.current = null
 +    projectSettingsOpenAtom.set(false)
 +  }
 +  const changed = (field: 'title' | 'name' | 'path', value: string) => {
@@ -3606,6 +4049,27 @@
 +    if (field === 'title') setTitle(value)
 +    else if (field === 'name') setName(value)
 +    else setPath(value)
++  }
++  const chooseDirectory = async () => {
++    const owner = lifetime.current
++    if (!owner || !isCurrent(owner) || nativePicker.current || busy.current || loading || !workspace) return
++    const controller = new AbortController()
++    nativePicker.current = controller; setChoosingDirectory(true); setError('')
++    try {
++      const result = await nativeDirectoryPicker(projectId, path, AbortSignal.any([owner.signal, controller.signal, AbortSignal.timeout(150000)]))
++      if (controller.signal.aborted || nativePicker.current !== controller || !isCurrent(owner) || !result.selected) return
++      changed('path', result.path)
++      if (!name.trim()) setName(result.path.split(/[\\/]/).filter(Boolean).at(-1) || '工作区')
++    } catch (cause) {
++      if (controller.signal.aborted || !isCurrent(owner)) return
++      const message = messageOf(cause)
++      setError(message); latest.current.onError(message)
++    } finally {
++      if (nativePicker.current === controller) {
++        nativePicker.current = null
++        if (isCurrent(owner)) setChoosingDirectory(false)
++      }
++    }
 +  }
 +  const save = async (confirmed = false) => {
 +    const controller = lifetime.current
@@ -3663,10 +4127,10 @@
 +          </label>
 +          <div className="ca-rename__field">
 +            <label htmlFor="project-settings-workspace-path">工作区绝对路径</label>
-+            <div className="ca-project-settings__path-row"><input id="project-settings-workspace-path" className="ca-panel__input" name="workspace-path" value={path} placeholder="E:/Projects/MyFilm" spellCheck={false} disabled={loading || saving || !workspace || choosingDirectory} onChange={event => changed('path', event.target.value)} aria-describedby="project-settings-workspace-hint" /><button type="button" className="ca-panel__secondary" disabled={loading || saving || !workspace} aria-expanded={choosingDirectory} onClick={() => setChoosingDirectory(value => !value)}>选择目录</button></div>
++            <div className="ca-project-settings__path-row"><input id="project-settings-workspace-path" className="ca-panel__input" name="workspace-path" value={path} placeholder="E:/Projects/MyFilm" spellCheck={false} disabled={loading || saving || !workspace || choosingDirectory} onChange={event => changed('path', event.target.value)} aria-describedby="project-settings-workspace-hint" /><button type="button" className="ca-panel__secondary" disabled={loading || saving || !workspace || choosingDirectory} onClick={() => void chooseDirectory()}>{choosingDirectory ? '选择中…' : '选择目录'}</button></div>
 +          </div>
-+          {choosingDirectory && <DirectoryPicker key={projectId} projectId={projectId} initialPath={path} onCancel={() => setChoosingDirectory(false)} onChoose={selected => { const controller = lifetime.current; if (!controller || !isCurrent(controller)) return; changed('path', selected); if (!name.trim()) setName(selected.split(/[\\/]/).filter(Boolean).at(-1) || '工作区'); setChoosingDirectory(false) }} />}
-+          <p className="ca-project-settings__hint" id="project-settings-workspace-hint">由你选择文件目录。目录不存在时，保存后会先请你确认创建。{!workspace?.chosen && '首次设置时，两项留空即可仅保存项目名称。'}</p>
++          {choosingDirectory && <p className="ca-project-settings__hint" role="status">已打开 Windows 文件夹窗口，可在系统窗口中选择、新建目录或重命名。取消选择会保留当前草稿；系统窗口内的新建、重命名按 Windows 原生行为生效。</p>}
++          <p className="ca-project-settings__hint" id="project-settings-workspace-hint">“选择目录”打开 Windows 原生窗口，支持系统新建文件夹、重命名和右键菜单。也可直接输入绝对路径；目录不存在时，保存后会先请你确认创建。{!workspace?.chosen && '首次设置时，两项留空即可仅保存项目名称。'}</p>
 +          <p className="ca-project-settings__hint">工作区仅用于此项目的新对话；已有会话继续使用原先绑定的目录。</p>
 +          {loadError && <div className="ca-project-settings__error" role="alert"><p>{loadError}</p><p>仍可仅保存项目名称，已有工作区绑定保持原样。</p><button type="button" className="ca-panel__secondary" disabled={loading || saving} onClick={() => setReadAttempt(value => value + 1)}>重新读取工作区</button></div>}
 +        </section>
@@ -4928,7 +5392,7 @@
 +}
 --- /dev/null
 +++ b/src/workspaceDirectories.ts
-@@ -0,0 +1,23 @@
+@@ -0,0 +1,40 @@
 +import type { WorkbenchRequest } from './workbenchState'
 +
 +export interface DirectoryEntry { name: string; path: string }
@@ -4952,9 +5416,26 @@
 +    return data as DirectoryPage
 +  }
 +}
++
++export type NativeDirectoryChoice = { selected: true; path: string } | { selected: false; path: null }
++
++/** Windows owns browsing, new folders and renaming; this only returns the confirmed path. */
++export function createNativeDirectoryPicker(request: WorkbenchRequest) {
++  return async (project: string, path = '', signal?: AbortSignal): Promise<NativeDirectoryChoice> => {
++    if (!project.trim()) throw new Error('请先打开项目后选择目录。')
++    const response = await request('/comfyart/workbench/choose-directory', {
++      method:'POST', cache:'no-store', headers:{'Content-Type':'application/json'},
++      body:JSON.stringify({ project, path }), signal,
++    })
++    const data = await response.json().catch(() => { throw new Error('原生目录窗口返回了无效响应。') })
++    if (!response.ok) throw new Error(data.error || '原生目录窗口打开失败：' + response.status)
++    if (!data || typeof data.selected !== 'boolean' || (data.selected ? typeof data.path !== 'string' || !data.path : data.path !== null)) throw new Error('原生目录窗口返回的路径无效。')
++    return data as NativeDirectoryChoice
++  }
++}
 --- /dev/null
 +++ b/tests/project-settings.test.mjs
-@@ -0,0 +1,422 @@
+@@ -0,0 +1,412 @@
 +import assert from 'node:assert/strict'
 +import { readFile } from 'node:fs/promises'
 +import { posix } from 'node:path'
@@ -5036,14 +5517,14 @@
 +  const requests = [], errors = [], events = []
 +  const document = { name: 'Original title' }
 +  const state = { project: 'P', agents: [], agent_ready: false, default_agent: '', backend: { url: 'http://127.0.0.1:1', reachable: false }, workspace }
-+  const server = { read: async () => Response.json(state), save: async () => Response.json({ saved: true }), directories: async () => Response.json({ path:'E:/Project',parent:'E:/',roots:[{name:'E:',path:'E:/'}],directories:[{name:'素材',path:'E:/Project/素材'}],has_more:false,next_offset:null }), flush: async () => {} }
++  const server = { read: async () => Response.json(state), save: async () => Response.json({ saved: true }), choose: async () => Response.json({selected:true,path:'E:/Project'}), flush: async () => {} }
 +  const saveStateAtom = atom('save state', { state: 'saved' })
 +  let flushes = 0, updates = 0, ui
 +  const editor = { getDocumentSettings: () => document, updateDocumentSettings: value => { Object.assign(document, value); updates++ } }
 +  const api = async (path, init = {}) => {
 +    const request = { path, method: init.method ?? 'GET', body: init.body ? JSON.parse(init.body) : undefined, signal: init.signal }
 +    requests.push(request)
-+    if (path.startsWith('/comfyart/workbench/directories?')) return server.directories(request)
++    if (path === '/comfyart/workbench/choose-directory') return server.choose(request)
 +    return request.method === 'POST' ? server.save(request) : server.read(request)
 +  }
 +  const jsx = (type, props, key) => ({ type, props, key })
@@ -5085,7 +5566,7 @@
 +  ui = renderer(ProjectSettings, props)
 +  projectSettingsOpenAtom.set(true)
 +  ui.render(); await ui.flush()
-+  return { ui, props, editor, document, server, state, requests, errors, events, saveStateAtom, projectSettingsOpenAtom, counts: () => ({ updates, flushes }), workspaceWrites: () => requests.filter(request => request.method === 'POST') }
++  return { ui, props, editor, document, server, state, requests, errors, events, saveStateAtom, projectSettingsOpenAtom, counts: () => ({ updates, flushes }), workspaceWrites: () => requests.filter(request => request.path === '/comfyart/workbench/workspace' && request.method === 'POST') }
 +}
 +
 +test('project name alone saves the actual document without inventing a workspace', async () => {
@@ -5302,80 +5783,70 @@
 +  assert.equal(app.workspaceWrites().length, 0)
 +})
 +
-+test('directory picker fills only the workspace draft and does not save or create', async () => {
-+  const app = await harness()
-+  app.ui.click('选择目录'); await app.ui.flush()
-+  assert.equal(app.requests.filter(r => r.path.startsWith('/comfyart/workbench/directories?')).length,1)
-+  assert.equal(app.workspaceWrites().length,0)
-+  app.ui.click('使用此目录'); await app.ui.flush()
-+  assert.equal(app.ui.nodes().find(n => n.props?.name === 'workspace-path').props.value,'E:/Project')
-+  assert.equal(app.ui.nodes().find(n => n.props?.name === 'workspace-name').props.value,'Project')
++test('native Windows chooser fills only the workspace draft and never saves or creates',async()=>{
++  const app=await harness()
++  app.ui.click('选择目录');await app.ui.flush()
++  assert.equal(app.requests.filter(r=>r.path==='/comfyart/workbench/choose-directory').length,1)
++  assert.equal(app.ui.nodes().find(n=>n.props?.name==='workspace-path').props.value,'E:/Project')
++  assert.equal(app.ui.nodes().find(n=>n.props?.name==='workspace-name').props.value,'Project')
 +  assert.equal(app.workspaceWrites().length,0)
 +  assert.equal(app.document.name,'Original title')
-+  app.ui.click('取消'); await app.ui.flush()
++  assert(!app.ui.content().includes('返回上级目录'))
++})
++
++test('cancelling the native window preserves edited path name and project title',async()=>{
++  const app=await harness()
++  app.ui.input('workspace-path','E:/Manual');app.ui.input('workspace-name','Manual name')
++  app.server.choose=async()=>Response.json({selected:false,path:null})
++  app.ui.click('选择目录');await app.ui.flush()
++  assert.equal(app.ui.nodes().find(n=>n.props?.name==='workspace-path').props.value,'E:/Manual')
++  assert.equal(app.ui.nodes().find(n=>n.props?.name==='workspace-name').props.value,'Manual name')
++  assert.equal(app.errors.length,0);assert.equal(app.workspaceWrites().length,0)
++})
++
++test('a native chooser opened before closing is aborted and cannot overwrite a reopened form',async()=>{
++  const app=await harness();let finish
++  app.server.choose=()=>new Promise(resolve=>{finish=resolve})
++  app.ui.click('选择目录');await app.ui.flush()
++  const request=app.requests.find(r=>r.path==='/comfyart/workbench/choose-directory')
++  app.ui.click('取消');await app.ui.flush()
++  assert.equal(request.signal.aborted,true)
++  app.projectSettingsOpenAtom.set(true);app.ui.render();await app.ui.flush()
++  app.ui.input('workspace-path','E:/New draft')
++  finish(Response.json({selected:true,path:'E:/Late result'}));await app.ui.flush()
++  assert.equal(app.ui.nodes().find(n=>n.props?.name==='workspace-path').props.value,'E:/New draft')
 +  assert.equal(app.workspaceWrites().length,0)
 +})
 +
-+test('directory picker enters children and returns to parent without binding workspace', async () => {
-+  const app = await harness()
-+  app.server.directories=async request=>{
-+    const path=new URL(request.path,'http://local').searchParams.get('path')||'E:/Project'
-+    return Response.json({path,parent:path==='E:/Project'?'E:/':'E:/Project',roots:[{name:'E:',path:'E:/'}],directories:path==='E:/Project'?[{name:'素材',path:'E:/Project/素材'}]:[],has_more:false,next_offset:null})
-+  }
++test('native dialog failures stay actionable without changing any workspace choice',async()=>{
++  const app=await harness();app.server.choose=async()=>Response.json({error:'Windows native dialog failed'},{status:503})
 +  app.ui.click('选择目录');await app.ui.flush()
-+  app.ui.nodes().find(n=>n.props?.['data-directory-path']==='E:/Project/素材').props.onClick();app.ui.render();await app.ui.flush()
-+  assert.match(app.ui.content(),/E:\/Project\/素材/)
-+  app.ui.nodes().find(n=>n.props?.['aria-label']==='返回上级目录').props.onClick();app.ui.render();await app.ui.flush()
-+  assert.equal(app.requests.filter(r=>r.path.startsWith('/comfyart/workbench/directories?')).length,3)
-+  app.ui.click('使用此目录');await app.ui.flush()
++  assert.match(app.ui.content(),/Windows native dialog failed/)
++  assert.equal(app.ui.nodes().find(n=>n.props?.name==='workspace-path').props.value,'')
++  assert.equal(app.workspaceWrites().length,0)
++})
++
++test('native picker is single-flight and the form cannot save while its system window is open',async()=>{
++  const app=await harness();let finish
++  app.server.choose=()=>new Promise(resolve=>{finish=resolve})
++  app.ui.click('选择目录');await app.ui.flush()
++  const pending=app.ui.nodes().find(n=>n.type==='button'&&text(n)==='选择中…')
++  assert.equal(pending.props.disabled,true)
++  pending.props.onClick();app.ui.submit();await app.ui.flush()
++  assert.equal(app.requests.filter(r=>r.path==='/comfyart/workbench/choose-directory').length,1)
++  assert.equal(app.workspaceWrites().length,0)
++  finish(Response.json({selected:false,path:null}));await app.ui.flush()
++  assert(app.ui.nodes().find(n=>n.type==='button'&&text(n)==='选择目录'))
++})
++
++test('native folder choice invalidates a stale new-folder confirmation but preserves a custom workspace name',async()=>{
++  const app=await harness();app.server.save=async()=>Response.json({saved:false,needs_confirmation:true})
++  app.ui.input('workspace-name','User name');app.ui.input('workspace-path','E:/Missing')
++  app.ui.submit();await app.ui.flush();assert.match(app.ui.content(),/目录尚不存在/)
++  app.ui.click('选择目录');await app.ui.flush()
++  assert(!app.ui.content().includes('目录尚不存在，确认创建'))
++  assert.equal(app.ui.nodes().find(n=>n.props?.name==='workspace-name').props.value,'User name')
 +  assert.equal(app.ui.nodes().find(n=>n.props?.name==='workspace-path').props.value,'E:/Project')
-+  assert.equal(app.workspaceWrites().length,0)
-+})
-+
-+test('cancelling a directory read ignores its late result and keeps the original path', async () => {
-+  const app=await harness()
-+  let finish
-+  app.server.directories=()=>new Promise(resolve=>{finish=resolve})
-+  app.ui.click('选择目录');await app.ui.flush()
-+  app.ui.click('取消选择');await app.ui.flush()
-+  finish(Response.json({path:'E:/Late',parent:'E:/',roots:[],directories:[],has_more:false,next_offset:null}));await app.ui.flush()
-+  assert.equal(app.ui.nodes().find(n=>n.props?.name==='workspace-path').props.value,'')
-+  assert(!app.ui.content().includes('E:/Late'))
-+  assert.equal(app.workspaceWrites().length,0)
-+})
-+
-+test('directory read errors stay visible and cannot select a stale folder', async () => {
-+  const app=await harness()
-+  app.server.directories=async()=>Response.json({error:'directory denied'},{status:403})
-+  app.ui.click('选择目录');await app.ui.flush()
-+  assert.match(app.ui.content(),/directory denied/)
-+  assert.equal(app.ui.nodes().find(n=>n.type==='button'&&text(n)==='使用此目录').props.disabled,true)
-+  app.ui.click('取消选择');await app.ui.flush()
-+  assert.equal(app.workspaceWrites().length,0)
-+})
-+
-+test('typing a new browse address cannot choose the stale directory until navigation completes', async () => {
-+  const app=await harness()
-+  app.ui.click('选择目录');await app.ui.flush()
-+  const address=app.ui.nodes().find(n=>n.type==='input'&&n.props['aria-label']==='浏览目录路径')
-+  address.props.onChange({target:{value:'E:/Different'}});app.ui.render()
-+  assert.equal(app.ui.nodes().find(n=>n.type==='button'&&text(n)==='使用此目录').props.disabled,true)
-+  app.ui.click('取消选择');await app.ui.flush()
-+  assert.equal(app.ui.nodes().find(n=>n.props?.name==='workspace-path').props.value,'')
-+})
-+
-+test('directory pagination retains earlier folder choices without creating or saving anything', async () => {
-+  const app=await harness()
-+  app.server.directories=async request=>{
-+    const offset=Number(new URL(request.path,'http://local').searchParams.get('offset'))
-+    return Response.json({path:'E:/Project',parent:'E:/',roots:[{name:'E:',path:'E:/'}],directories:offset?[{name:'Second',path:'E:/Project/Second'}]:[{name:'First',path:'E:/Project/First'}],has_more:offset===0,next_offset:offset===0?100:null})
-+  }
-+  app.ui.click('选择目录');await app.ui.flush()
-+  app.ui.click('显示更多目录');await app.ui.flush()
-+  assert(app.ui.nodes().some(n=>n.props?.['data-directory-path']==='E:/Project/First'))
-+  assert(app.ui.nodes().some(n=>n.props?.['data-directory-path']==='E:/Project/Second'))
-+  assert.equal(app.requests.filter(r=>r.path.includes('/directories?')).at(-1).path.includes('offset=100'),true)
-+  assert.equal(app.workspaceWrites().length,0)
 +})
 --- /dev/null
 +++ b/tests/run_workbench_reference_api.py
@@ -7465,10 +7936,10 @@
 +})
 --- /dev/null
 +++ b/tests/workspace-directories.test.ts
-@@ -0,0 +1,34 @@
+@@ -0,0 +1,57 @@
 +import assert from 'node:assert/strict'
 +import test from 'node:test'
-+import { createDirectoryBrowser } from '../src/workspaceDirectories.ts'
++import { createDirectoryBrowser, createNativeDirectoryPicker } from '../src/workspaceDirectories.ts'
 +
 +const page = {path:'E:/场景 文件',parent:'E:/',roots:[{name:'E:',path:'E:/'}],directories:[{name:'镜头 01',path:'E:/场景 文件/镜头 01'}],has_more:false,next_offset:null}
 +test('directory browsing uses the authenticated read-only transport and encodes absolute Unicode paths',async()=>{
@@ -7499,4 +7970,27 @@
 +  await assert.rejects(createDirectoryBrowser(async()=>new Response('<html>offline</html>',{status:503}))('P','E:/'),/无效响应/)
 +  await assert.rejects(createDirectoryBrowser(async()=>Response.json({...page,directories:[{name:'bad',path:42}]}))('P','E:/'),/目录/)
 +  await assert.rejects(createDirectoryBrowser(async()=>Response.json({...page,next_offset:-2,has_more:true}))('P','E:/'),/目录/)
++})
++
++test('native chooser posts only the current project and initial path, preserving identity and cancellation',async()=>{
++  const calls: Array<{path:string;init?:RequestInit}>=[],controller=new AbortController()
++  const choose=createNativeDirectoryPicker(async(path,init)=>{calls.push({path,init});return Response.json({selected:true,path:'E:/素材/镜头 01'})})
++  assert.deepEqual(await choose('P','E:/素材',controller.signal),{selected:true,path:'E:/素材/镜头 01'})
++  assert.equal(calls[0].path,'/comfyart/workbench/choose-directory')
++  assert.equal(calls[0].init?.method,'POST')
++  assert.deepEqual(JSON.parse(String(calls[0].init?.body)),{project:'P',path:'E:/素材'})
++  assert.equal(calls[0].init?.signal,controller.signal)
++  assert.equal(calls[0].init?.cache,'no-store')
++})
++
++test('native chooser cancellation is a normal result without a fabricated directory',async()=>{
++  const choose=createNativeDirectoryPicker(async()=>Response.json({selected:false,path:null}))
++  assert.deepEqual(await choose('P',''),{selected:false,path:null})
++})
++
++test('native chooser never treats malformed success as a chosen folder and preserves clear errors',async()=>{
++  await assert.rejects(createNativeDirectoryPicker(async()=>Response.json({selected:true,path:null}))('P'),/原生/)
++  await assert.rejects(createNativeDirectoryPicker(async()=>Response.json({selected:false,path:'E:/fake'}))('P'),/原生/)
++  await assert.rejects(createNativeDirectoryPicker(async()=>Response.json({error:'系统窗口已打开'},{status:409}))('P'),/系统窗口已打开/)
++  await assert.rejects(createNativeDirectoryPicker(async()=>new Response('offline',{status:503}))('P'),/无效响应/)
 +})

@@ -21,3 +21,20 @@ export function createDirectoryBrowser(request: WorkbenchRequest) {
     return data as DirectoryPage
   }
 }
+
+export type NativeDirectoryChoice = { selected: true; path: string } | { selected: false; path: null }
+
+/** Windows owns browsing, new folders and renaming; this only returns the confirmed path. */
+export function createNativeDirectoryPicker(request: WorkbenchRequest) {
+  return async (project: string, path = '', signal?: AbortSignal): Promise<NativeDirectoryChoice> => {
+    if (!project.trim()) throw new Error('请先打开项目后选择目录。')
+    const response = await request('/comfyart/workbench/choose-directory', {
+      method:'POST', cache:'no-store', headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({ project, path }), signal,
+    })
+    const data = await response.json().catch(() => { throw new Error('原生目录窗口返回了无效响应。') })
+    if (!response.ok) throw new Error(data.error || '原生目录窗口打开失败：' + response.status)
+    if (!data || typeof data.selected !== 'boolean' || (data.selected ? typeof data.path !== 'string' || !data.path : data.path !== null)) throw new Error('原生目录窗口返回的路径无效。')
+    return data as NativeDirectoryChoice
+  }
+}

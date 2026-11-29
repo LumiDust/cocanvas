@@ -17,7 +17,7 @@ from typing import Any, Callable
 
 from aiohttp import ClientSession, web
 
-from ..bot import directory_browser, workspace_store
+from ..bot import directory_browser, native_directory_picker, workspace_store
 from .agent_configuration import collect_agent_configuration
 from ._common import bad_request, error, json_body, request_user, routes
 
@@ -25,6 +25,10 @@ DEFAULT_COMFY = os.environ.get("COMFY_URL", "http://127.0.0.1:8188")
 COMFY_URL_KEY = "cocanvas.comfy_url"
 BACKEND_PROBE_KEY = "comfyart.backend_probe"
 BACKEND_TIMEOUT_S = 5.0
+NATIVE_PICKER_KEY = "comfyart.native_directory_picker"
+_OPEN_DIRECTORY_PICKERS: dict[int, web.Request] = {}
+PICKER_LOCAL_ONLY = "目录选择窗口只能在这台运行共绘的电脑上打开"
+PICKER_SAME_ORIGIN_ONLY = "目录选择窗口只接受本页面的同源请求"
 
 
 def _offline(url: str, detail: str = "") -> dict[str, Any]:
@@ -99,11 +103,7 @@ async def workbench_state(request: web.Request) -> web.Response:
 @routes.get("/comfyart/workbench/directories")
 async def workbench_directories(request: web.Request) -> web.Response:
     user = request_user(request)
-    try:
-        local = ipaddress.ip_address(request.remote).is_loopback
-    except (TypeError, ValueError):
-        local = False
-    if not local:
+    if not _is_loopback(request):
         return error("目录浏览只能在这台运行共绘的电脑上进行", 403)
     for key in request.query:
         if key not in {"project", "path", "offset", "limit"}:
@@ -143,6 +143,67 @@ async def workbench_workspace(request: web.Request) -> web.Response:
     except workspace_store.WorkspaceError as exc:
         return error(str(exc), exc.status)
     return web.json_response({"user": user, "project": project, **outcome})
+
+
+@routes.post("/comfyart/workbench/choose-directory")
+async def workbench_choose_directory(request: web.Request) -> web.Response:
+    """Open the native folder window for this machine and report the choice.
+
+    The window is a local capability, so identity, loopback and same-origin are
+    all settled before any UI appears. Choosing is never saving: nothing here
+    writes a workspace, and a selected answer must already be an existing
+    absolute directory.
+    """
+    user = request_user(request)
+    if not _is_loopback(request):
+        return error(PICKER_LOCAL_ONLY, 403)
+    if not _same_origin(request):
+        return error(PICKER_SAME_ORIGIN_ONLY, 403)
+    if not native_directory_picker.platform_supported():
+        return error(native_directory_picker.UNSUPPORTED_MESSAGE, 501)
+    body = await json_body(request)
+    if set(body) - {"project", "path"}:
+        raise bad_request("unexpected directory picker field")
+    project = _text_field(body, "project", required=True)
+    if "\x00" in project:
+        raise bad_request("project must be a nonempty string without NUL characters")
+    requested = _text_field(body, "path", required=False)
+    if requested and ("\x00" in requested or not os.path.isabs(requested)):
+        raise bad_request("path must be an absolute directory path")
+    if requested and os.path.lexists(requested) and not os.path.isdir(requested):
+        raise bad_request("path must name a directory")
+    app_id = id(request.app)
+    if app_id in _OPEN_DIRECTORY_PICKERS:
+        return error(native_directory_picker.BUSY_MESSAGE, 409)
+    workspace = workspace_store.get_workspace(project, user)
+    initial = native_directory_picker.resolve_initial_directory(
+        workspace.get("path") if workspace.get("exists") else None, requested or None)
+    chooser = request.app.get(NATIVE_PICKER_KEY)
+    if chooser is None:
+        chooser = native_directory_picker.choose_directory
+    _OPEN_DIRECTORY_PICKERS[app_id] = request
+    try:
+        answer = native_directory_picker.normalize_answer(
+            await chooser(initial, request=request))
+    except native_directory_picker.DirectoryPickerError as exc:
+        return error(str(exc), exc.status)
+    finally:
+        _OPEN_DIRECTORY_PICKERS.pop(app_id, None)
+    return web.json_response(answer)
+
+
+def _is_loopback(request: web.Request) -> bool:
+    """Only this machine may browse its disks or open a native window for them."""
+    try:
+        return ipaddress.ip_address(request.remote).is_loopback
+    except (TypeError, ValueError):
+        return False
+
+
+def _same_origin(request: web.Request) -> bool:
+    """A supplied Origin must name this same page origin; same-document requests omit it."""
+    supplied = request.headers.getall("Origin", [])
+    return not supplied or (len(supplied) == 1 and supplied[0] == request.scheme + "://" + request.host)
 
 
 def _browse_project_directories(project: str, user: str, path: str | None,
