@@ -765,7 +765,7 @@
 +    return 'Load the matching native DSH skill with its original skill tool; requested name is user data: ' + json.dumps(skill_name, ensure_ascii=False) + '. Do not replace it with a flattened ComfyArt instruction pack.\n\n' + text
 --- /dev/null
 +++ b/api/workbench_state.py
-@@ -0,0 +1,123 @@
+@@ -0,0 +1,179 @@
 +"""Workbench state: what the canvas needs to know before it can start a conversation.
 +
 +One endpoint answers three questions the page asks on load: which agent runtimes
@@ -779,12 +779,13 @@
 +from __future__ import annotations
 +
 +import asyncio
++import ipaddress
 +import os
 +from typing import Any, Callable
 +
 +from aiohttp import ClientSession, web
 +
-+from ..bot import workspace_store
++from ..bot import directory_browser, workspace_store
 +from .agent_configuration import collect_agent_configuration
 +from ._common import bad_request, error, json_body, request_user, routes
 +
@@ -863,6 +864,37 @@
 +    })
 +
 +
++@routes.get("/comfyart/workbench/directories")
++async def workbench_directories(request: web.Request) -> web.Response:
++    user = request_user(request)
++    try:
++        local = ipaddress.ip_address(request.remote).is_loopback
++    except (TypeError, ValueError):
++        local = False
++    if not local:
++        return error("目录浏览只能在这台运行共绘的电脑上进行", 403)
++    for key in request.query:
++        if key not in {"project", "path", "offset", "limit"}:
++            raise bad_request("unexpected directory query parameter")
++        if len(request.query.getall(key)) != 1:
++            raise bad_request(key + " must appear exactly once")
++    project = request.query.get("project", "").strip()
++    if not project or "\x00" in project:
++        raise bad_request("project must be a nonempty string without NUL characters")
++    path = request.query.get("path")
++    offset = _directory_number(request, "offset", default=0, minimum=0)
++    limit = _directory_number(request, "limit", default=100, minimum=1, maximum=500)
++    try:
++        listing = await asyncio.to_thread(_browse_project_directories, project, user, path, offset, limit)
++    except directory_browser.DirectoryBrowserError as exc:
++        return error(str(exc), exc.status)
++    except PermissionError:
++        return error("directory access denied; choose a readable directory", 403)
++    except OSError:
++        return error("host working directory is unavailable; enter an absolute directory path", 400)
++    return web.json_response(listing)
++
++
 +@routes.post("/comfyart/workbench/workspace")
 +async def workbench_workspace(request: web.Request) -> web.Response:
 +    user = request_user(request)
@@ -879,6 +911,30 @@
 +    except workspace_store.WorkspaceError as exc:
 +        return error(str(exc), exc.status)
 +    return web.json_response({"user": user, "project": project, **outcome})
++
++
++def _browse_project_directories(project: str, user: str, path: str | None,
++                               offset: int, limit: int) -> dict[str, Any]:
++    if path is None:
++        workspace = workspace_store.get_workspace(project, user)
++        path = workspace["path"] if workspace["exists"] else os.getcwd()
++    return directory_browser.browse_directories(path, offset=offset, limit=limit)
++
++
++def _directory_number(request: web.Request, key: str, *, default: int, minimum: int,
++                      maximum: int | None = None) -> int:
++    raw = request.query.get(key)
++    if raw is None:
++        return default
++    if not isinstance(raw, str) or not raw.isascii() or not raw.isdigit():
++        raise bad_request(key + " must be a whole number")
++    try:
++        value = int(raw)
++    except ValueError:
++        raise bad_request(key + " is too large") from None
++    if value < minimum or (maximum is not None and value > maximum):
++        raise bad_request(key + " is outside the supported range")
++    return value
 +
 +
 +def _text_field(body: dict, key: str, *, required: bool) -> str:
@@ -1005,6 +1061,87 @@
 +    rows: List[Dict[str, Any]] = [await _dsh_agent(get_provider)]
 +    rows.extend(await asyncio.gather(*[_cli_agent(spec) for spec in CLI_CANDIDATES]))
 +    return rows
+--- /dev/null
++++ b/bot/directory_browser.py
+@@ -0,0 +1,78 @@
++"""Read-only directory-picker facts, never file contents or recursive enumeration."""
++from __future__ import annotations
++
++import os
++from pathlib import Path
++import stat
++import string
++from typing import Any
++
++MAX_SCANNED_ENTRIES = 20_000
++
++
++class DirectoryBrowserError(ValueError):
++    """A caller-correctable browsing failure with a stable HTTP status."""
++
++    def __init__(self, message: str, status: int = 400) -> None:
++        super().__init__(message)
++        self.status = status
++
++
++def browse_directories(path: str, *, offset: int = 0, limit: int = 100) -> dict[str, Any]:
++    """List direct children of an absolute directory without changing disk or cwd.
++
++    Selected symlinks resolve to their target; parent navigation is then relative
++    to that resolved directory. Child symlinks stay selectable absolute paths.
++    """
++    if not isinstance(path, str) or not path or "\x00" in path:
++        raise DirectoryBrowserError("path must be a nonempty absolute directory path")
++    if not Path(path).is_absolute():
++        raise DirectoryBrowserError("path must be absolute; tilde and relative paths are not supported")
++    try:
++        target = Path(path).resolve()
++        notice = None
++        while True:
++            try:
++                mode = target.stat().st_mode
++            except FileNotFoundError:
++                if target.parent == target:
++                    raise DirectoryBrowserError("directory has no existing parent; choose another path") from None
++                target = target.parent
++                notice = "目录尚不存在，已显示最近的上级目录。"
++                continue
++            if not stat.S_ISDIR(mode):
++                raise DirectoryBrowserError("path is not a directory; choose a directory")
++            break
++        directories = []
++        with os.scandir(target) as entries:
++            for scanned, entry in enumerate(entries, start=1):
++                if scanned > MAX_SCANNED_ENTRIES:
++                    raise DirectoryBrowserError("directory has too many entries to browse; enter a more specific path")
++                if entry.is_dir():
++                    directories.append({"name": entry.name, "path": str(target / entry.name)})
++    except DirectoryBrowserError:
++        raise
++    except PermissionError:
++        raise DirectoryBrowserError("directory access denied; choose a readable directory", 403) from None
++    except NotADirectoryError:
++        raise DirectoryBrowserError("path is not a directory; choose a directory") from None
++    except FileNotFoundError:
++        raise DirectoryBrowserError("directory does not exist; choose an existing directory") from None
++    except (OSError, ValueError, RuntimeError):
++        raise DirectoryBrowserError("directory is unavailable; check the path and choose another directory") from None
++    directories.sort(key=lambda row: (row["name"].casefold(), row["name"]))
++    if os.name == "nt":
++        roots = [str(Path(letter + ":/")) for letter in string.ascii_uppercase
++                 if Path(letter + ":/").is_dir()]
++    else:
++        roots = ["/"]
++    page = directories[offset:offset + limit]
++    has_more = offset + len(page) < len(directories)
++    result = {"path": str(target),
++            "parent": str(target.parent) if target.parent != target else None,
++            "roots": [{"name": root, "path": root} for root in roots],
++            "directories": page,
++            "next_offset": offset + len(page) if has_more else None, "has_more": has_more}
++    if notice:
++        result["notice"] = notice
++    return result
 --- a/bot/providers.py
 +++ b/bot/providers.py
 @@ -16,6 +16,7 @@
@@ -3001,6 +3138,93 @@
                  <button key={s.id} type="button" className="ca-menu__item" title={s.instructions} onClick={() => useSkill(s)}>
                    <span className="ca-menu__grow">{s.name}</span>
                    {s.custom && <span className="ca-menu__key">{t('composer.personal')}</span>}
+--- /dev/null
++++ b/src/ui/DirectoryPicker.css
+@@ -0,0 +1,21 @@
++.ca-directory-picker { border: 1px solid var(--ca-border); border-radius: 9px; padding: 12px; background: var(--ca-float); color: var(--ca-text); display: flex; flex-direction: column; gap: 9px; min-width: 0; }
++.ca-directory-picker__head, .ca-directory-picker__navigation, .ca-directory-picker__address, .ca-directory-picker__actions { display: flex; align-items: center; gap: 8px; }
++.ca-directory-picker__head { justify-content: space-between; }
++.ca-directory-picker__head strong { font-size: 13px; font-weight: 500; }
++.ca-directory-picker__navigation label, .ca-directory-picker__address input { flex: 1; min-width: 0; }
++.ca-directory-picker input, .ca-directory-picker select { width: 100%; box-sizing: border-box; border: 1px solid var(--ca-border); border-radius: 6px; color: var(--ca-text); background: var(--ca-field); padding: 7px 8px; font: inherit; }
++.ca-directory-picker input:focus, .ca-directory-picker select:focus { outline: 1px solid var(--ca-blue); }
++.ca-directory-picker button { flex-shrink: 0; min-height: 30px; font: inherit; }
++.ca-directory-picker__current { font-size: 11px; opacity: .7; overflow-wrap: anywhere; }
++.ca-directory-picker__list { min-height: 100px; max-height: 220px; overflow: auto; border: 1px solid var(--ca-border); border-radius: 6px; padding: 4px; }
++.ca-directory-picker__list p { padding: 10px; opacity: .7; font-size: 12px; margin: 0; }
++.ca-directory-picker__folder { display: flex; align-items: center; width: 100%; gap: 8px; border: 0; background: transparent; color: inherit; padding: 7px; text-align: left; border-radius: 5px; cursor: pointer; }
++.ca-directory-picker__folder:hover { background: var(--ca-hover); }
++.ca-directory-picker__folder span:nth-child(2) { flex: 1; overflow-wrap: anywhere; }
++.ca-directory-picker__folder .ca-icon { color: var(--ca-blue); }
++.ca-directory-picker__more { width: 100%; background: none; border: 0; color: var(--ca-blue); cursor: pointer; }
++.ca-directory-picker__hint { font-size: 11px; line-height: 1.5; opacity: .65; margin: 0; }
++.ca-directory-picker__error { color: var(--ca-error-text); font-size: 12px; }
++.ca-directory-picker__error p { margin: 0 0 6px; }
++.ca-directory-picker__actions { justify-content: flex-end; }
++.ca-directory-picker__sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+--- /dev/null
++++ b/src/ui/DirectoryPicker.tsx
+@@ -0,0 +1,60 @@
++import { useEffect, useRef, useState } from 'react'
++import { api } from '../comfy'
++import { createDirectoryBrowser, type DirectoryPage } from '../workspaceDirectories'
++import { Icons } from './icons'
++import { useEscape } from './escape'
++import './DirectoryPicker.css'
++
++const read = createDirectoryBrowser(api)
++interface Props { projectId: string; initialPath: string; onChoose: (path: string) => void; onCancel: () => void }
++
++/** Lives inside ProjectSettings. Navigation and selection are drafts, not filesystem writes. */
++export function DirectoryPicker({ projectId, initialPath, onChoose, onCancel }: Props) {
++  const [page, setPage] = useState<DirectoryPage | null>(null)
++  const [address, setAddress] = useState(initialPath)
++  const [loading, setLoading] = useState(true)
++  const [error, setError] = useState('')
++  const epoch = useRef(0)
++  const pending = useRef<AbortController | null>(null)
++
++  async function browse(path: string, offset = 0) {
++    pending.current?.abort()
++    const controller = new AbortController(), current = ++epoch.current
++    pending.current = controller; setLoading(true); setError('')
++    try {
++      const result = await read(projectId, path, offset, AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]))
++      if (controller.signal.aborted || current !== epoch.current) return
++      setPage(previous => offset && previous?.path === result.path ? { ...result, directories: [...previous.directories, ...result.directories] } : result)
++      setAddress(result.path)
++    } catch (cause) {
++      if (!controller.signal.aborted && current === epoch.current) setError(cause instanceof Error ? cause.message : String(cause))
++    } finally { if (!controller.signal.aborted && current === epoch.current) setLoading(false) }
++  }
++
++  useEffect(() => { void browse(initialPath); return () => { pending.current?.abort(); epoch.current++ } }, [projectId, initialPath])
++  const close = () => { pending.current?.abort(); epoch.current++; onCancel() }
++  useEscape(true, close)
++  const choose = () => { if (!page || loading || error || address.trim() !== page.path) return; pending.current?.abort(); epoch.current++; onChoose(page.path) }
++  const root = page?.roots.find(r => page.path.toLocaleLowerCase().startsWith(r.path.toLocaleLowerCase()))?.path ?? ''
++
++  return <section className="ca-directory-picker" role="group" aria-label="选择工作区目录" onKeyDown={event => { event.stopPropagation(); if (event.key === 'Escape') { event.preventDefault(); close() } }}>
++    <div className="ca-directory-picker__head"><strong>选择工作区目录</strong><button type="button" className="ca-panel__icon" aria-label="关闭目录选择器" onClick={close}>×</button></div>
++    <div className="ca-directory-picker__navigation">
++      <label><span className="ca-directory-picker__sr">磁盘或根目录</span><select aria-label="磁盘或根目录" value={root} disabled={loading || !page?.roots.length} onChange={event => void browse(event.target.value)}>{!root && <option value="">选择磁盘</option>}{page?.roots.map(r => <option key={r.path} value={r.path}>{r.name}</option>)}</select></label>
++      <button type="button" className="ca-panel__secondary" disabled={loading || !page?.parent} onClick={() => page?.parent && void browse(page.parent)} aria-label="返回上级目录">↑ 上级</button>
++    </div>
++    <div className="ca-directory-picker__address"><input aria-label="浏览目录路径" disabled={loading} value={address} spellCheck={false} onChange={event => setAddress(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); void browse(address) } }} /><button type="button" className="ca-panel__secondary" disabled={loading} onClick={() => void browse(address)}>转到</button></div>
++    <div className="ca-directory-picker__current" aria-label="当前目录">{page?.path || '正在读取目录…'}</div>
++    <div className="ca-directory-picker__list" aria-busy={loading} role="list" aria-label="子目录">
++      {loading && !page && <p>正在读取目录…</p>}
++      {page?.directories.map(d => <div key={d.path} role="listitem"><button type="button" className="ca-directory-picker__folder" data-directory-path={d.path} disabled={loading} title={'进入 ' + d.path} onClick={() => void browse(d.path)}><span className="ca-icon">{Icons.folder}</span><span>{d.name}</span><span aria-hidden="true">›</span></button></div>)}
++      {!loading && page?.directories.length === 0 && !error && <p>此目录没有子目录，可直接选择当前目录。</p>}
++      {page?.has_more && <button type="button" className="ca-directory-picker__more" disabled={loading} onClick={() => page.next_offset !== null && void browse(page.path, page.next_offset)}>{loading ? '正在读取…' : '显示更多目录'}</button>}
++    </div>
++    {page && address.trim() !== page.path && <p className="ca-directory-picker__hint">路径已输入，点“转到”读取该目录后再选择。</p>}
++    {page?.notice && <p className="ca-directory-picker__hint">{page.notice}</p>}
++    {error && <div className="ca-directory-picker__error" role="alert"><p>{error}</p><button type="button" className="ca-panel__secondary" disabled={loading} onClick={() => void browse(address)}>重新读取</button></div>}
++    <p className="ca-directory-picker__hint">浏览运行共绘的这台电脑，仅选择目录；不会上传文件、创建目录或保存工作区。</p>
++    <div className="ca-directory-picker__actions"><button type="button" className="ca-panel__secondary" onClick={close}>取消选择</button><button type="button" className="ca-panel__primary" disabled={loading || !!error || !page || address.trim() !== page.path} onClick={choose}>使用此目录</button></div>
++  </section>
++}
 --- a/src/ui/ErrorToasts.tsx
 +++ b/src/ui/ErrorToasts.tsx
 @@ -6,6 +6,13 @@
@@ -3274,7 +3498,7 @@
    )
 --- /dev/null
 +++ b/src/ui/ProjectSettings.css
-@@ -0,0 +1,22 @@
+@@ -0,0 +1,26 @@
 +.ca-modal__card.ca-project-settings { width: min(480px, calc(100vw - 32px)); }
 +.ca-project-settings .ca-rename__body { gap: 16px; }
 +.ca-project-settings__section { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
@@ -3297,9 +3521,13 @@
 +.ca-head__settings:hover { background: var(--ca-hover); }
 +.ca-head__settings .ca-icon { width: 14px; height: 14px; }
 +@media (max-width: 520px) { .ca-project-settings { max-height: calc(100dvh - 24px); } .ca-project-settings .ca-panel__foot { flex-wrap: wrap; } }
++.ca-project-settings__path-row { display: flex; gap: 8px; align-items: center; }
++.ca-project-settings__path-row input { flex: 1; min-width: 0; }
++.ca-project-settings__path-row > button { flex: none; min-height: 36px; padding: 7px 10px; font: inherit; white-space: nowrap; cursor: pointer; }
++.ca-project-settings .ca-rename__body { max-height: calc(100dvh - 130px); overflow-y: auto; }
 --- /dev/null
 +++ b/src/ui/ProjectSettings.tsx
-@@ -0,0 +1,156 @@
+@@ -0,0 +1,159 @@
 +import { useEffect, useRef, useState, type FormEvent } from 'react'
 +import { atom, useValue, type Editor } from 'tldraw'
 +
@@ -3307,6 +3535,7 @@
 +import { api } from '../comfy'
 +import { createWorkbenchClient, type WorkspaceChoice, type WorkspaceEntry } from '../workbenchState'
 +import { Modal } from './Modal'
++import { DirectoryPicker } from './DirectoryPicker'
 +import './ProjectSettings.css'
 +
 +export const projectSettingsOpenAtom = atom<boolean>('project settings open', false)
@@ -3329,6 +3558,7 @@
 +  const [path, setPath] = useState('')
 +  const [loading, setLoading] = useState(true)
 +  const [saving, setSaving] = useState(false)
++  const [choosingDirectory, setChoosingDirectory] = useState(false)
 +  const [loadError, setLoadError] = useState('')
 +  const [error, setError] = useState('')
 +  const [readAttempt, setReadAttempt] = useState(0)
@@ -3343,7 +3573,7 @@
 +    && projectSettingsOpenAtom.get()
 +
 +  useEffect(() => {
-+    setTitle(editor.getDocumentSettings().name); setConfirmation(null); setError('')
++    setTitle(editor.getDocumentSettings().name); setConfirmation(null); setError(''); setChoosingDirectory(false)
 +    busy.current = false; setSaving(false)
 +  }, [editor, projectId])
 +
@@ -3379,7 +3609,7 @@
 +  }
 +  const save = async (confirmed = false) => {
 +    const controller = lifetime.current
-+    if (!controller || !isCurrent(controller) || busy.current || loading || (confirmed && !confirmation)) return
++    if (!controller || !isCurrent(controller) || busy.current || loading || choosingDirectory || (confirmed && !confirmation)) return
 +    const choice: WorkspaceChoice = confirmed && confirmation
 +      ? { ...confirmation, create: true }
 +      : { project: projectId, name, path, create: false }
@@ -3431,10 +3661,11 @@
 +            <span>工作区名称</span>
 +            <input className="ca-panel__input" name="workspace-name" value={name} placeholder="例如：角色短片素材" maxLength={120} disabled={loading || saving || !workspace} onChange={event => changed('name', event.target.value)} />
 +          </label>
-+          <label className="ca-rename__field">
-+            <span>工作区绝对路径</span>
-+            <input className="ca-panel__input" name="workspace-path" value={path} placeholder="E:/Projects/MyFilm" spellCheck={false} disabled={loading || saving || !workspace} onChange={event => changed('path', event.target.value)} aria-describedby="project-settings-workspace-hint" />
-+          </label>
++          <div className="ca-rename__field">
++            <label htmlFor="project-settings-workspace-path">工作区绝对路径</label>
++            <div className="ca-project-settings__path-row"><input id="project-settings-workspace-path" className="ca-panel__input" name="workspace-path" value={path} placeholder="E:/Projects/MyFilm" spellCheck={false} disabled={loading || saving || !workspace || choosingDirectory} onChange={event => changed('path', event.target.value)} aria-describedby="project-settings-workspace-hint" /><button type="button" className="ca-panel__secondary" disabled={loading || saving || !workspace} aria-expanded={choosingDirectory} onClick={() => setChoosingDirectory(value => !value)}>选择目录</button></div>
++          </div>
++          {choosingDirectory && <DirectoryPicker key={projectId} projectId={projectId} initialPath={path} onCancel={() => setChoosingDirectory(false)} onChoose={selected => { const controller = lifetime.current; if (!controller || !isCurrent(controller)) return; changed('path', selected); if (!name.trim()) setName(selected.split(/[\\/]/).filter(Boolean).at(-1) || '工作区'); setChoosingDirectory(false) }} />}
 +          <p className="ca-project-settings__hint" id="project-settings-workspace-hint">由你选择文件目录。目录不存在时，保存后会先请你确认创建。{!workspace?.chosen && '首次设置时，两项留空即可仅保存项目名称。'}</p>
 +          <p className="ca-project-settings__hint">工作区仅用于此项目的新对话；已有会话继续使用原先绑定的目录。</p>
 +          {loadError && <div className="ca-project-settings__error" role="alert"><p>{loadError}</p><p>仍可仅保存项目名称，已有工作区绑定保持原样。</p><button type="button" className="ca-panel__secondary" disabled={loading || saving} onClick={() => setReadAttempt(value => value + 1)}>重新读取工作区</button></div>}
@@ -3449,8 +3680,8 @@
 +        <div className="ca-panel__foot">
 +          <button type="button" className="ca-panel__secondary" onClick={close}>取消</button>
 +          {confirmation
-+            ? <button type="button" className="ca-panel__primary" disabled={saving} onClick={() => void save(true)}>{saving ? '正在保存…' : '创建目录并保存'}</button>
-+            : <button type="submit" className="ca-panel__primary" disabled={loading || saving}>{saving ? '正在保存…' : '保存更改'}</button>}
++            ? <button type="button" className="ca-panel__primary" disabled={saving || choosingDirectory} onClick={() => void save(true)}>{saving ? '正在保存…' : '创建目录并保存'}</button>
++            : <button type="submit" className="ca-panel__primary" disabled={loading || saving || choosingDirectory}>{saving ? '正在保存…' : '保存更改'}</button>}
 +        </div>
 +      </form>
 +    </Modal>
@@ -4696,8 +4927,34 @@
 +  }
 +}
 --- /dev/null
++++ b/src/workspaceDirectories.ts
+@@ -0,0 +1,23 @@
++import type { WorkbenchRequest } from './workbenchState'
++
++export interface DirectoryEntry { name: string; path: string }
++export interface DirectoryPage { path: string; parent: string | null; roots: DirectoryEntry[]; directories: DirectoryEntry[]; next_offset: number | null; has_more: boolean; notice?: string }
++const entry = (v: unknown): v is DirectoryEntry => !!v && typeof v === 'object' && typeof (v as DirectoryEntry).name === 'string' && !!(v as DirectoryEntry).name && typeof (v as DirectoryEntry).path === 'string' && !!(v as DirectoryEntry).path
++
++/** Reads host directories only; selecting a path never creates or binds a workspace. */
++export function createDirectoryBrowser(request: WorkbenchRequest) {
++  return async (project: string, path = '', offset = 0, signal?: AbortSignal): Promise<DirectoryPage> => {
++    if (!project.trim()) throw new Error('请先打开项目后选择目录。')
++    if (!Number.isSafeInteger(offset) || offset < 0) throw new Error('目录分页参数无效。')
++    const query = new URLSearchParams({ project, offset: String(offset) })
++    if (path.trim()) query.set('path', path.trim())
++    const response = await request('/comfyart/workbench/directories?' + query, { method:'GET', cache:'no-store', signal })
++    const data = await response.json().catch(() => { throw new Error('目录读取返回了无效响应。') })
++    if (!response.ok) throw new Error(data.error || '目录读取失败：' + response.status)
++    if (!data || typeof data.path !== 'string' || !data.path || (data.parent !== null && typeof data.parent !== 'string')
++      || !Array.isArray(data.roots) || !data.roots.every(entry) || !Array.isArray(data.directories) || !data.directories.every(entry)
++      || typeof data.has_more !== 'boolean' || (data.next_offset !== null && (!Number.isSafeInteger(data.next_offset) || data.next_offset < 0))
++      || data.has_more !== (data.next_offset !== null) || (data.next_offset !== null && data.next_offset <= offset)) throw new Error('目录列表格式无效，请重新读取。')
++    return data as DirectoryPage
++  }
++}
+--- /dev/null
 +++ b/tests/project-settings.test.mjs
-@@ -0,0 +1,342 @@
+@@ -0,0 +1,422 @@
 +import assert from 'node:assert/strict'
 +import { readFile } from 'node:fs/promises'
 +import { posix } from 'node:path'
@@ -4779,13 +5036,14 @@
 +  const requests = [], errors = [], events = []
 +  const document = { name: 'Original title' }
 +  const state = { project: 'P', agents: [], agent_ready: false, default_agent: '', backend: { url: 'http://127.0.0.1:1', reachable: false }, workspace }
-+  const server = { read: async () => Response.json(state), save: async () => Response.json({ saved: true }), flush: async () => {} }
++  const server = { read: async () => Response.json(state), save: async () => Response.json({ saved: true }), directories: async () => Response.json({ path:'E:/Project',parent:'E:/',roots:[{name:'E:',path:'E:/'}],directories:[{name:'素材',path:'E:/Project/素材'}],has_more:false,next_offset:null }), flush: async () => {} }
 +  const saveStateAtom = atom('save state', { state: 'saved' })
 +  let flushes = 0, updates = 0, ui
 +  const editor = { getDocumentSettings: () => document, updateDocumentSettings: value => { Object.assign(document, value); updates++ } }
 +  const api = async (path, init = {}) => {
 +    const request = { path, method: init.method ?? 'GET', body: init.body ? JSON.parse(init.body) : undefined, signal: init.signal }
 +    requests.push(request)
++    if (path.startsWith('/comfyart/workbench/directories?')) return server.directories(request)
 +    return request.method === 'POST' ? server.save(request) : server.read(request)
 +  }
 +  const jsx = (type, props, key) => ({ type, props, key })
@@ -4797,8 +5055,11 @@
 +    './autosave': { saveStateAtom, saveNow: async () => { flushes++; await server.flush() } },
 +    './ui/Modal': { Modal: props => jsx('modal', props) },
 +    './ui/ProjectSettings.css': {},
++    './ui/DirectoryPicker.css': {},
++    './ui/icons': { Icons:{folder:'folder'} },
++    './ui/escape': { useEscape: () => {} },
 +  }
-+  const context = vm.createContext({ console, AbortController, AbortSignal, encodeURIComponent, window: { dispatchEvent: event => { events.push(event); return true } }, CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init.detail } } })
++  const context = vm.createContext({ console, AbortController, AbortSignal, URLSearchParams, encodeURIComponent, window: { dispatchEvent: event => { events.push(event); return true } }, CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init.detail } } })
 +  const cache = new Map()
 +  async function load(name, parent) {
 +    if (name.startsWith('.') && parent) name = './' + posix.normalize(posix.join(posix.dirname(parent.identifier), name))
@@ -4808,7 +5069,7 @@
 +      const values = modules[name]
 +      module = new vm.SyntheticModule(Object.keys(values), function () { for (const [key, value] of Object.entries(values)) this.setExport(key, value) }, { context, identifier: name })
 +    } else {
-+      const filename = name === './ui/ProjectSettings' ? name + '.tsx' : name + '.ts'
++      const filename = name.startsWith('./ui/') ? name + '.tsx' : name + '.ts'
 +      const source = await readFile(new URL('../src/' + filename.slice(2), import.meta.url), 'utf8')
 +      const output = await transformWithOxc(source, filename, { jsx: { runtime: 'automatic' } })
 +      module = new vm.SourceTextModule(output.code, { context, identifier: name })
@@ -5039,6 +5300,82 @@
 +  assert.equal(app.projectSettingsOpenAtom.get(), false)
 +  assert.equal(app.document.name, 'Offline title')
 +  assert.equal(app.workspaceWrites().length, 0)
++})
++
++test('directory picker fills only the workspace draft and does not save or create', async () => {
++  const app = await harness()
++  app.ui.click('选择目录'); await app.ui.flush()
++  assert.equal(app.requests.filter(r => r.path.startsWith('/comfyart/workbench/directories?')).length,1)
++  assert.equal(app.workspaceWrites().length,0)
++  app.ui.click('使用此目录'); await app.ui.flush()
++  assert.equal(app.ui.nodes().find(n => n.props?.name === 'workspace-path').props.value,'E:/Project')
++  assert.equal(app.ui.nodes().find(n => n.props?.name === 'workspace-name').props.value,'Project')
++  assert.equal(app.workspaceWrites().length,0)
++  assert.equal(app.document.name,'Original title')
++  app.ui.click('取消'); await app.ui.flush()
++  assert.equal(app.workspaceWrites().length,0)
++})
++
++test('directory picker enters children and returns to parent without binding workspace', async () => {
++  const app = await harness()
++  app.server.directories=async request=>{
++    const path=new URL(request.path,'http://local').searchParams.get('path')||'E:/Project'
++    return Response.json({path,parent:path==='E:/Project'?'E:/':'E:/Project',roots:[{name:'E:',path:'E:/'}],directories:path==='E:/Project'?[{name:'素材',path:'E:/Project/素材'}]:[],has_more:false,next_offset:null})
++  }
++  app.ui.click('选择目录');await app.ui.flush()
++  app.ui.nodes().find(n=>n.props?.['data-directory-path']==='E:/Project/素材').props.onClick();app.ui.render();await app.ui.flush()
++  assert.match(app.ui.content(),/E:\/Project\/素材/)
++  app.ui.nodes().find(n=>n.props?.['aria-label']==='返回上级目录').props.onClick();app.ui.render();await app.ui.flush()
++  assert.equal(app.requests.filter(r=>r.path.startsWith('/comfyart/workbench/directories?')).length,3)
++  app.ui.click('使用此目录');await app.ui.flush()
++  assert.equal(app.ui.nodes().find(n=>n.props?.name==='workspace-path').props.value,'E:/Project')
++  assert.equal(app.workspaceWrites().length,0)
++})
++
++test('cancelling a directory read ignores its late result and keeps the original path', async () => {
++  const app=await harness()
++  let finish
++  app.server.directories=()=>new Promise(resolve=>{finish=resolve})
++  app.ui.click('选择目录');await app.ui.flush()
++  app.ui.click('取消选择');await app.ui.flush()
++  finish(Response.json({path:'E:/Late',parent:'E:/',roots:[],directories:[],has_more:false,next_offset:null}));await app.ui.flush()
++  assert.equal(app.ui.nodes().find(n=>n.props?.name==='workspace-path').props.value,'')
++  assert(!app.ui.content().includes('E:/Late'))
++  assert.equal(app.workspaceWrites().length,0)
++})
++
++test('directory read errors stay visible and cannot select a stale folder', async () => {
++  const app=await harness()
++  app.server.directories=async()=>Response.json({error:'directory denied'},{status:403})
++  app.ui.click('选择目录');await app.ui.flush()
++  assert.match(app.ui.content(),/directory denied/)
++  assert.equal(app.ui.nodes().find(n=>n.type==='button'&&text(n)==='使用此目录').props.disabled,true)
++  app.ui.click('取消选择');await app.ui.flush()
++  assert.equal(app.workspaceWrites().length,0)
++})
++
++test('typing a new browse address cannot choose the stale directory until navigation completes', async () => {
++  const app=await harness()
++  app.ui.click('选择目录');await app.ui.flush()
++  const address=app.ui.nodes().find(n=>n.type==='input'&&n.props['aria-label']==='浏览目录路径')
++  address.props.onChange({target:{value:'E:/Different'}});app.ui.render()
++  assert.equal(app.ui.nodes().find(n=>n.type==='button'&&text(n)==='使用此目录').props.disabled,true)
++  app.ui.click('取消选择');await app.ui.flush()
++  assert.equal(app.ui.nodes().find(n=>n.props?.name==='workspace-path').props.value,'')
++})
++
++test('directory pagination retains earlier folder choices without creating or saving anything', async () => {
++  const app=await harness()
++  app.server.directories=async request=>{
++    const offset=Number(new URL(request.path,'http://local').searchParams.get('offset'))
++    return Response.json({path:'E:/Project',parent:'E:/',roots:[{name:'E:',path:'E:/'}],directories:offset?[{name:'Second',path:'E:/Project/Second'}]:[{name:'First',path:'E:/Project/First'}],has_more:offset===0,next_offset:offset===0?100:null})
++  }
++  app.ui.click('选择目录');await app.ui.flush()
++  app.ui.click('显示更多目录');await app.ui.flush()
++  assert(app.ui.nodes().some(n=>n.props?.['data-directory-path']==='E:/Project/First'))
++  assert(app.ui.nodes().some(n=>n.props?.['data-directory-path']==='E:/Project/Second'))
++  assert.equal(app.requests.filter(r=>r.path.includes('/directories?')).at(-1).path.includes('offset=100'),true)
++  assert.equal(app.workspaceWrites().length,0)
 +})
 --- /dev/null
 +++ b/tests/run_workbench_reference_api.py
@@ -7125,4 +7462,41 @@
 +  assert.deepEqual(files.get('comfyart/workflows/generate/source.json'), sourceGraph())
 +  assert.equal((await repo.readWorkflowSource({ feature: 'generate', file: 'source.json' })).sourceHash, source.sourceHash)
 +  assert.equal(writes.length, 0)
++})
+--- /dev/null
++++ b/tests/workspace-directories.test.ts
+@@ -0,0 +1,34 @@
++import assert from 'node:assert/strict'
++import test from 'node:test'
++import { createDirectoryBrowser } from '../src/workspaceDirectories.ts'
++
++const page = {path:'E:/场景 文件',parent:'E:/',roots:[{name:'E:',path:'E:/'}],directories:[{name:'镜头 01',path:'E:/场景 文件/镜头 01'}],has_more:false,next_offset:null}
++test('directory browsing uses the authenticated read-only transport and encodes absolute Unicode paths',async()=>{
++  const calls: Array<{path:string;init?:RequestInit}>=[]
++  const controller=new AbortController()
++  const read=createDirectoryBrowser(async(path,init)=>{calls.push({path,init});return Response.json(page)})
++  assert.deepEqual(await read('P','E:/场景 文件',0,controller.signal),page)
++  const url=new URL(calls[0].path,'http://localhost')
++  assert.equal(url.pathname,'/comfyart/workbench/directories')
++  assert.equal(url.searchParams.get('project'),'P')
++  assert.equal(url.searchParams.get('path'),'E:/场景 文件')
++  assert.equal(url.searchParams.get('offset'),'0')
++  assert.equal(calls[0].init?.method,'GET')
++  assert.equal(calls[0].init?.cache,'no-store')
++  assert.equal(calls[0].init?.body,undefined)
++  assert.equal(calls[0].init?.signal,controller.signal)
++})
++test('invalid project or paging arguments do not dispatch a directory read',async()=>{
++  let reads=0
++  const read=createDirectoryBrowser(async()=>{reads++;return Response.json(page)})
++  await assert.rejects(read('',''),/项目/)
++  await assert.rejects(read('P','E:/',-1),/分页/)
++  await assert.rejects(read('P','E:/',0.5),/分页/)
++  assert.equal(reads,0)
++})
++test('directory permission and offline responses are visible; malformed rows never become choices',async()=>{
++  await assert.rejects(createDirectoryBrowser(async()=>Response.json({error:'directory access denied'},{status:403}))('P','E:/'),/directory access denied/)
++  await assert.rejects(createDirectoryBrowser(async()=>new Response('<html>offline</html>',{status:503}))('P','E:/'),/无效响应/)
++  await assert.rejects(createDirectoryBrowser(async()=>Response.json({...page,directories:[{name:'bad',path:42}]}))('P','E:/'),/目录/)
++  await assert.rejects(createDirectoryBrowser(async()=>Response.json({...page,next_offset:-2,has_more:true}))('P','E:/'),/目录/)
 +})

@@ -5,6 +5,7 @@ import { saveNow, saveStateAtom } from '../autosave'
 import { api } from '../comfy'
 import { createWorkbenchClient, type WorkspaceChoice, type WorkspaceEntry } from '../workbenchState'
 import { Modal } from './Modal'
+import { DirectoryPicker } from './DirectoryPicker'
 import './ProjectSettings.css'
 
 export const projectSettingsOpenAtom = atom<boolean>('project settings open', false)
@@ -27,6 +28,7 @@ function ProjectSettingsForm({ editor, projectId, onError }: ProjectSettingsProp
   const [path, setPath] = useState('')
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
+  const [choosingDirectory, setChoosingDirectory] = useState(false)
   const [loadError, setLoadError] = useState('')
   const [error, setError] = useState('')
   const [readAttempt, setReadAttempt] = useState(0)
@@ -41,7 +43,7 @@ function ProjectSettingsForm({ editor, projectId, onError }: ProjectSettingsProp
     && projectSettingsOpenAtom.get()
 
   useEffect(() => {
-    setTitle(editor.getDocumentSettings().name); setConfirmation(null); setError('')
+    setTitle(editor.getDocumentSettings().name); setConfirmation(null); setError(''); setChoosingDirectory(false)
     busy.current = false; setSaving(false)
   }, [editor, projectId])
 
@@ -77,7 +79,7 @@ function ProjectSettingsForm({ editor, projectId, onError }: ProjectSettingsProp
   }
   const save = async (confirmed = false) => {
     const controller = lifetime.current
-    if (!controller || !isCurrent(controller) || busy.current || loading || (confirmed && !confirmation)) return
+    if (!controller || !isCurrent(controller) || busy.current || loading || choosingDirectory || (confirmed && !confirmation)) return
     const choice: WorkspaceChoice = confirmed && confirmation
       ? { ...confirmation, create: true }
       : { project: projectId, name, path, create: false }
@@ -129,10 +131,11 @@ function ProjectSettingsForm({ editor, projectId, onError }: ProjectSettingsProp
             <span>工作区名称</span>
             <input className="ca-panel__input" name="workspace-name" value={name} placeholder="例如：角色短片素材" maxLength={120} disabled={loading || saving || !workspace} onChange={event => changed('name', event.target.value)} />
           </label>
-          <label className="ca-rename__field">
-            <span>工作区绝对路径</span>
-            <input className="ca-panel__input" name="workspace-path" value={path} placeholder="E:/Projects/MyFilm" spellCheck={false} disabled={loading || saving || !workspace} onChange={event => changed('path', event.target.value)} aria-describedby="project-settings-workspace-hint" />
-          </label>
+          <div className="ca-rename__field">
+            <label htmlFor="project-settings-workspace-path">工作区绝对路径</label>
+            <div className="ca-project-settings__path-row"><input id="project-settings-workspace-path" className="ca-panel__input" name="workspace-path" value={path} placeholder="E:/Projects/MyFilm" spellCheck={false} disabled={loading || saving || !workspace || choosingDirectory} onChange={event => changed('path', event.target.value)} aria-describedby="project-settings-workspace-hint" /><button type="button" className="ca-panel__secondary" disabled={loading || saving || !workspace} aria-expanded={choosingDirectory} onClick={() => setChoosingDirectory(value => !value)}>选择目录</button></div>
+          </div>
+          {choosingDirectory && <DirectoryPicker key={projectId} projectId={projectId} initialPath={path} onCancel={() => setChoosingDirectory(false)} onChoose={selected => { const controller = lifetime.current; if (!controller || !isCurrent(controller)) return; changed('path', selected); if (!name.trim()) setName(selected.split(/[\\/]/).filter(Boolean).at(-1) || '工作区'); setChoosingDirectory(false) }} />}
           <p className="ca-project-settings__hint" id="project-settings-workspace-hint">由你选择文件目录。目录不存在时，保存后会先请你确认创建。{!workspace?.chosen && '首次设置时，两项留空即可仅保存项目名称。'}</p>
           <p className="ca-project-settings__hint">工作区仅用于此项目的新对话；已有会话继续使用原先绑定的目录。</p>
           {loadError && <div className="ca-project-settings__error" role="alert"><p>{loadError}</p><p>仍可仅保存项目名称，已有工作区绑定保持原样。</p><button type="button" className="ca-panel__secondary" disabled={loading || saving} onClick={() => setReadAttempt(value => value + 1)}>重新读取工作区</button></div>}
@@ -147,8 +150,8 @@ function ProjectSettingsForm({ editor, projectId, onError }: ProjectSettingsProp
         <div className="ca-panel__foot">
           <button type="button" className="ca-panel__secondary" onClick={close}>取消</button>
           {confirmation
-            ? <button type="button" className="ca-panel__primary" disabled={saving} onClick={() => void save(true)}>{saving ? '正在保存…' : '创建目录并保存'}</button>
-            : <button type="submit" className="ca-panel__primary" disabled={loading || saving}>{saving ? '正在保存…' : '保存更改'}</button>}
+            ? <button type="button" className="ca-panel__primary" disabled={saving || choosingDirectory} onClick={() => void save(true)}>{saving ? '正在保存…' : '创建目录并保存'}</button>
+            : <button type="submit" className="ca-panel__primary" disabled={loading || saving || choosingDirectory}>{saving ? '正在保存…' : '保存更改'}</button>}
         </div>
       </form>
     </Modal>

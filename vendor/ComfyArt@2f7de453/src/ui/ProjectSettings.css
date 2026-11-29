@@ -20,3 +20,7 @@
 .ca-head__settings:hover { background: var(--ca-hover); }
 .ca-head__settings .ca-icon { width: 14px; height: 14px; }
 @media (max-width: 520px) { .ca-project-settings { max-height: calc(100dvh - 24px); } .ca-project-settings .ca-panel__foot { flex-wrap: wrap; } }
+.ca-project-settings__path-row { display: flex; gap: 8px; align-items: center; }
+.ca-project-settings__path-row input { flex: 1; min-width: 0; }
+.ca-project-settings__path-row > button { flex: none; min-height: 36px; padding: 7px 10px; font: inherit; white-space: nowrap; cursor: pointer; }
+.ca-project-settings .ca-rename__body { max-height: calc(100dvh - 130px); overflow-y: auto; }

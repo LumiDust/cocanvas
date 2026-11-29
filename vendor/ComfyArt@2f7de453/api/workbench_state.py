@@ -11,12 +11,13 @@ so a test or offline host never needs a live ComfyUI.
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import os
 from typing import Any, Callable
 
 from aiohttp import ClientSession, web
 
-from ..bot import workspace_store
+from ..bot import directory_browser, workspace_store
 from .agent_configuration import collect_agent_configuration
 from ._common import bad_request, error, json_body, request_user, routes
 
@@ -95,6 +96,37 @@ async def workbench_state(request: web.Request) -> web.Response:
     })
 
 
+@routes.get("/comfyart/workbench/directories")
+async def workbench_directories(request: web.Request) -> web.Response:
+    user = request_user(request)
+    try:
+        local = ipaddress.ip_address(request.remote).is_loopback
+    except (TypeError, ValueError):
+        local = False
+    if not local:
+        return error("目录浏览只能在这台运行共绘的电脑上进行", 403)
+    for key in request.query:
+        if key not in {"project", "path", "offset", "limit"}:
+            raise bad_request("unexpected directory query parameter")
+        if len(request.query.getall(key)) != 1:
+            raise bad_request(key + " must appear exactly once")
+    project = request.query.get("project", "").strip()
+    if not project or "\x00" in project:
+        raise bad_request("project must be a nonempty string without NUL characters")
+    path = request.query.get("path")
+    offset = _directory_number(request, "offset", default=0, minimum=0)
+    limit = _directory_number(request, "limit", default=100, minimum=1, maximum=500)
+    try:
+        listing = await asyncio.to_thread(_browse_project_directories, project, user, path, offset, limit)
+    except directory_browser.DirectoryBrowserError as exc:
+        return error(str(exc), exc.status)
+    except PermissionError:
+        return error("directory access denied; choose a readable directory", 403)
+    except OSError:
+        return error("host working directory is unavailable; enter an absolute directory path", 400)
+    return web.json_response(listing)
+
+
 @routes.post("/comfyart/workbench/workspace")
 async def workbench_workspace(request: web.Request) -> web.Response:
     user = request_user(request)
@@ -111,6 +143,30 @@ async def workbench_workspace(request: web.Request) -> web.Response:
     except workspace_store.WorkspaceError as exc:
         return error(str(exc), exc.status)
     return web.json_response({"user": user, "project": project, **outcome})
+
+
+def _browse_project_directories(project: str, user: str, path: str | None,
+                               offset: int, limit: int) -> dict[str, Any]:
+    if path is None:
+        workspace = workspace_store.get_workspace(project, user)
+        path = workspace["path"] if workspace["exists"] else os.getcwd()
+    return directory_browser.browse_directories(path, offset=offset, limit=limit)
+
+
+def _directory_number(request: web.Request, key: str, *, default: int, minimum: int,
+                      maximum: int | None = None) -> int:
+    raw = request.query.get(key)
+    if raw is None:
+        return default
+    if not isinstance(raw, str) or not raw.isascii() or not raw.isdigit():
+        raise bad_request(key + " must be a whole number")
+    try:
+        value = int(raw)
+    except ValueError:
+        raise bad_request(key + " is too large") from None
+    if value < minimum or (maximum is not None and value > maximum):
+        raise bad_request(key + " is outside the supported range")
+    return value
 
 
 def _text_field(body: dict, key: str, *, required: bool) -> str:

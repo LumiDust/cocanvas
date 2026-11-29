@@ -24,3 +24,8 @@
 - 修复 seam：原bot/status、draft probe、workbench/state和agents统一collector；前端loadProviders同时hydrate settings/providers，保存后刷新同一snapshot，原BotSettings接DSH描述文件/原提供方模型和未保存草稿检测。
 - 顶部原“连接与工作区”可编辑浮层已移除，改只读摘要打开原Agent设置/原项目设置；工作区加入ProjectHeader单挂Modal，项目名称与工作区名称各自持久化。
 - 新增前端原入口3个RED已GREEN，并补迟到disabled检测不得覆盖新保存激活回归。首页原Agent设置之前只有触发器而未挂Modal，已补同原有组件与错误展示。
+
+## 原项目路径目录选择器
+- 采用原Modal内嵌主机目录浏览器：浏览器showDirectoryPicker只返回句柄/相对名，不给服务器工作区所需的绝对路径；原路径框旁按钮直接读取本机只读目录接口，保持手工路径与原保存确认。
+- 选择只回填路径；workspace名称空时建议最后目录名，不改项目名称，不创建目录或绑定工作区。取消/原Esc栈仅关子选择器，迟到响应忽略，输入新地址未“转到”前禁用旧位置选择。
+- 真实页面17项通过：默认根目录与磁盘、中文空格目录、进入/上级、取消0写、使用只回填、原保存create:false一次、重载保留；Agent/GPU调用0。首个验收脚本错误来自JS选择器转义，修正后17项全绿，并非页面异常。

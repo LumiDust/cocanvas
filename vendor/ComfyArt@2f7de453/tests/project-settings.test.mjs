@@ -79,13 +79,14 @@ async function harness({ workspace = { name: 'suggested', path: 'E:/Suggested', 
   const requests = [], errors = [], events = []
   const document = { name: 'Original title' }
   const state = { project: 'P', agents: [], agent_ready: false, default_agent: '', backend: { url: 'http://127.0.0.1:1', reachable: false }, workspace }
-  const server = { read: async () => Response.json(state), save: async () => Response.json({ saved: true }), flush: async () => {} }
+  const server = { read: async () => Response.json(state), save: async () => Response.json({ saved: true }), directories: async () => Response.json({ path:'E:/Project',parent:'E:/',roots:[{name:'E:',path:'E:/'}],directories:[{name:'素材',path:'E:/Project/素材'}],has_more:false,next_offset:null }), flush: async () => {} }
   const saveStateAtom = atom('save state', { state: 'saved' })
   let flushes = 0, updates = 0, ui
   const editor = { getDocumentSettings: () => document, updateDocumentSettings: value => { Object.assign(document, value); updates++ } }
   const api = async (path, init = {}) => {
     const request = { path, method: init.method ?? 'GET', body: init.body ? JSON.parse(init.body) : undefined, signal: init.signal }
     requests.push(request)
+    if (path.startsWith('/comfyart/workbench/directories?')) return server.directories(request)
     return request.method === 'POST' ? server.save(request) : server.read(request)
   }
   const jsx = (type, props, key) => ({ type, props, key })
@@ -97,8 +98,11 @@ async function harness({ workspace = { name: 'suggested', path: 'E:/Suggested', 
     './autosave': { saveStateAtom, saveNow: async () => { flushes++; await server.flush() } },
     './ui/Modal': { Modal: props => jsx('modal', props) },
     './ui/ProjectSettings.css': {},
+    './ui/DirectoryPicker.css': {},
+    './ui/icons': { Icons:{folder:'folder'} },
+    './ui/escape': { useEscape: () => {} },
   }
-  const context = vm.createContext({ console, AbortController, AbortSignal, encodeURIComponent, window: { dispatchEvent: event => { events.push(event); return true } }, CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init.detail } } })
+  const context = vm.createContext({ console, AbortController, AbortSignal, URLSearchParams, encodeURIComponent, window: { dispatchEvent: event => { events.push(event); return true } }, CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init.detail } } })
   const cache = new Map()
   async function load(name, parent) {
     if (name.startsWith('.') && parent) name = './' + posix.normalize(posix.join(posix.dirname(parent.identifier), name))
@@ -108,7 +112,7 @@ async function harness({ workspace = { name: 'suggested', path: 'E:/Suggested', 
       const values = modules[name]
       module = new vm.SyntheticModule(Object.keys(values), function () { for (const [key, value] of Object.entries(values)) this.setExport(key, value) }, { context, identifier: name })
     } else {
-      const filename = name === './ui/ProjectSettings' ? name + '.tsx' : name + '.ts'
+      const filename = name.startsWith('./ui/') ? name + '.tsx' : name + '.ts'
       const source = await readFile(new URL('../src/' + filename.slice(2), import.meta.url), 'utf8')
       const output = await transformWithOxc(source, filename, { jsx: { runtime: 'automatic' } })
       module = new vm.SourceTextModule(output.code, { context, identifier: name })
@@ -339,4 +343,80 @@ test('read errors are visible but title-only save preserves the unknown workspac
   assert.equal(app.projectSettingsOpenAtom.get(), false)
   assert.equal(app.document.name, 'Offline title')
   assert.equal(app.workspaceWrites().length, 0)
+})
+
+test('directory picker fills only the workspace draft and does not save or create', async () => {
+  const app = await harness()
+  app.ui.click('选择目录'); await app.ui.flush()
+  assert.equal(app.requests.filter(r => r.path.startsWith('/comfyart/workbench/directories?')).length,1)
+  assert.equal(app.workspaceWrites().length,0)
+  app.ui.click('使用此目录'); await app.ui.flush()
+  assert.equal(app.ui.nodes().find(n => n.props?.name === 'workspace-path').props.value,'E:/Project')
+  assert.equal(app.ui.nodes().find(n => n.props?.name === 'workspace-name').props.value,'Project')
+  assert.equal(app.workspaceWrites().length,0)
+  assert.equal(app.document.name,'Original title')
+  app.ui.click('取消'); await app.ui.flush()
+  assert.equal(app.workspaceWrites().length,0)
+})
+
+test('directory picker enters children and returns to parent without binding workspace', async () => {
+  const app = await harness()
+  app.server.directories=async request=>{
+    const path=new URL(request.path,'http://local').searchParams.get('path')||'E:/Project'
+    return Response.json({path,parent:path==='E:/Project'?'E:/':'E:/Project',roots:[{name:'E:',path:'E:/'}],directories:path==='E:/Project'?[{name:'素材',path:'E:/Project/素材'}]:[],has_more:false,next_offset:null})
+  }
+  app.ui.click('选择目录');await app.ui.flush()
+  app.ui.nodes().find(n=>n.props?.['data-directory-path']==='E:/Project/素材').props.onClick();app.ui.render();await app.ui.flush()
+  assert.match(app.ui.content(),/E:\/Project\/素材/)
+  app.ui.nodes().find(n=>n.props?.['aria-label']==='返回上级目录').props.onClick();app.ui.render();await app.ui.flush()
+  assert.equal(app.requests.filter(r=>r.path.startsWith('/comfyart/workbench/directories?')).length,3)
+  app.ui.click('使用此目录');await app.ui.flush()
+  assert.equal(app.ui.nodes().find(n=>n.props?.name==='workspace-path').props.value,'E:/Project')
+  assert.equal(app.workspaceWrites().length,0)
+})
+
+test('cancelling a directory read ignores its late result and keeps the original path', async () => {
+  const app=await harness()
+  let finish
+  app.server.directories=()=>new Promise(resolve=>{finish=resolve})
+  app.ui.click('选择目录');await app.ui.flush()
+  app.ui.click('取消选择');await app.ui.flush()
+  finish(Response.json({path:'E:/Late',parent:'E:/',roots:[],directories:[],has_more:false,next_offset:null}));await app.ui.flush()
+  assert.equal(app.ui.nodes().find(n=>n.props?.name==='workspace-path').props.value,'')
+  assert(!app.ui.content().includes('E:/Late'))
+  assert.equal(app.workspaceWrites().length,0)
+})
+
+test('directory read errors stay visible and cannot select a stale folder', async () => {
+  const app=await harness()
+  app.server.directories=async()=>Response.json({error:'directory denied'},{status:403})
+  app.ui.click('选择目录');await app.ui.flush()
+  assert.match(app.ui.content(),/directory denied/)
+  assert.equal(app.ui.nodes().find(n=>n.type==='button'&&text(n)==='使用此目录').props.disabled,true)
+  app.ui.click('取消选择');await app.ui.flush()
+  assert.equal(app.workspaceWrites().length,0)
+})
+
+test('typing a new browse address cannot choose the stale directory until navigation completes', async () => {
+  const app=await harness()
+  app.ui.click('选择目录');await app.ui.flush()
+  const address=app.ui.nodes().find(n=>n.type==='input'&&n.props['aria-label']==='浏览目录路径')
+  address.props.onChange({target:{value:'E:/Different'}});app.ui.render()
+  assert.equal(app.ui.nodes().find(n=>n.type==='button'&&text(n)==='使用此目录').props.disabled,true)
+  app.ui.click('取消选择');await app.ui.flush()
+  assert.equal(app.ui.nodes().find(n=>n.props?.name==='workspace-path').props.value,'')
+})
+
+test('directory pagination retains earlier folder choices without creating or saving anything', async () => {
+  const app=await harness()
+  app.server.directories=async request=>{
+    const offset=Number(new URL(request.path,'http://local').searchParams.get('offset'))
+    return Response.json({path:'E:/Project',parent:'E:/',roots:[{name:'E:',path:'E:/'}],directories:offset?[{name:'Second',path:'E:/Project/Second'}]:[{name:'First',path:'E:/Project/First'}],has_more:offset===0,next_offset:offset===0?100:null})
+  }
+  app.ui.click('选择目录');await app.ui.flush()
+  app.ui.click('显示更多目录');await app.ui.flush()
+  assert(app.ui.nodes().some(n=>n.props?.['data-directory-path']==='E:/Project/First'))
+  assert(app.ui.nodes().some(n=>n.props?.['data-directory-path']==='E:/Project/Second'))
+  assert.equal(app.requests.filter(r=>r.path.includes('/directories?')).at(-1).path.includes('offset=100'),true)
+  assert.equal(app.workspaceWrites().length,0)
 })
