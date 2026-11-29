@@ -8,10 +8,19 @@ import { Icons } from './icons'
 
 const TABS: [string, string][] = [['input,output', t('common.all')], ['output', t('common.generate')], ['input', t('assetPicker.upload')]]
 
-function Thumb({ item }: { item: AssetItem }) {
-  const [broken, setBroken] = useState(false)
-  if (broken) return <span className="ca-side__missing">{item.kind === 'video' ? Icons.video : Icons.image}</span>
-  return <img src={thumbUrl(item.src)} alt="" loading="lazy" decoding="async" onError={() => setBroken(true)} />
+/** Keep local optimized thumbs, but remote-index assets may only exist behind /api/view. */
+export function AssetThumbnail({ item }: { item: Pick<AssetItem, 'src' | 'kind'> }) {
+  const [stage, setStage] = useState<'thumbnail' | 'source' | 'unavailable'>('thumbnail')
+  useEffect(() => { setStage('thumbnail') }, [item.src, item.kind])
+  if (stage === 'unavailable') return <span className="ca-side__missing">{item.kind === 'video' ? Icons.video : Icons.image}</span>
+  if (stage === 'source' && item.kind === 'video') return (
+    <video src={item.src} preload="metadata" muted playsInline tabIndex={-1} aria-hidden="true"
+      onLoadedMetadata={event => {
+        const video = event.currentTarget
+        if (Number.isFinite(video.duration) && video.duration > 0 && video.currentTime === 0) video.currentTime = Math.min(.1, video.duration / 2)
+      }} onError={() => setStage('unavailable')} />
+  )
+  return <img src={stage === 'thumbnail' ? thumbUrl(item.src) : item.src} alt="" loading="lazy" decoding="async" onError={() => setStage(stage === 'thumbnail' ? 'source' : 'unavailable')} />
 }
 
 export function AssetGrid({ onPick, only }: { onPick: (item: AssetItem) => void; only?: AssetItem['kind'] }) {
@@ -70,7 +79,7 @@ export function AssetGrid({ onPick, only }: { onPick: (item: AssetItem) => void;
       <div className="ca-assets__grid">
         {items?.map((i) => (
           <button key={i.id} type="button" className="ca-side__cell" title={i.name} onClick={() => onPick(i)}>
-            <Thumb item={i} />
+            <AssetThumbnail item={i} />
             {i.kind === 'video' && <span className="ca-side__badge">{Icons.video}</span>}
           </button>
         ))}

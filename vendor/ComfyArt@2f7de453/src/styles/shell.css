@@ -100,6 +100,7 @@
 .ca-side__grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; padding: 0 20px 8px; }
 .ca-side__cell { position: relative; aspect-ratio: 1; padding: 0; border: none; border-radius: 8px; overflow: hidden; background: var(--ca-empty); cursor: pointer; }
 .ca-side__cell img, .ca-side__cell video { width: 100%; height: 100%; object-fit: cover; display: block; }
+.ca-side__cell video { display: block; width: 100%; height: 100%; object-fit: cover; pointer-events: none; }
 .ca-side__missing { display: flex; align-items: center; justify-content: center; width: 100%; height: 100%; color: var(--ca-muted); }
 .ca-side__missing svg { width: 28%; height: 28%; }
 .ca-side__badge { position: absolute; right: 4px; bottom: 4px; display: flex; width: 18px; height: 18px; padding: 3px; border-radius: 6px; background: rgba(0,0,0,.55); color: #fff; box-sizing: border-box; }

@@ -21,6 +21,20 @@ def _headers(headers):
     return {key: value for key, value in headers.items() if key.lower() not in _HOP_HEADERS | connection_tokens}
 
 
+# ComfyUI rejects cross-origin callers on the asset routes (403 on Origin / Sec-Fetch-Site).
+# Translate only same-origin browser requests; preserve foreign-origin checks upstream.
+_BROWSER_ORIGIN_HEADERS = {"origin", "referer", "sec-fetch-site", "sec-fetch-mode", "sec-fetch-dest"}
+
+
+def _request_headers(request):
+    headers = _headers(request.headers)
+    origin = request.headers.get("Origin")
+    fetch_site = request.headers.get("Sec-Fetch-Site", "").lower()
+    if (origin is not None and origin != f"{request.scheme}://{request.host}") or fetch_site in ("cross-site", "same-site"):
+        return headers
+    return {key: value for key, value in headers.items() if key.lower() not in _BROWSER_ORIGIN_HEADERS}
+
+
 class Backend:
     def __init__(self, url, host, storage):
         parsed = URL(url)
@@ -58,9 +72,17 @@ class Backend:
             "backend": self.url, "manual_start_required": True, "submitted": False,
         }, status=503)
 
+    # Asset routes exist only under /api upstream; the vendor frontend also calls
+    # /api/<legacy> which must land on the root routes, so only those are stripped.
+    _API_ONLY_PREFIXES = ("assets",)
+
     def path(self, request):
         path = request.rel_url.path
-        return path[4:] if path.startswith("/api/") else path
+        if not path.startswith("/api/"):
+            return path
+        if path[5:].split("/", 1)[0] in self._API_ONLY_PREFIXES:
+            return path
+        return path[4:]
 
     async def probe(self):
         try:
@@ -136,7 +158,7 @@ class Backend:
             target += "?" + request.rel_url.raw_query_string
         temporary = None
         try:
-            async with self.session.request(request.method, target, data=body, headers=_headers(request.headers), allow_redirects=False,
+            async with self.session.request(request.method, target, data=body, headers=_request_headers(request), allow_redirects=False,
                     auto_decompress=cache_path is not None) as upstream:
                 headers = _headers(upstream.headers)
                 if cache_path is not None:

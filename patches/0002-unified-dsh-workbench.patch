@@ -3407,7 +3407,15 @@
  .ca-composer__model { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--ca-muted); }
  .ca-composer__model .ca-icon { width: 18px; height: 18px; color: var(--ca-text); }
  
-@@ -294,3 +294,28 @@
+@@ -100,6 +100,7 @@
+ .ca-side__grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; padding: 0 20px 8px; }
+ .ca-side__cell { position: relative; aspect-ratio: 1; padding: 0; border: none; border-radius: 8px; overflow: hidden; background: var(--ca-empty); cursor: pointer; }
+ .ca-side__cell img, .ca-side__cell video { width: 100%; height: 100%; object-fit: cover; display: block; }
++.ca-side__cell video { display: block; width: 100%; height: 100%; object-fit: cover; pointer-events: none; }
+ .ca-side__missing { display: flex; align-items: center; justify-content: center; width: 100%; height: 100%; color: var(--ca-muted); }
+ .ca-side__missing svg { width: 28%; height: 28%; }
+ .ca-side__badge { position: absolute; right: 4px; bottom: 4px; display: flex; width: 18px; height: 18px; padding: 3px; border-radius: 6px; background: rgba(0,0,0,.55); color: #fff; box-sizing: border-box; }
+@@ -294,3 +295,28 @@
  .ca-pickbar { position: absolute; top: 16px; left: 50%; transform: translateX(-50%); z-index: 300; gap: 10px; padding-left: 14px; }
  .ca-libpick { overflow-y: auto; padding: 8px; }
  .ca-libpick .ca-assets__grid { margin-bottom: 8px; }
@@ -3573,6 +3581,41 @@
          <label className="ca-notice__push">
            <input
              type="checkbox"
+--- a/src/ui/AssetPicker.tsx
++++ b/src/ui/AssetPicker.tsx
+@@ -8,10 +8,19 @@
+ 
+ const TABS: [string, string][] = [['input,output', t('common.all')], ['output', t('common.generate')], ['input', t('assetPicker.upload')]]
+ 
+-function Thumb({ item }: { item: AssetItem }) {
+-  const [broken, setBroken] = useState(false)
+-  if (broken) return <span className="ca-side__missing">{item.kind === 'video' ? Icons.video : Icons.image}</span>
+-  return <img src={thumbUrl(item.src)} alt="" loading="lazy" decoding="async" onError={() => setBroken(true)} />
++/** Keep local optimized thumbs, but remote-index assets may only exist behind /api/view. */
++export function AssetThumbnail({ item }: { item: Pick<AssetItem, 'src' | 'kind'> }) {
++  const [stage, setStage] = useState<'thumbnail' | 'source' | 'unavailable'>('thumbnail')
++  useEffect(() => { setStage('thumbnail') }, [item.src, item.kind])
++  if (stage === 'unavailable') return <span className="ca-side__missing">{item.kind === 'video' ? Icons.video : Icons.image}</span>
++  if (stage === 'source' && item.kind === 'video') return (
++    <video src={item.src} preload="metadata" muted playsInline tabIndex={-1} aria-hidden="true"
++      onLoadedMetadata={event => {
++        const video = event.currentTarget
++        if (Number.isFinite(video.duration) && video.duration > 0 && video.currentTime === 0) video.currentTime = Math.min(.1, video.duration / 2)
++      }} onError={() => setStage('unavailable')} />
++  )
++  return <img src={stage === 'thumbnail' ? thumbUrl(item.src) : item.src} alt="" loading="lazy" decoding="async" onError={() => setStage(stage === 'thumbnail' ? 'source' : 'unavailable')} />
+ }
+ 
+ export function AssetGrid({ onPick, only }: { onPick: (item: AssetItem) => void; only?: AssetItem['kind'] }) {
+@@ -70,7 +79,7 @@
+       <div className="ca-assets__grid">
+         {items?.map((i) => (
+           <button key={i.id} type="button" className="ca-side__cell" title={i.name} onClick={() => onPick(i)}>
+-            <Thumb item={i} />
++            <AssetThumbnail item={i} />
+             {i.kind === 'video' && <span className="ca-side__badge">{Icons.video}</span>}
+           </button>
+         ))}
 --- a/src/ui/BotSettings.tsx
 +++ b/src/ui/BotSettings.tsx
 @@ -1,13 +1,14 @@
@@ -5812,6 +5855,55 @@
 +    return data as NativeDirectoryChoice
 +  }
 +}
+--- /dev/null
++++ b/tests/asset-thumbnail.test.mjs
+@@ -0,0 +1,46 @@
++import assert from 'node:assert/strict'
++import {readFile} from 'node:fs/promises'
++import test from 'node:test'
++import vm from 'node:vm'
++import {transformWithOxc} from 'vite'
++
++async function harness(item) {
++ let props={item},hooks=[],cursor=0,dirty=false,root,effects=[]
++ const react={
++  useState(value){const i=cursor++;if(!(i in hooks))hooks[i]=typeof value==='function'?value():value;return[hooks[i],next=>{hooks[i]=typeof next==='function'?next(hooks[i]):next;dirty=true}]},
++  useEffect(effect,deps){const i=cursor++,old=hooks[i];if(!old||deps.some((d,j)=>!Object.is(d,old.deps[j]))){hooks[i]={deps};effects.push(effect)}},
++  useRef(value){const i=cursor++;return hooks[i]??(hooks[i]={current:value})},
++ }
++ const jsx=(type,props)=>({type,props})
++ const modules={react,'react/jsx-runtime':{jsx,jsxs:jsx,Fragment:'fragment'},'../assets':{listAssets:async()=>({items:[],next:null})},'../comfy':{thumbUrl:src=>'/comfyart/thumb?url='+encodeURIComponent(src)},'../jobs':{errorText:String},'../i18n':{t:key=>key},'./icons':{Icons:{image:'image-placeholder',video:'video-placeholder'}}}
++ const context=vm.createContext({console,URLSearchParams,setTimeout,clearTimeout})
++ const source=await readFile(new URL('../src/ui/AssetPicker.tsx',import.meta.url),'utf8')
++ const result=await transformWithOxc(source,'AssetPicker.tsx',{jsx:{runtime:'automatic'}})
++ const module=new vm.SourceTextModule(result.code,{context})
++ await module.link(name=>{assert(modules[name],'known public host import '+name);const values=modules[name];return new vm.SyntheticModule(Object.keys(values),function(){for(const [k,v]of Object.entries(values))this.setExport(k,v)},{context})})
++ await module.evaluate()
++ assert.equal(typeof module.namespace.AssetThumbnail,'function','public asset preview renderer')
++ function render(next){if(next)props={item:next};for(let i=0;i<12;i++){cursor=0;dirty=false;effects=[];root=module.namespace.AssetThumbnail(props);effects.forEach(fn=>fn());if(!dirty)return root}throw Error('preview did not settle')}
++ render()
++ return {render,get root(){return root},fail(){root.props.onError();return render()}}
++}
++
++test('image preview tries the optimized thumbnail then its actual source instead of a permanent grey icon',async()=>{
++ const h=await harness({kind:'image',src:'/api/view?filename=photo.png&type=output'})
++ assert.equal(h.root.type,'img');assert.match(h.root.props.src,/comfyart\/thumb/)
++ h.fail();assert.equal(h.root.type,'img');assert.equal(h.root.props.src,'/api/view?filename=photo.png&type=output')
++ h.fail();assert.equal(h.root.type,'span')
++})
++test('a video without a local thumbnail uses a paused native poster frame from the source URL',async()=>{
++ const h=await harness({kind:'video',src:'/api/view?filename=clip.mp4&type=output'})
++ h.fail();assert.equal(h.root.type,'video');assert.equal(h.root.props.src,'/api/view?filename=clip.mp4&type=output')
++ assert.equal(h.root.props.preload,'metadata');assert.equal(h.root.props.muted,true);assert.equal(h.root.props.playsInline,true)
++ assert.notEqual(h.root.props.autoPlay,true);assert.notEqual(h.root.props.controls,true)
++ const video={duration:8,currentTime:0};h.root.props.onLoadedMetadata({currentTarget:video});assert(video.currentTime>0&&video.currentTime<video.duration)
++})
++test('replacing an unavailable source resets thumbnail and native source attempts',async()=>{
++ const h=await harness({kind:'image',src:'/api/view?filename=gone.png'})
++ h.fail();h.fail();assert.equal(h.root.type,'span')
++ h.render({kind:'video',src:'/api/view?filename=fresh.mp4'});assert.equal(h.root.type,'img');assert.match(h.root.props.src,/fresh/)
++ h.fail();assert.equal(h.root.type,'video')
++})
 --- /dev/null
 +++ b/tests/composer-presentation.test.ts
 @@ -0,0 +1,22 @@
