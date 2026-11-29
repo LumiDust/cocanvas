@@ -27,7 +27,7 @@ import { t } from '../i18n'
 import { uuid } from '../id'
 import { isEnter } from './keys'
 
-const MODES: [AgentMode, string, keyof typeof Icons][] = [['agent', 'Agent', 'agent'], ['image', t('composer.image'), 'genImage'], ['video', t('common.video'), 'genVideo']]
+const MODES: [AgentMode, string, keyof typeof Icons][] = [['agent', t('composer.chat'), 'agent'], ['image', t('composer.image'), 'genImage'], ['video', t('common.video'), 'genVideo']]
 const REVIEW_PROMPT = t('composer.canvasReviewUseGetCanvas')
 const SKILL_PROMPT = t('composer.turnTheApproachCompletedIn')
 
@@ -233,6 +233,31 @@ export function Composer({ editor, busy, onError }: { editor: Editor; busy: bool
           }
         }}
       />
+      <div className="ca-composer__setup" aria-label={t('composer.selectionSettings')}>
+        <Popover
+          open={menu === 'mode'}
+          onOpenChange={(o) => setMenu(o ? 'mode' : null)}
+          side="top"
+          trigger={({ open, toggle }) => (
+            <button type="button" className="ca-bar__btn ca-composer__mode" aria-label={t('composer.modeLabel') + '：' + modeInfo[1]} title={t('composer.modeLabel')} data-open={open || undefined} onClick={toggle}>
+              <span className="ca-icon">{Icons[modeInfo[2]]}</span><span>{modeInfo[1]}</span><span className="ca-icon">{Icons.chevron}</span>
+            </button>
+          )}
+        >
+          <div className="ca-menu">
+            {MODES.map(([m, label, icon]) => (
+              <button key={m} type="button" className="ca-menu__item" onClick={() => { agentModeAtom.set(m); setMenu(null) }}>
+                <span className="ca-icon">{Icons[icon]}</span><span className="ca-menu__grow">{label}</span>
+                {m === mode && <span className="ca-icon">{Icons.check}</span>}
+              </button>
+            ))}
+          </div>
+        </Popover>
+        <div className="ca-composer__selection">
+        {mode !== 'agent' && <DirectPills editor={editor} video={mode === 'video'} />}
+        {mode === 'agent' && !agentOff && <AgentPicker onError={onError} />}
+        </div>
+      </div>
       <div className="ca-composer__foot">
         <input ref={file} type="file" accept={FILE_ACCEPT} multiple hidden onChange={(e) => { void upload(e.target.files); e.target.value = '' }} />
         <Popover
@@ -317,35 +342,17 @@ export function Composer({ editor, busy, onError }: { editor: Editor; busy: bool
             </div>
           )}
         </Popover>
-        <Popover
-          open={menu === 'mode'}
-          onOpenChange={(o) => setMenu(o ? 'mode' : null)}
-          side="top"
-          trigger={({ open, toggle }) => (
-            <button type="button" className="ca-bar__btn ca-composer__mode" data-open={open || undefined} onClick={toggle}>
-              <span className="ca-icon">{Icons[modeInfo[2]]}</span><span>{modeInfo[1]}</span><span className="ca-icon">{Icons.chevron}</span>
-            </button>
-          )}
-        >
-          <div className="ca-menu">
-            {MODES.map(([m, label, icon]) => (
-              <button key={m} type="button" className="ca-menu__item" onClick={() => { agentModeAtom.set(m); setMenu(null) }}>
-                <span className="ca-icon">{Icons[icon]}</span><span className="ca-menu__grow">{label}</span>
-                {m === mode && <span className="ca-icon">{Icons.check}</span>}
-              </button>
-            ))}
-          </div>
-        </Popover>
-        {mode !== 'agent' && <DirectPills editor={editor} video={mode === 'video'} />}
+        <div className="ca-composer__tools" aria-label={t('composer.actionTools')}>
         {refs.length > 1 && <EachButton compact on={each.on} onChange={each.setOn} />}
-        {mode === 'agent' && !agentOff && <AgentPicker onError={onError} />}
         {mode === 'agent' && !agentOff && <RefFrameButton editor={editor} />}
         {mode === 'agent' && <ModelPrefs onError={onError} />}
-        <div className="ca-gen__spacer" />
+        </div>
+        <div className="ca-composer__submit">
         <VoiceButton onError={onError} onText={(t) => draftAtom.set(`${draftAtom.get()}${draftAtom.get() ? ' ' : ''}${t}`)} />
-        <button type="button" className="ca-gen__send" disabled={!draft.trim() || agentOff} title={busy && mode === 'agent' ? t('composer.sendQueuedAfterTheCurrent') : t('composer.send')} onClick={send}>
+        <button type="button" className="ca-gen__send" disabled={!draft.trim() || agentOff} aria-label={t('composer.send')} title={busy && mode === 'agent' ? t('composer.sendQueuedAfterTheCurrent') : t('composer.send')} onClick={send}>
           <span className="ca-icon">{Icons.send}</span>
         </button>
+        </div>
       </div>
     </div>
   )

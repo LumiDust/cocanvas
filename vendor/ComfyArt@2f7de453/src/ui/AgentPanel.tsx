@@ -156,9 +156,9 @@ export function AgentPanel({ editor, projectId, max, onMax, onCollapse, onError 
         </button>
       </ProjectHeader>
       {dshActive && <div className="ca-workbench-session" role="status">
-        <strong>{dshSession?.newSession && dshSession.projectId === projectId && dshSession.chatId === chat?.id ? 'DSH 项目助手（新会话）' : 'DSH 项目助手'}</strong>
-        <span>{dshIssue ?? '生成卡优化与工作流提案均在此会话处理。也可直接输入修改要求。'}</span>
-        {contextOnly && <span>{REFERENCE_CONTEXT_NOTICE}</span>}
+        <strong>{messages.length === 0 && dshSession?.newSession && dshSession.projectId === projectId && dshSession.chatId === chat?.id ? 'DSH 项目助手（新会话）' : 'DSH 项目助手'}</strong>
+        {(dshIssue || messages.length === 0) && <span>{dshIssue ?? '画布修改与工作流提案都在此会话处理。'}</span>}
+        {contextOnly && messages.length === 0 && <span>{REFERENCE_CONTEXT_NOTICE}</span>}
         {chat && <NativeSessionControls chat={chat} />}
       </div>}
       <div ref={list} className="ca-chat" onScroll={onScroll}>

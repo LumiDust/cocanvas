@@ -33,3 +33,8 @@
 ## 改为 Windows Shell 原生文件夹窗口
 - 上轮自绘方案仅考虑浏览器无法回传绝对路径，遗漏了本机后端可直接打开IFileDialog；用户明确要使用系统原有新建/重命名/右键/地址栏，因此删除自绘目录UI，不添加自建rename/mkdir浏览操作。
 - 主表单通过本机POST请求选择路径；系统取消保持原草稿，绝对路径成功回填后仍需保存更改。请求单例、关闭/换项目中止，避免旧系统窗口回填新表单。
+
+## 聊天状态与输入栏设计基线
+- 用户两箭头分别指向header raw history_unavailable英文段落和footer所有控件挤在一行；现Composer在约360px内同时放“Agent”模式、长DSH标签、参考、参数、语音、发送，white-space:nowrap且AgentPicker重复用mode样式导致空间竞争。
+- 配色沿用白#fff/浅灰#f5f5f5/深文字#1a1a1a/细线#e7e7e7/蓝#3b82f6；部分历史能力用克制琥珀，不等同于整个会话故障。字体沿用Inter/系统Segoe UI，标题13px正文12px辅助11px。
+- 不引入新的设置面板：原头部状态条+可展开技术详情；原Composer两层横向分组、provider/model文本可缩、右侧发送固定。实际页截图仅CDP指定测试tab，不再桌面截图。

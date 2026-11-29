@@ -6,6 +6,7 @@ import { errorText } from '../jobs'
 import { Icons } from './icons'
 import { Popover } from './Popover'
 import { t } from '../i18n'
+import { agentPickerPresentation } from '../composerPresentation'
 
 export const botSettingsOpenAtom = atom('bot settings open', false)
 
@@ -21,6 +22,7 @@ export function AgentPicker({ onError }: { onError: (msg: string) => void }) {
   const modelKey = `bot-model-${providerId}`
   const model = String(settings[modelKey] ?? '')
   const options = provider?.model_options ?? provider?.models.map((m) => ({ value: m, label: m, group: '' })) ?? []
+  const display = agentPickerPresentation(provider, model, {choose:t('agentPicker.selectAgent'),defaultModel:t('agentPicker.defaultModel'),savedModel:t('agentPicker.savedModel'),model:t('agentPicker.model')})
   const fail = (e: unknown) => onError(errorText(e))
 
   const pick = (id: string) => {
@@ -36,8 +38,8 @@ export function AgentPicker({ onError }: { onError: (msg: string) => void }) {
       side="top"
       contentKey={`${providerId}:${options.length}`}
       trigger={({ open: o, toggle }) => (
-        <button type="button" className="ca-bar__btn ca-composer__mode" title={t('agentPicker.selectAgent')} data-open={o || undefined} onClick={toggle}>
-          <span className="ca-menu__grow">{provider?.label ?? t('agentPicker.selectAgent')}</span><span className="ca-icon">{Icons.chevron}</span>
+        <button type="button" className="ca-bar__btn ca-agentpick-trigger" title={display.detail} aria-label={t('agentPicker.selectAgent') + '：' + display.agent + '，' + display.model} data-open={o || undefined} onClick={toggle}>
+          <span className="ca-agentpick-trigger__agent">{display.agent}</span><span className="ca-agentpick-trigger__model">{display.model}</span><span className="ca-icon">{Icons.chevron}</span>
         </button>
       )}
     >

@@ -2802,6 +2802,21 @@
      ...(typeof shape.meta.pageText === 'string' ? { page_text: shape.meta.pageText.slice(0, PAGE_TEXT_CAP) } : {}),
    }
  }
+--- /dev/null
++++ b/src/composerPresentation.ts
+@@ -0,0 +1,12 @@
++interface ProviderLabelSource { id: string; label: string; model_options?: {value:string;label:string}[]; models?: string[] }
++interface PickerWords { choose:string; defaultModel:string; savedModel:string; model:string }
++
++/** Display copy only: never changes a provider id, saved model or native default. */
++export function agentPickerPresentation(provider: ProviderLabelSource | undefined, selectedModel: string, words: PickerWords) {
++  const fullName = provider?.label || words.choose
++  const agent = provider?.id === 'dsh-workbench' ? 'DSH' : fullName
++  const selected = provider?.model_options?.find(option => option.value === selectedModel)?.label
++    ?? provider?.models?.find(value => value === selectedModel)
++  const model = selectedModel ? selected || words.savedModel : words.defaultModel
++  return {agent,model,detail:fullName + '\n' + words.model + '：' + model}
++}
 --- a/src/customMarkers.ts
 +++ b/src/customMarkers.ts
 @@ -9,7 +9,7 @@
@@ -3128,6 +3143,28 @@
      </div>
    )
  }
+--- a/src/locales/en.json
++++ b/src/locales/en.json
+@@ -75,6 +75,8 @@
+   "agentPicker.askBeforeGenerating": "Ask me before generating{0}",
+   "agentPicker.availableAfterTheFirstMessage": " (available after the first message)",
+   "agentPicker.model": "Model",
++  "agentPicker.defaultModel": "Default model",
++  "agentPicker.savedModel": "Saved model",
+   "agentPicker.selectAgent": "Select Agent",
+   "agentPicker.switchingAgentStartsANew": "Switching Agent starts a new chat",
+   "agentPicker.unavailable": "· Unavailable",
+@@ -330,6 +332,10 @@
+   "composer.canvasReviewUseGetCanvas": "Canvas review: use get_canvas and view_canvas to check the canvas artboard by artboard. Point out issues such as inconsistent brand colors or fonts, typos, hard-to-read text, cropping, low resolution, layout hierarchy, and missing sizes. Write each item as \"Issue: … Suggestion: …\". If there are no issues, say so briefly. Do not change the canvas yet.",
+   "composer.createSkillFromThisChat": "Create Skill from This Chat",
+   "composer.describeYourDesignNeedsFor": "Describe your design needs. \"/\" for skills, \"@\" to reference",
++  "composer.chat": "Chat",
++  "composer.modeLabel": "Working mode",
++  "composer.selectionSettings": "Mode and Agent settings",
++  "composer.actionTools": "Attachment and reference tools",
+   "composer.image": "Image",
+   "composer.instructionsForTheAgentDeliverables": "Instructions for the Agent: deliverables, aspect ratios, style rules…",
+   "composer.manageSkills": "Manage Skills",
 --- a/src/locales/zh.json
 +++ b/src/locales/zh.json
 @@ -53,7 +53,7 @@
@@ -3139,7 +3176,16 @@
    "agentPanel.enterASearchTerm": "请输入搜索关键词",
    "agentPanel.inProgress": "进行中",
    "agentPanel.jumpToLatest": "回到最新",
-@@ -141,10 +141,10 @@
+@@ -75,6 +75,8 @@
+   "agentPicker.askBeforeGenerating": "生成前询问我{0}",
+   "agentPicker.availableAfterTheFirstMessage": "（发送第一条消息后可设置）",
+   "agentPicker.model": "模型",
++  "agentPicker.defaultModel": "默认模型",
++  "agentPicker.savedModel": "已保存模型",
+   "agentPicker.selectAgent": "选择 Agent",
+   "agentPicker.switchingAgentStartsANew": "切换 Agent 会新开一个对话",
+   "agentPicker.unavailable": "· 不可用",
+@@ -141,10 +143,10 @@
    "botSettings.alsoMountTheOfficialComfy": "同时挂载官方 comfy-mcp（查节点、模型、模板）",
    "botSettings.available": "可用",
    "botSettings.availableAgents": "可用的 Agent",
@@ -3153,6 +3199,17 @@
    "botSettings.enableMcpLetTheAgent": "启用 MCP：允许 Agent 和本机其他 MCP 客户端操作打开的画布",
    "botSettings.hermesProfile": "Hermes profile",
    "botSettings.hermesProfileHint": "给 ComfyArt 专用的 profile（hermes -p <名字>），见 Agent 文档。留空 = Hermes 默认 profile",
+@@ -330,6 +332,10 @@
+   "composer.canvasReviewUseGetCanvas": "画布巡检：用 get_canvas 和 view_canvas 逐个画板检查画布，指出品牌色或字体不一致、错别字、文字看不清、裁切、分辨率低、版式层级、尺寸缺漏等问题，每条写成“问题：… 建议：…”。没问题就简单说明。先不要改动画布。",
+   "composer.createSkillFromThisChat": "基于此对话创建 Skill",
+   "composer.describeYourDesignNeedsFor": "请描述你的设计需求，\"/\"使用技能，\"@\"引用参考",
++  "composer.chat": "对话",
++  "composer.modeLabel": "工作模式",
++  "composer.selectionSettings": "模式与智能体设置",
++  "composer.actionTools": "附件与参考工具",
+   "composer.image": "图像",
+   "composer.instructionsForTheAgentDeliverables": "写给 Agent 的说明：交付物、比例、风格规则…",
+   "composer.manageSkills": "管理技能",
 --- a/src/main.tsx
 +++ b/src/main.tsx
 @@ -14,6 +14,10 @@
@@ -3325,6 +3382,46 @@
  .ca-missing__acts { display: flex; gap: 8px; margin-top: 8px; }
 +.ca-home__notice { position: fixed; bottom: 18px; right: 18px; z-index: 10000; display: flex; gap: 12px; max-width: min(480px, calc(100vw - 36px)); padding: 12px 16px; background: var(--ca-float); color: var(--ca-text); border: 1px solid var(--ca-border); border-radius: 8px; box-shadow: var(--ca-shadow); white-space: pre-line; }
 +.ca-home__notice button { color: inherit; background: none; border: 0; cursor: pointer; align-self: flex-start; font-size: 18px; }
+--- a/src/styles/shell.css
++++ b/src/styles/shell.css
+@@ -72,7 +72,7 @@
+ .ca-composer__refs img { width: 40px; height: 40px; border-radius: 8px; object-fit: cover; }
+ .ca-composer__input { min-height: 72px; max-height: 200px; resize: none; border: none; outline: none; background: transparent; font: inherit; color: inherit; }
+ .ca-composer__input::placeholder { color: var(--ca-muted); }
+-.ca-composer__foot { display: flex; align-items: center; justify-content: space-between; }
++.ca-composer__foot { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; }
+ .ca-composer__model { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--ca-muted); }
+ .ca-composer__model .ca-icon { width: 18px; height: 18px; color: var(--ca-text); }
+ 
+@@ -294,3 +294,28 @@
+ .ca-pickbar { position: absolute; top: 16px; left: 50%; transform: translateX(-50%); z-index: 300; gap: 10px; padding-left: 14px; }
+ .ca-libpick { overflow-y: auto; padding: 8px; }
+ .ca-libpick .ca-assets__grid { margin-bottom: 8px; }
++
++/* Chat composer: settings first, actions second. Both rows fit a narrow sidebar. */
++.ca-composer { min-width: 0; box-sizing: border-box; container-type: inline-size; }
++.ca-composer__input { width: 100%; box-sizing: border-box; min-width: 0; }
++.ca-composer__setup { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px; min-width: 0; align-items: center; }
++.ca-composer__selection { display: flex; gap: 4px; min-width: 0; align-items: center; }
++.ca-composer__selection > .ca-pop-anchor { flex: 1; min-width: 0; }
++.ca-composer__selection .ca-gen__pill { max-width: 100%; }
++.ca-composer__setup .ca-composer__mode { height: 30px; padding: 0 8px; gap: 5px; font-size: 12px; border-radius: 7px; }
++.ca-composer__setup .ca-composer__mode .ca-icon { width: 16px; height: 16px; }
++.ca-composer__setup .ca-composer__mode .ca-icon:last-child { width: 12px; height: 12px; }
++.ca-agentpick-trigger { display: flex; width: 100%; min-width: 0; max-width: 100%; height: 30px; padding: 0 8px; gap: 7px; border-radius: 7px; font-size: 12px; }
++.ca-agentpick-trigger__agent { flex: none; font-weight: 500; max-width: 42%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
++.ca-agentpick-trigger__model { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; color: color-mix(in srgb, var(--ca-text) 68%, var(--ca-float)); }
++.ca-agentpick-trigger > .ca-icon { width: 12px; height: 12px; color: var(--ca-muted); }
++.ca-composer__tools { display: flex; align-items: center; gap: 2px; min-width: 0; }
++.ca-composer__submit { display: flex; align-items: center; gap: 4px; justify-self: end; flex: none; }
++.ca-composer__foot { gap: 6px; min-width: 0; }
++.ca-composer__foot > .ca-pop-anchor { flex: none; }
++.ca-composer__tools .ca-bar__btn { height: 30px; padding: 0 6px; gap: 5px; font-size: 12px; }
++.ca-composer__tools .ca-refbtn { max-width: 104px; min-width: 0; }
++.ca-composer__tools .ca-refbtn > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
++.ca-composer__tools .ca-icon { width: 17px; height: 17px; }
++.ca-composer button:focus-visible { outline: 2px solid var(--ca-blue); outline-offset: 2px; }
++@container (max-width: 270px) { .ca-composer__setup { gap: 2px; } .ca-agentpick-trigger { gap: 5px; padding: 0 6px; } .ca-composer__tools .ca-bar__btn { padding: 0 4px; } }
 --- a/src/ui/AgentPanel.tsx
 +++ b/src/ui/AgentPanel.tsx
 @@ -2,7 +2,7 @@
@@ -3369,14 +3466,43 @@
          </button>
        </ProjectHeader>
 +      {dshActive && <div className="ca-workbench-session" role="status">
-+        <strong>{dshSession?.newSession && dshSession.projectId === projectId && dshSession.chatId === chat?.id ? 'DSH 项目助手（新会话）' : 'DSH 项目助手'}</strong>
-+        <span>{dshIssue ?? '生成卡优化与工作流提案均在此会话处理。也可直接输入修改要求。'}</span>
-+        {contextOnly && <span>{REFERENCE_CONTEXT_NOTICE}</span>}
++        <strong>{messages.length === 0 && dshSession?.newSession && dshSession.projectId === projectId && dshSession.chatId === chat?.id ? 'DSH 项目助手（新会话）' : 'DSH 项目助手'}</strong>
++        {(dshIssue || messages.length === 0) && <span>{dshIssue ?? '画布修改与工作流提案都在此会话处理。'}</span>}
++        {contextOnly && messages.length === 0 && <span>{REFERENCE_CONTEXT_NOTICE}</span>}
 +        {chat && <NativeSessionControls chat={chat} />}
 +      </div>}
        <div ref={list} className="ca-chat" onScroll={onScroll}>
          {enabled === false && (
            <div className="ca-chat__empty">
+--- a/src/ui/AgentPicker.tsx
++++ b/src/ui/AgentPicker.tsx
+@@ -6,6 +6,7 @@
+ import { Icons } from './icons'
+ import { Popover } from './Popover'
+ import { t } from '../i18n'
++import { agentPickerPresentation } from '../composerPresentation'
+ 
+ export const botSettingsOpenAtom = atom('bot settings open', false)
+ 
+@@ -21,6 +22,7 @@
+   const modelKey = `bot-model-${providerId}`
+   const model = String(settings[modelKey] ?? '')
+   const options = provider?.model_options ?? provider?.models.map((m) => ({ value: m, label: m, group: '' })) ?? []
++  const display = agentPickerPresentation(provider, model, {choose:t('agentPicker.selectAgent'),defaultModel:t('agentPicker.defaultModel'),savedModel:t('agentPicker.savedModel'),model:t('agentPicker.model')})
+   const fail = (e: unknown) => onError(errorText(e))
+ 
+   const pick = (id: string) => {
+@@ -36,8 +38,8 @@
+       side="top"
+       contentKey={`${providerId}:${options.length}`}
+       trigger={({ open: o, toggle }) => (
+-        <button type="button" className="ca-bar__btn ca-composer__mode" title={t('agentPicker.selectAgent')} data-open={o || undefined} onClick={toggle}>
+-          <span className="ca-menu__grow">{provider?.label ?? t('agentPicker.selectAgent')}</span><span className="ca-icon">{Icons.chevron}</span>
++        <button type="button" className="ca-bar__btn ca-agentpick-trigger" title={display.detail} aria-label={t('agentPicker.selectAgent') + '：' + display.agent + '，' + display.model} data-open={o || undefined} onClick={toggle}>
++          <span className="ca-agentpick-trigger__agent">{display.agent}</span><span className="ca-agentpick-trigger__model">{display.model}</span><span className="ca-icon">{Icons.chevron}</span>
+         </button>
+       )}
+     >
 --- a/src/ui/BotSettings.tsx
 +++ b/src/ui/BotSettings.tsx
 @@ -1,13 +1,14 @@
@@ -3561,6 +3687,15 @@
  import { imageUrl } from '../comfy'
  import { VIDEO_RATIOS } from '../genOptions'
  import { errorText } from '../jobs'
+@@ -27,7 +27,7 @@
+ import { uuid } from '../id'
+ import { isEnter } from './keys'
+ 
+-const MODES: [AgentMode, string, keyof typeof Icons][] = [['agent', 'Agent', 'agent'], ['image', t('composer.image'), 'genImage'], ['video', t('common.video'), 'genVideo']]
++const MODES: [AgentMode, string, keyof typeof Icons][] = [['agent', t('composer.chat'), 'agent'], ['image', t('composer.image'), 'genImage'], ['video', t('common.video'), 'genVideo']]
+ const REVIEW_PROMPT = t('composer.canvasReviewUseGetCanvas')
+ const SKILL_PROMPT = t('composer.turnTheApproachCompletedIn')
+ 
 @@ -84,6 +84,11 @@
    const [hidden, setHidden] = useState<TLShapeId[]>([])
    const [drop, setDrop] = useState(false)
@@ -3644,7 +3779,39 @@
        <textarea
          className="ca-composer__input"
          value={draft}
-@@ -254,7 +278,19 @@
+@@ -209,6 +233,31 @@
+           }
+         }}
+       />
++      <div className="ca-composer__setup" aria-label={t('composer.selectionSettings')}>
++        <Popover
++          open={menu === 'mode'}
++          onOpenChange={(o) => setMenu(o ? 'mode' : null)}
++          side="top"
++          trigger={({ open, toggle }) => (
++            <button type="button" className="ca-bar__btn ca-composer__mode" aria-label={t('composer.modeLabel') + '：' + modeInfo[1]} title={t('composer.modeLabel')} data-open={open || undefined} onClick={toggle}>
++              <span className="ca-icon">{Icons[modeInfo[2]]}</span><span>{modeInfo[1]}</span><span className="ca-icon">{Icons.chevron}</span>
++            </button>
++          )}
++        >
++          <div className="ca-menu">
++            {MODES.map(([m, label, icon]) => (
++              <button key={m} type="button" className="ca-menu__item" onClick={() => { agentModeAtom.set(m); setMenu(null) }}>
++                <span className="ca-icon">{Icons[icon]}</span><span className="ca-menu__grow">{label}</span>
++                {m === mode && <span className="ca-icon">{Icons.check}</span>}
++              </button>
++            ))}
++          </div>
++        </Popover>
++        <div className="ca-composer__selection">
++        {mode !== 'agent' && <DirectPills editor={editor} video={mode === 'video'} />}
++        {mode === 'agent' && !agentOff && <AgentPicker onError={onError} />}
++        </div>
++      </div>
+       <div className="ca-composer__foot">
+         <input ref={file} type="file" accept={FILE_ACCEPT} multiple hidden onChange={(e) => { void upload(e.target.files); e.target.value = '' }} />
+         <Popover
+@@ -254,7 +303,19 @@
                  <span className="ca-icon">{Icons.files}</span><span className="ca-menu__grow">{t('composer.manageSkills')}</span>
                </button>
                <div className="ca-menu__sep" />
@@ -3665,6 +3832,47 @@
                  <button key={s.id} type="button" className="ca-menu__item" title={s.instructions} onClick={() => useSkill(s)}>
                    <span className="ca-menu__grow">{s.name}</span>
                    {s.custom && <span className="ca-menu__key">{t('composer.personal')}</span>}
+@@ -281,35 +342,17 @@
+             </div>
+           )}
+         </Popover>
+-        <Popover
+-          open={menu === 'mode'}
+-          onOpenChange={(o) => setMenu(o ? 'mode' : null)}
+-          side="top"
+-          trigger={({ open, toggle }) => (
+-            <button type="button" className="ca-bar__btn ca-composer__mode" data-open={open || undefined} onClick={toggle}>
+-              <span className="ca-icon">{Icons[modeInfo[2]]}</span><span>{modeInfo[1]}</span><span className="ca-icon">{Icons.chevron}</span>
+-            </button>
+-          )}
+-        >
+-          <div className="ca-menu">
+-            {MODES.map(([m, label, icon]) => (
+-              <button key={m} type="button" className="ca-menu__item" onClick={() => { agentModeAtom.set(m); setMenu(null) }}>
+-                <span className="ca-icon">{Icons[icon]}</span><span className="ca-menu__grow">{label}</span>
+-                {m === mode && <span className="ca-icon">{Icons.check}</span>}
+-              </button>
+-            ))}
+-          </div>
+-        </Popover>
+-        {mode !== 'agent' && <DirectPills editor={editor} video={mode === 'video'} />}
++        <div className="ca-composer__tools" aria-label={t('composer.actionTools')}>
+         {refs.length > 1 && <EachButton compact on={each.on} onChange={each.setOn} />}
+-        {mode === 'agent' && !agentOff && <AgentPicker onError={onError} />}
+         {mode === 'agent' && !agentOff && <RefFrameButton editor={editor} />}
+         {mode === 'agent' && <ModelPrefs onError={onError} />}
+-        <div className="ca-gen__spacer" />
++        </div>
++        <div className="ca-composer__submit">
+         <VoiceButton onError={onError} onText={(t) => draftAtom.set(`${draftAtom.get()}${draftAtom.get() ? ' ' : ''}${t}`)} />
+-        <button type="button" className="ca-gen__send" disabled={!draft.trim() || agentOff} title={busy && mode === 'agent' ? t('composer.sendQueuedAfterTheCurrent') : t('composer.send')} onClick={send}>
++        <button type="button" className="ca-gen__send" disabled={!draft.trim() || agentOff} aria-label={t('composer.send')} title={busy && mode === 'agent' ? t('composer.sendQueuedAfterTheCurrent') : t('composer.send')} onClick={send}>
+           <span className="ca-icon">{Icons.send}</span>
+         </button>
++        </div>
+       </div>
+     </div>
+   )
 --- a/src/ui/ErrorToasts.tsx
 +++ b/src/ui/ErrorToasts.tsx
 @@ -6,6 +6,13 @@
@@ -3859,17 +4067,71 @@
            <div className="ca-gen__label">{t('genSettings.resolution')}</div>
            <Chips value={VIDEO_RESOLUTIONS.includes(p.resolution) ? p.resolution : VIDEO_RESOLUTIONS[0]} options={VIDEO_RESOLUTIONS.map((r) => [r, r] as [string, string])} onPick={(r) => update({ resolution: r })} gen />
 --- /dev/null
++++ b/src/ui/NativeSessionControls.css
+@@ -0,0 +1,46 @@
++.ca-native-session {
++  flex: none;
++  min-width: 0;
++  padding: 8px 16px;
++  border-bottom: .5px solid var(--ca-border);
++  background: var(--ca-float);
++  color: var(--ca-text);
++  font: 400 12px/18px var(--ca-font);
++}
++.ca-native-session__row { display: flex; align-items: center; gap: 8px; min-width: 0; }
++.ca-native-session__identity { display: flex; align-items: center; gap: 7px; flex: 1; min-width: 0; white-space: nowrap; }
++.ca-native-session__name { font-weight: 500; }
++.ca-native-session__state { padding: 1px 6px; border-radius: 4px; background: var(--ca-field); color: color-mix(in srgb, var(--ca-text) 64%, transparent); font-size: 10px; line-height: 16px; }
++.ca-native-session__actions { display: flex; align-items: center; gap: 2px; flex: none; }
++.ca-native-session__action, .ca-native-session__details-toggle {
++  display: inline-flex;
++  align-items: center;
++  justify-content: center;
++  gap: 4px;
++  min-height: 28px;
++  padding: 4px 6px;
++  border: 0;
++  border-radius: 6px;
++  background: transparent;
++  color: color-mix(in srgb, var(--ca-text) 76%, transparent);
++  font: inherit;
++  line-height: 18px;
++  white-space: nowrap;
++  cursor: pointer;
++}
++.ca-native-session__action--secondary { color: color-mix(in srgb, var(--ca-text) 58%, transparent); }
++.ca-native-session__details-toggle { width: 24px; padding-inline: 4px; }
++.ca-native-session__icon, .ca-native-session__icon svg { display: block; width: 14px; height: 14px; flex: none; }
++.ca-native-session__details-toggle[aria-expanded="true"] .ca-native-session__icon { transform: rotate(180deg); }
++.ca-native-session__action:hover:not(:disabled), .ca-native-session__details-toggle:hover { background: var(--ca-hover); color: var(--ca-text); }
++.ca-native-session__action:disabled { opacity: .4; cursor: default; }
++.ca-native-session__action:focus-visible, .ca-native-session__details-toggle:focus-visible, .ca-native-session__technical pre:focus-visible { outline: 2px solid var(--ca-blue); outline-offset: 2px; }
++.ca-native-session__notice { display: flex; align-items: center; gap: 6px; margin: 2px 0 1px; color: #956514; font-size: 11px; line-height: 17px; }
++.ca-native-session__notice-dot { width: 4px; height: 4px; border-radius: 50%; background: currentColor; flex: none; }
++.ca-native-session__details { display: grid; gap: 8px; min-width: 0; margin-top: 8px; padding-top: 9px; border-top: .5px solid var(--ca-border); }
++.ca-native-session__session-id { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; color: color-mix(in srgb, var(--ca-text) 58%, transparent); font-size: 11px; }
++.ca-native-session__session-id code { min-width: 0; overflow-wrap: anywhere; color: inherit; font-size: 11px; }
++.ca-native-session__next { margin: 0; color: color-mix(in srgb, var(--ca-text) 68%, transparent); font-size: 11px; line-height: 18px; overflow-wrap: anywhere; }
++.ca-native-session__technical { min-width: 0; color: color-mix(in srgb, var(--ca-text) 58%, transparent); font-size: 11px; }
++.ca-native-session__technical pre { max-height: 112px; overflow: auto; margin: 5px 0 1px; padding: 7px 8px; border-radius: 5px; background: var(--ca-field); color: inherit; font-size: 10px; line-height: 16px; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; }
++:root[data-theme="dark"] .ca-native-session__notice { color: #d8ad68; }
+--- /dev/null
 +++ b/src/ui/NativeSessionControls.tsx
-@@ -0,0 +1,49 @@
-+import { useEffect, useState } from 'react'
+@@ -0,0 +1,91 @@
++import { useEffect, useId, useRef, useState } from 'react'
 +import { useValue } from 'tldraw'
 +import { api } from '../comfy'
 +import { dshSyncAtom, loadChats, openChat, type BotChat } from '../bot'
++import { Icons } from './icons'
++import './NativeSessionControls.css'
 +
 +export function NativeSessionControls({ chat }: { chat: BotChat }) {
 +  const [id, setId] = useState('')
 +  const [error, setError] = useState('')
 +  const [pending, setPending] = useState(false)
++  const [expanded, setExpanded] = useState(false)
++  const detailsId = useId()
++  const actionEpoch = useRef(0)
 +  const sync = useValue(dshSyncAtom)
 +  useEffect(() => {
 +    let live = true
@@ -3887,9 +4149,16 @@
 +    const focus = () => { if (!chat.busy) { void read(); void openChat(chat.id).catch(() => {}) } }
 +    window.addEventListener('focus', focus)
 +    return () => { live = false; controller.abort(); window.removeEventListener('focus', focus) }
-+  }, [chat.id, chat.busy])
++  }, [chat.id, chat.project, chat.busy])
++  useEffect(() => {
++    actionEpoch.current++
++    setExpanded(false); setPending(false)
++    return () => { actionEpoch.current++ }
++  }, [chat.id, chat.project])
 +
 +  async function action(archive?: boolean) {
++    if (pending || chat.busy) return
++    const epoch = actionEpoch.current
 +    setPending(true); setError('')
 +    try {
 +      if (typeof archive === 'boolean') {
@@ -3899,16 +4168,46 @@
 +        const body = await response.json()
 +        if (!response.ok) throw new Error(body.error || '归档状态未变更')
 +      }
-+      await openChat(chat.id); await loadChats()
-+    } catch(e) { setError(e instanceof Error ? e.message : String(e)) }
-+    finally { setPending(false) }
++      if (epoch !== actionEpoch.current) return
++      await openChat(chat.id)
++      if (epoch === actionEpoch.current) await loadChats()
++    } catch(e) { if (epoch === actionEpoch.current) setError(e instanceof Error ? e.message : String(e)) }
++    finally { if (epoch === actionEpoch.current) setPending(false) }
 +  }
-+  return <div className="cc-native-session">
-+    {id && <small title={id}>原生会话 {id.slice(0, 20)}…</small>}
-+    <div><span>{chat.archived ? '已归档' : '进行中'}</span><button type="button" disabled={pending || chat.busy} onClick={() => void action()}>同步 DSH 记录</button><button type="button" disabled={pending || chat.busy} onClick={() => void action(!chat.archived)}>{chat.archived ? '恢复会话' : '归档会话'}</button></div>
-+    {sync?.source === 'dsh-native-text' && <small>已读回 DSH 原生文本记录{sync.limited ? '（当前为部分记录）' : ''}。工具详情保留在 DSH。</small>}
-+    {(error || sync?.error) && <small role="status">{error || sync?.error}。若桥刚更新，请在下次重启 DSH 后重新同步。</small>}
-+  </div>
++
++  const reason = error || sync?.error || ''
++  const historyUnavailable = /history_unavailable/i.test(reason)
++  const notice = reason ? (historyUnavailable ? '历史记录待同步' : '同步暂未完成') : ''
++  const locked = pending || chat.busy
++  const shortId = id.length > 18 ? id.slice(0, 8) + '…' + id.slice(-6) : id
++  const toggleLabel = expanded ? '收起会话详情' : '展开会话详情'
++  const lockHint = chat.busy ? '对话结束后可操作' : pending ? '正在同步会话' : ''
++
++  return <section className="ca-native-session" aria-label="DSH 会话">
++    <div className="ca-native-session__row">
++      <div className="ca-native-session__identity">
++        <span className="ca-native-session__name">DSH 会话</span>
++        <span className="ca-native-session__state" role="status">{chat.archived ? '已归档' : chat.busy ? '对话中' : '进行中'}</span>
++      </div>
++      <div className="ca-native-session__actions">
++        <button type="button" className="ca-native-session__action" disabled={locked} title={lockHint || '同步 DSH 历史记录'} aria-label="同步 DSH 记录" onClick={() => void action()}>
++          <span className="ca-native-session__icon" aria-hidden="true">{Icons.restore}</span><span>{pending ? '同步中' : '同步'}</span>
++        </button>
++        <button type="button" className="ca-native-session__action ca-native-session__action--secondary" disabled={locked} title={lockHint || (chat.archived ? '恢复会话' : '归档会话')} aria-label={chat.archived ? '恢复会话' : '归档会话'} onClick={() => void action(!chat.archived)}>{chat.archived ? '恢复' : '归档'}</button>
++        <button type="button" className="ca-native-session__details-toggle" title={toggleLabel} aria-label={toggleLabel} aria-expanded={expanded} aria-controls={detailsId} onClick={() => setExpanded(!expanded)}>
++          <span className="ca-native-session__icon" aria-hidden="true">{Icons.chevron}</span>
++        </button>
++      </div>
++    </div>
++    {notice && <p className="ca-native-session__notice" role="status"><span aria-hidden="true" className="ca-native-session__notice-dot" />{notice}</p>}
++    {expanded && <div className="ca-native-session__details" id={detailsId}>
++      {id && <div className="ca-native-session__session-id"><span>会话 ID</span><code title={id} aria-label={'完整会话 ID：' + id}>{shortId}</code></div>}
++      {reason ? <>
++        <p className="ca-native-session__next">{historyUnavailable ? '当前对话可继续。待本轮结束后点“同步”；若刚更新桥接，请在下次启动 DSH 后重试。' : '稍后点“同步”重试；如持续出现，请查看下方技术信息。'}</p>
++        <div className="ca-native-session__technical"><span>技术信息</span><pre tabIndex={0} aria-label="原始技术原因">{reason}</pre></div>
++      </> : sync?.source === 'dsh-native-text' ? <p className="ca-native-session__next">{sync.limited ? '已同步部分文本记录。' : '已同步文本记录。'}工具详情保留在 DSH。</p> : <p className="ca-native-session__next">可手动同步 DSH 历史记录。</p>}
++    </div>}
++  </section>
 +}
 --- a/src/ui/ProjectHeader.tsx
 +++ b/src/ui/ProjectHeader.tsx
@@ -4153,7 +4452,7 @@
 +}
 --- /dev/null
 +++ b/src/ui/WorkbenchBar.css
-@@ -0,0 +1,40 @@
+@@ -0,0 +1,35 @@
 +.cc-agent-settings { width: min(580px, calc(100vw - 32px)); }
 +.cc-agent-settings .ca-rename__body { max-height: min(78dvh, 900px); overflow: auto; overscroll-behavior: contain; }
 +.cc-agent-detection { display: grid; gap: 0; border: 1px solid var(--ca-border); border-radius: 8px; padding: 2px 10px; }
@@ -4162,11 +4461,6 @@
 +.cc-agent-detection small { display: block; color: var(--ca-muted); overflow-wrap: anywhere; }
 +.cc-agent-detection em { font-style: normal; color: var(--ca-muted); flex: none; }
 +.cc-agent-detection [data-available="true"] em { color: #27855d; }
-+.cc-native-session { display: grid; gap: 6px; }
-+.cc-native-session > div { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-+.cc-native-session button { font: inherit; color: var(--ca-blue); background: transparent; border: 1px solid var(--ca-border); border-radius: 6px; padding: 4px 6px; cursor: pointer; }
-+.cc-native-session button:disabled { opacity: .5; }
-+.cc-native-session small { overflow-wrap: anywhere; }
 +.cc-connections { position: relative; flex: none; z-index: 350; color: var(--ca-text); background: var(--ca-float); border-bottom: 1px solid var(--ca-border); font: 12px/1.5 var(--ca-font); }
 +.cc-connections__bar { min-height: 32px; display: flex; align-items: center; gap: 16px; padding: 4px 14px; box-sizing: border-box; flex-wrap: wrap; }
 +.cc-connections button, .cc-connections input { font: inherit; color: inherit; }
@@ -5433,6 +5727,192 @@
 +    return data as NativeDirectoryChoice
 +  }
 +}
+--- /dev/null
++++ b/tests/composer-presentation.test.ts
+@@ -0,0 +1,22 @@
++import test from 'node:test'
++import assert from 'node:assert/strict'
++import { agentPickerPresentation } from '../src/composerPresentation.ts'
++const words={choose:'选择智能体',defaultModel:'默认模型',savedModel:'已保存模型',model:'模型'}
++test('full native provider stays identifiable without occupying the whole composer row',()=>{
++ const p=agentPickerPresentation({id:'dsh-workbench',label:'DSH完整项目助手',model_options:[{value:'["group","model"]',label:'DeepSeek V4.1 Flash'}]},'["group","model"]',words)
++ assert.equal(p.agent,'DSH');assert.equal(p.model,'DeepSeek V4.1 Flash')
++ assert.match(p.detail,/DSH完整项目助手/);assert.match(p.detail,/DeepSeek V4.1 Flash/)
++})
++test('default model is explicit and never claims to have switched the native model',()=>{
++ const p=agentPickerPresentation({id:'dsh-workbench',label:'DSH完整项目助手'},'',words)
++ assert.equal(p.model,'默认模型');assert.equal(p.agent,'DSH')
++})
++test('an unlisted saved model keeps a readable non-JSON label instead of silently substituting another model',()=>{
++ const p=agentPickerPresentation({id:'custom',label:'A long custom provider'},'["private-provider","saved-model"]',words)
++ assert.equal(p.agent,'A long custom provider');assert.equal(p.model,'已保存模型')
++ assert(!p.detail.includes('["'));assert(!p.detail.includes('private-provider'))
++})
++test('missing provider still has an accessible selection prompt',()=>{
++ const p=agentPickerPresentation(undefined,'',words)
++ assert.equal(p.agent,'选择智能体');assert.equal(p.model,'默认模型')
++})
+--- /dev/null
++++ b/tests/native-session-controls.test.mjs
+@@ -0,0 +1,158 @@
++import assert from 'node:assert/strict'
++import { readFile } from 'node:fs/promises'
++import test from 'node:test'
++import vm from 'node:vm'
++import { transformWithOxc } from 'vite'
++
++const text = node => typeof node === 'string' || typeof node === 'number' ? String(node) : Array.isArray(node) ? node.map(text).join('') : text(node?.props?.children ?? '')
++const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done }); return { promise, resolve } }
++
++// Host adapter at the public render/event seam, matching the existing UI tests.
++async function harness({ busy = false, archived = false, sync = null, session = 'session_0123456789_abcdefghijklmnop', readSession, open } = {}) {
++  let props = { chat: { id: 'chat/A', project: 'project-A', busy, archived } }
++  let hooks = [], cursor = 0, dirty = false, root, effects = []
++  const calls = [], listeners = new Map()
++  const react = {
++    useState(initial) {
++      const index = cursor++
++      if (!(index in hooks)) hooks[index] = typeof initial === 'function' ? initial() : initial
++      return [hooks[index], value => { hooks[index] = typeof value === 'function' ? value(hooks[index]) : value; dirty = true }]
++    },
++    useRef(initial) { const index = cursor++; return hooks[index] ?? (hooks[index] = { current: initial }) },
++    useId() { const index = cursor++; return hooks[index] ?? (hooks[index] = 'session-details-' + index) },
++    useEffect(effect, deps) {
++      const index = cursor++, previous = hooks[index]
++      if (!previous || deps.some((value, i) => !Object.is(value, previous.deps[i]))) {
++        hooks[index] = { deps, cleanup: previous?.cleanup }
++        effects.push(() => { previous?.cleanup?.(); hooks[index].cleanup = effect() })
++      }
++    },
++  }
++  const api = async (path, init = {}) => {
++    const call = { path, method: init.method ?? 'GET', body: init.body ? JSON.parse(init.body) : undefined, signal: init.signal }
++    calls.push(call)
++    return readSession && call.method === 'GET' ? readSession(call) : Response.json(call.method === 'POST' ? { archived: call.body.archived } : { session_id: session })
++  }
++  const jsx = (type, props, key) => ({ type, props, key })
++  const modules = {
++    react,
++    tldraw: { useValue: () => sync },
++    '../comfy': { api },
++    '../bot': { dshSyncAtom: {}, openChat: async id => { calls.push({ action: 'openChat', id }); await open?.(id) }, loadChats: async () => { calls.push({ action: 'loadChats' }) } },
++    './icons': { Icons: { restore: '↻', chevron: '⌄', more: '…' } },
++    './NativeSessionControls.css': {},
++    'react/jsx-runtime': { jsx, jsxs: jsx, Fragment: 'fragment' },
++  }
++  const context = vm.createContext({ console, AbortController, encodeURIComponent, window: { addEventListener: (name, listener) => listeners.set(name, listener), removeEventListener: (name, listener) => { if (listeners.get(name) === listener) listeners.delete(name) } } })
++  const source = await readFile(new URL('../src/ui/NativeSessionControls.tsx', import.meta.url), 'utf8')
++  const compiled = await transformWithOxc(source, 'NativeSessionControls.tsx', { jsx: { runtime: 'automatic' } })
++  const module = new vm.SourceTextModule(compiled.code, { context })
++  await module.link(name => {
++    assert(modules[name], 'known host module ' + name)
++    return new vm.SyntheticModule(Object.keys(modules[name]), function () { for (const [key, value] of Object.entries(modules[name])) this.setExport(key, value) }, { context })
++  })
++  await module.evaluate()
++  function render(next) {
++    if (next) props = { chat: { ...props.chat, ...next } }
++    for (let round = 0; round < 20; round++) {
++      cursor = 0; effects = []; dirty = false
++      root = module.namespace.NativeSessionControls(props)
++      effects.forEach(effect => effect())
++      if (!dirty) return
++    }
++    throw new Error('render did not settle')
++  }
++  function nodes() {
++    const found = []
++    function visit(node) { if (Array.isArray(node)) node.forEach(visit); else if (node && typeof node === 'object') { found.push(node); visit(node.props?.children) } }
++    visit(root); return found
++  }
++  const app = {
++    calls, render, nodes, content: () => text(root),
++    async flush() { for (let i = 0; i < 3; i++) { await new Promise(done => setImmediate(done)); render() } },
++    button(label) { const button = nodes().find(node => node.type === 'button' && (node.props['aria-label'] === label || text(node) === label)); assert(button, 'button ' + label); return button },
++    click(label) { const button = app.button(label); assert(!button.props.disabled, 'enabled ' + label); button.props.onClick(); render() },
++    focus() { listeners.get('focus')?.(); render() },
++  }
++  render(); await app.flush()
++  return app
++}
++
++test('history capability is a quiet Chinese notice; raw reason and full ID require explicit details', async () => {
++  const raw = 'history_unavailable: optional bridge capability missing\n at nativeHistory (protocol.ts:42)'
++  const app = await harness({ busy: true, sync: { source: 'dsh-native-text', error: raw } })
++  assert.match(app.content(), /历史记录待同步/)
++  assert.match(app.content(), /对话中/)
++  assert.doesNotMatch(app.content(), /history_unavailable|protocol.ts|session_0123456789_abcdefghijklmnop/)
++  assert.equal(app.calls.filter(call => call.method === 'POST' || call.action).length, 0, 'display never restores, archives or reloads the chat')
++  const toggle = app.nodes().find(node => node.type === 'button' && node.props['aria-expanded'] === false)
++  assert(toggle, 'keyboard-accessible details toggle')
++  toggle.props.onClick(); app.render()
++  assert.equal(app.nodes().find(node => node.type === 'button' && node.props['aria-expanded'] === true)?.props['aria-controls'], app.nodes().find(node => node.props?.id)?.props.id)
++  assert.match(app.content(), /history_unavailable: optional bridge capability missing/)
++  assert(app.nodes().some(node => node.type === 'code' && node.props.title === 'session_0123456789_abcdefghijklmnop'), 'abbreviated session ID keeps the complete accessible identifier')
++  assert.match(app.content(), /session_…klmnop/)
++  assert(app.nodes().some(node => node.type === 'pre' && text(node) === raw), 'original reason is retained verbatim')
++})
++
++test('busy conversation locks sync, archive and focus reload even for a queued button event', async () => {
++  const app = await harness({ busy: true })
++  const sync = app.button('同步 DSH 记录'), archive = app.button('归档会话')
++  assert.equal(sync.props.disabled, true)
++  assert.equal(archive.props.disabled, true)
++  sync.props.onClick(); archive.props.onClick(); app.focus()
++  await app.flush()
++  assert.equal(app.calls.filter(call => call.method === 'POST' || call.action).length, 0)
++})
++
++test('unknown technical errors stay out of default text and never advertise readiness', async () => {
++  const raw = 'ProtocolFault: unexpected native payload at bridge.js:18'
++  const app = await harness({ readSession: async () => Response.json({ error: raw }, { status: 502 }) })
++  assert.match(app.content(), /同步暂未完成/)
++  assert.doesNotMatch(app.content(), /ProtocolFault|bridge.js|已就绪|已同步/)
++  app.click('展开会话详情')
++  assert(app.nodes().some(node => node.type === 'pre' && text(node) === raw))
++  app.click('收起会话详情')
++  assert.doesNotMatch(app.content(), /ProtocolFault|bridge.js/)
++})
++
++test('sync and explicit archive or restore retain the existing project chat actions', async () => {
++  const app = await harness({ archived: true })
++  assert.match(app.content(), /已归档/)
++  assert.equal(app.calls.filter(call => call.method === 'POST' || call.action).length, 0, 'mount does not auto restore')
++  app.click('同步 DSH 记录'); await app.flush()
++  assert.deepEqual(app.calls.filter(call => call.action), [{ action: 'openChat', id: 'chat/A' }, { action: 'loadChats' }])
++  assert.equal(app.calls.filter(call => call.method === 'POST').length, 0, 'sync never changes archive state')
++  app.click('恢复会话'); await app.flush()
++  app.render({ archived: false })
++  app.click('归档会话'); await app.flush()
++  assert.deepEqual(app.calls.filter(call => call.method === 'POST').map(call => ({ path: call.path, body: call.body })), [
++    { path: '/comfyart/bot/chats/chat%2FA/archive', body: { archived: false } },
++    { path: '/comfyart/bot/chats/chat%2FA/archive', body: { archived: true } },
++  ])
++  assert(app.calls.filter(call => call.path).every(call => /^\/comfyart\/bot\/chats\/chat%2FA\/(session|archive)$/.test(call.path)), 'no creation, model send, or cross-project request')
++})
++
++test('pending synchronization disables both mutations and repeat button events', async () => {
++  const pending = deferred()
++  const app = await harness({ open: () => pending.promise })
++  app.click('同步 DSH 记录')
++  assert.equal(app.button('同步 DSH 记录').props.disabled, true)
++  assert.equal(app.button('归档会话').props.disabled, true)
++  app.button('归档会话').props.onClick(); app.render()
++  assert.equal(app.calls.filter(call => call.method === 'POST').length, 0)
++  pending.resolve(); await app.flush()
++  assert.equal(app.button('同步 DSH 记录').props.disabled, false)
++  assert.equal(app.button('归档会话').props.disabled, false)
++})
++
++test('changing chats releases the old pending state and ignores its late failure', async () => {
++  const pending = deferred()
++  const app = await harness({ open: async () => { await pending.promise; throw new Error('stale old-chat failure') } })
++  app.click('同步 DSH 记录')
++  app.render({ id: 'chat/B' }); await app.flush()
++  assert.equal(app.button('同步 DSH 记录').props.disabled, false, 'new chat is not locked by the old operation')
++  pending.resolve(); await app.flush()
++  assert.doesNotMatch(app.content(), /同步暂未完成|stale old-chat failure/)
++  assert.equal(app.calls.filter(call => call.action === 'loadChats').length, 0, 'stale completion does not reload the new chat list')
++})
 --- /dev/null
 +++ b/tests/project-settings.test.mjs
 @@ -0,0 +1,412 @@

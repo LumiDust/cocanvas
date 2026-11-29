@@ -6,11 +6,6 @@
 .cc-agent-detection small { display: block; color: var(--ca-muted); overflow-wrap: anywhere; }
 .cc-agent-detection em { font-style: normal; color: var(--ca-muted); flex: none; }
 .cc-agent-detection [data-available="true"] em { color: #27855d; }
-.cc-native-session { display: grid; gap: 6px; }
-.cc-native-session > div { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-.cc-native-session button { font: inherit; color: var(--ca-blue); background: transparent; border: 1px solid var(--ca-border); border-radius: 6px; padding: 4px 6px; cursor: pointer; }
-.cc-native-session button:disabled { opacity: .5; }
-.cc-native-session small { overflow-wrap: anywhere; }
 .cc-connections { position: relative; flex: none; z-index: 350; color: var(--ca-text); background: var(--ca-float); border-bottom: 1px solid var(--ca-border); font: 12px/1.5 var(--ca-font); }
 .cc-connections__bar { min-height: 32px; display: flex; align-items: center; gap: 16px; padding: 4px 14px; box-sizing: border-box; flex-wrap: wrap; }
 .cc-connections button, .cc-connections input { font: inherit; color: inherit; }
