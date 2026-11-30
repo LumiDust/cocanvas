@@ -12,6 +12,8 @@
   "import": "添加工作流",
   "apiFormat": "导入 ComfyUI API 格式 JSON",
   "loraLibrary": "LoRA 库",
+  "loraLibraryHint": "按服务器管理：别名、底模与能力标签对所有指向同一 ComfyUI 的渠道生效。",
+  "loraNoServer": "还没有 ComfyUI 连接。先在「ComfyUI」里添加一个。",
   "loraCollapse": "收起",
   "loraExpand": "展开",
   "loraNone": "不使用 LoRA",

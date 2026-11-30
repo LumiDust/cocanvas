@@ -12,6 +12,8 @@
   "import": "Add workflow",
   "apiFormat": "Import ComfyUI API format JSON",
   "loraLibrary": "LoRA library",
+  "loraLibraryHint": "Managed per server: aliases, base models and capability tags apply to every channel pointing at the same ComfyUI.",
+  "loraNoServer": "No ComfyUI connection yet. Add one under ComfyUI first.",
   "loraCollapse": "Collapse",
   "loraExpand": "Expand",
   "loraNone": "No LoRA",
