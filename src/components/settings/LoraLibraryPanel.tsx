@@ -1,9 +1,10 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { AlertTriangle, RefreshCw } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { CustomProviderConfig } from '@/stores/customProvidersStore';
 import { createComfyProviderTransport } from '@/features/canvas/infrastructure/comfyProviderTransport';
 import { loraLibraryKey, syncProviderLoras } from '@/features/channels/application/loraSync';
+import { suggestAlias, suggestTags } from '@/features/channels/application/loraNaming';
 import { loraLabel } from '@/features/channels/application/loraCatalog';
 import { useLoraLibraryStore } from '@/features/channels/store/loraLibraryStore';
 
@@ -30,6 +31,16 @@ export function LoraLibraryPanel({ provider }: { provider: CustomProviderConfig 
   };
 
   const entries = library?.entries ?? [];
+  // Libraries synced before the heuristics existed still need their first alias and tags.
+  useEffect(() => {
+    for (const entry of entries) {
+      if (entry.alias || entry.tags.length) continue;
+      const alias = suggestAlias(entry.file);
+      const tags = suggestTags(entry.file);
+      if (!alias && !tags.length) continue;
+      annotate(libraryKey, entry.id, { alias, tags });
+    }
+  }, [entries, libraryKey, annotate]);
   return <div className="flex flex-col gap-2 rounded-lg border border-line p-3" data-testid="lora-library">
     <div className="flex items-center justify-between gap-2">
       <p className="text-xs font-medium">{t('ui.comfy.loraLibrary')}{entries.length ? ' · ' + entries.length : ''}</p>
