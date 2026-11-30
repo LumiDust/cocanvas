@@ -282,8 +282,11 @@ function bindingValue(config: ComfyUIConfig, binding: ComfyUIInputBinding | unde
 export function getComfyUIReferenceRequirements(config: ComfyUIConfig): { min: number; max: number } {
   const images = effectiveBindings(config).images;
   // A server-side filename is usable without a canvas replacement. Empty slots must be supplied in binding order.
-  const min = images.reduce((required, binding, index) => nonemptyString(bindingValue(config, binding)) ? required : index + 1, 0);
-  return { min, max: images.length };
+  const required = images.reduce((count, binding, index) => nonemptyString(bindingValue(config, binding)) ? count : index + 1, 0);
+  // An auto-grow encoder accepts any count up to its capacity, so only one reference is mandatory.
+  const capacity = Number((config.bindings as unknown as { maxImages?: number }).maxImages ?? 0);
+  const min = capacity > images.length ? Math.min(1, images.length) : required;
+  return { min, max: Math.max(images.length, capacity) };
 }
 
 export function getComfyUIVideoCapabilities(config: ComfyUIConfig): {
