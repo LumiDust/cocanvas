@@ -1,0 +1,3720 @@
+{
+  "minimaxH3": {
+    "hint": "MiniMax H3 官方 · 文生视频、首尾帧、多模态参考",
+    "note": "MiniMax H3 V2：4–15 秒、768P / 2K，默认 5 秒 / 768P。视频节点参数中可选参考、首帧、尾帧或首尾帧。帧模式不能混入参考视频或音频。纯文本需选择明确比例。使用 MiniMax API Key，与 ComfyUI 的凭证分开配置。",
+    "errors": {
+      "model": "此预设仅支持 MiniMax-H3，请选择该模型或另建供应商配置。",
+      "prompt": "MiniMax H3 需要 1–7000 字符的非空提示词。",
+      "duration": "MiniMax H3 时长须为 4–15 秒的整数。",
+      "resolution": "MiniMax H3 分辨率须为 768P 或 2K。",
+      "ratio": "MiniMax H3 支持 adaptive、21:9、16:9、4:3、1:1、3:4 或 9:16。",
+      "textRatio": "MiniMax H3 纯文本生成需选择明确的画面比例，不能使用 adaptive。",
+      "mode": "请选择支持的图片模式：参考、首帧、尾帧或首尾帧。",
+      "frames": "首帧或尾帧模式需要且仅需 1 张图；首尾帧模式需要且仅需 2 张图，按首帧、尾帧顺序连接。",
+      "mixed": "MiniMax H3 帧模式不能混入参考视频或音频，请切换参考模式或移除这些输入。",
+      "limits": "MiniMax H3 最多支持 9 张参考图、3 段视频、3 段音频，素材总数不超过 12。",
+      "media": "MiniMax H3 素材须为 HTTP(S) URL 或对应类型的 Base64 data URL，不能直接发送本地路径或 blob URL。",
+      "bodySize": "MiniMax H3 请求超过 64 MB，请改用公开素材 URL 或缩小参考文件。"
+    }
+  },
+  "videoInputModes": {
+    "limitErrors": {
+      "images": "当前连接了 {{count}} 张参考图，此模型最多支持 {{max}} 张。请移除多余图片后再生成。",
+      "video": "当前连接了 {{count}} 段参考视频，此模型最多支持 {{max}} 段。请移除多余视频后再生成。",
+      "audio": "当前连接了 {{count}} 段参考音频，此模型最多支持 {{max}} 段。请移除多余音频后再生成。"
+    },
+    "label": "图片输入模式",
+    "reference": "参考 / 纯文本",
+    "firstFrame": "首帧",
+    "lastFrame": "尾帧",
+    "frames": "首尾帧",
+    "hint": "帧模式按连接顺序使用图片，输出比例由图片决定。参考模式可组合图片、视频和音频。"
+  },
+  "app": {
+    "title": "共绘 Studio"
+  },
+  "canvasAgent": {
+    "title": "画布 Agent",
+    "panel": "画布 Agent 面板",
+    "open": "打开画布 Agent",
+    "externalMcp": {
+      "title": "接入其他 Agent",
+      "description": "从你自己打开的 Codex 或 Claude Code 连接当前画布。Storyboard Copilot 必须保持打开。",
+      "refresh": "刷新连接状态",
+      "statusLabel": "状态",
+      "status": {
+        "disconnected": "未连接",
+        "ready": "等待外部 Agent",
+        "connected": "已连接",
+        "expired": "已过期"
+      },
+      "project": "当前项目",
+      "noProject": "未打开项目",
+      "scope": "工具范围",
+      "approvalMode": "审批模式",
+      "manualApproval": "手动审批（不跟随内置 Agent 自动模式）",
+      "expires": "过期时间",
+      "connectedAt": "首次连接",
+      "lastActivity": "最近活动",
+      "calls": "工具调用",
+      "providerTabs": "Agent 类型",
+      "mergeConfig": "将配置合并到 {{destination}}",
+      "copy": "复制配置",
+      "copied": "已复制",
+      "revoke": "撤销连接",
+      "create": "创建当前项目连接",
+      "openProjectFirst": "请先打开一个项目。",
+      "approvalTitle": "外部 Agent 请求操作画布",
+      "pendingCount": "共有 {{count}} 个外部请求等待确认，将按顺序处理",
+      "deny": "拒绝",
+      "approve": "批准并执行",
+      "executionFailed": "外部 Agent 工具执行失败。",
+      "projectChangedResolution": "当前项目与该外部 Agent 连接的授权项目不一致。",
+      "projectChanged": "项目已切换，该外部 Agent 连接不能操作当前画布。"
+    },
+    "views": "Agent 视图",
+    "conversation": "对话",
+    "history": "历史",
+    "activity": "活动",
+    "tasks": "任务",
+    "navigation": "Agent 视图导航",
+    "moreActions": "更多操作",
+    "scopeNotice": "手动模式逐项确认；自动模式仅删除节点需要确认",
+    "runtime": {
+      "title": "Agent 运行方式",
+      "builtin": "内置",
+      "codex": "Codex",
+      "claude": "Claude",
+      "refresh": "重新检测本机 Agent",
+      "installGuide": "打开官方安装说明",
+      "requiresDesktop": "Codex 和 Claude Code 仅在桌面应用中可用",
+      "unavailableHint": "当前运行方式尚未就绪，请重新检测或切换运行方式",
+      "noTurnAuthority": "外部 Agent 的工具请求不属于当前进行中的回合，已拒绝执行。",
+      "status": {
+        "ready": "已连接，可以使用",
+        "not-installed": "本机尚未安装",
+        "login-required": "需要先在终端完成登录",
+        "incompatible": "当前版本不兼容",
+        "unavailable": "当前不可用"
+      },
+      "plan": "外部运行时计划",
+      "composerHint": "{{runtime}} 使用自己的登录与模型配置；每次画布工具调用仍需应用内审批，费用以 CLI 实际使用为准。各运行时的对话历史不互传。",
+      "historyBuiltinOnly": "这里是内置 Agent 的对话历史；请切回「内置」查看。",
+      "changed": "已切换到 {{runtime}}；本轮只使用该运行时自己的会话上下文。",
+      "eventError": "无法连接外部运行时事件：{{error}}"
+    },
+    "newConversation": "新建对话",
+    "showCompletedTools": "显示已完成的工具调用",
+    "hideCompletedTools": "隐藏已完成的工具调用",
+    "completedToolCount": "工具调用 {{count}} 个",
+    "statusThinking": "正在思考",
+    "statusReady": "随时可以开始",
+    "externalConnection": "接入其他 Agent",
+    "externalConnectionDescription": "为你在外部打开的 Codex 或 Claude Code 创建画布 MCP 连接",
+    "openConnectionSettings": "在设置中管理连接",
+    "resizePanel": "拖动调整 Agent 面板宽度，双击恢复默认",
+    "emptyTitle": "交给 Agent 一个画布目标",
+    "emptyDescription": "它会理解当前画布并直接协助完成任务；可随时查看工具过程和结果。",
+    "placeholder": "描述你想完成的画布任务...",
+    "thinking": "正在分析并准备工具调用...",
+    "generationSubmitted": "生成任务已提交",
+    "generationSubmittedWaiting": "生成任务已提交，正在等待图片结果...",
+    "generationPolling": "图片生成中，正在进行第 {{attempt}} / {{max}} 次状态查询...",
+    "generationPollingShort": "图片生成中 · {{attempt}} / {{max}}",
+    "awaitingApproval": "等待你确认工具调用",
+    "completed": "本轮已完成",
+    "cancelled": "已停止 Agent 输出；已发出的上游请求可能仍在继续",
+    "noModel": "尚无可用的工具调用模型",
+    "configureModel": "配置文本模型",
+    "modelSettings": "打开文本模型设置",
+    "send": "发送",
+    "cancel": "停止",
+    "approve": "批准",
+    "reject": "拒绝",
+    "viewDetails": "查看调用详情",
+    "restoreDraft": "恢复到输入框",
+    "diagnoseAndContinue": "让 Agent 诊断并继续",
+    "diagnosticContinuationPrompt": "请诊断上一步失败并继续完成原任务。\n\n原任务：{{request}}\n失败信息：{{error}}\n\n请先读取脱敏日志和生成任务状态，判断属于输入、配置、工具参数、网络、上游或结果获取问题。可安全修正参数时直接重新规划；需要读取、改配置、修改画布、恢复结果或再次提交生成时，仍按当前执行模式发起确认。不得自动重复费用不明的生成 POST。",
+    "failureMessages": {
+      "missingNodeSelection": "Agent 生成的图像任务没有指定画布节点，本次未提交到上游。可让 Agent 重新查找或创建目标节点后继续。",
+      "invalidQueryScope": "Agent 的画布查询缺少明确范围，已在执行前拦截。可让 Agent 按节点、选区或资产范围重新查询。",
+      "expiredApproval": "这张确认卡已处理或过期，不会重复执行。可让 Agent 根据当前画布状态重新规划。",
+      "stateChanged": "画布或项目状态在确认后发生了变化，旧操作已安全停止。可让 Agent 重新读取当前状态后继续。",
+      "localStorageFull": "应用的本地存储空间已满。Agent 不会把它当成模型配额继续重试；当前页面仍会尽量保留本次对话，关闭或刷新前请先保存重要内容。",
+      "providerQuotaExceeded": "服务商报告了账户额度或账单限制。请核对当前 API Key 所属账户、项目及用量限制；这不一定代表渠道总余额为零。已完成的操作保留。",
+      "providerRateLimited": "服务商限制了当前请求频率、并发或用量。本回合已暂停，已完成结果保留；可稍后继续，或切换其他可用文本模型。这不等于余额不足。",
+      "toolCallLimitReached": "本回合已达到 {{count}} 次工具调用上限，已安全停止。请检查已完成结果后继续剩余步骤；不会自动重新提交生成任务。",
+      "turnDeadlineExceeded": "本回合已达到 {{minutes}} 分钟总时限，已安全停止并撤销待处理审批。已提交的生成任务不会因此取消，请在任务面板查询原任务。"
+    },
+    "locate": "定位到画布",
+    "locateGenerationInput": "定位生成框",
+    "locateGenerationResult": "定位生成结果",
+    "attachments": "图片附件",
+    "addAttachment": "添加图片附件",
+    "attachmentPicker": "选择 Agent 图片附件",
+    "attachmentCount": "已选 {{count}} / {{max}} 张",
+    "attachmentLimit": "单轮最多附加 {{max}} 张图片",
+    "uploadAttachment": "上传图片",
+    "uploadingAttachment": "正在读取图片...",
+    "uploadAttachmentFailed": "图片已导入画布，但无法建立 Agent 资产引用。",
+    "searchAttachments": "按名称搜索画布图片",
+    "noMatchingAttachments": "没有匹配的画布图片",
+    "noCanvasImages": "当前画布还没有可引用的图片",
+    "attachSelected": "引用当前选中的图片节点",
+    "visionRequired": "当前模型不支持图片理解",
+    "switchToVisionModel": "需要视觉模型",
+    "switchToVisionModelHint": "附件不会发送给文本模型；请移除附件或切换到支持视觉的模型。",
+    "attachedNode": "已引用节点 {{id}}，仅授权本轮读取",
+    "removeAttachment": "移除图片引用",
+    "removeNamedAttachment": "移除附件：{{name}}",
+    "missingAttachmentBeforeSend": "附件对应的画布资产已缺失，请移除后重新选择。",
+    "missingAttachmentNamed": "附件“{{name}}”的原资产已缺失",
+    "missingReference": "引用缺失",
+    "tooManyAttachmentsSelected": "本次选了 {{count}} 张，但只能再添加 {{remaining}} 张。",
+    "modelSelect": "选择 Agent 文本模型",
+    "modelMenuTitle": "选择本轮模型",
+    "textModels": "文本模型",
+    "imageModels": "图片模型",
+    "videoModels": "视频模型",
+    "modelTabs": {
+      "text": "文本",
+      "image": "图片",
+      "video": "视频"
+    },
+    "noTextModels": "没有可用文本模型",
+    "noImageModels": "没有可用图片模型",
+    "noVideoModels": "没有可用视频模型",
+    "manageModels": "管理模型",
+    "executionMode": "执行模式",
+    "executionModes": {
+      "manual": {
+        "title": "请求确认",
+        "short": "确认",
+        "description": "读取直接执行；编辑、生成、配置和删除前显示确认卡。"
+      },
+      "auto": {
+        "title": "辅助执行",
+        "short": "辅助",
+        "description": "自动完成读取和普通编辑；生成、外部提交、配置与删除仍请你确认。"
+      },
+      "full": {
+        "title": "完全执行",
+        "short": "完全执行",
+        "description": "授权助手直接使用应用内工具，包括可能计费的生成、配置和删除。仍遵守预算，不重复提交状态不明的任务；不开放任意系统文件或命令。"
+      }
+    },
+    "contextUsage": "上下文",
+    "contextEstimate": "约 {{used}} / {{limit}} tokens",
+    "contextEstimateUnknownLimit": "约已用 {{used}} tokens / 模型上限未知",
+    "contextIncludes": "包含当前对话、附件引用、画布查询结果与按需加载的技能。",
+    "contextEstimateNotice": "这是本地估算，不是模型供应商的精确计数。",
+    "autoModeConfirmTitle": "启用完全执行？",
+    "autoModeConfirmDescription": "授权助手直接使用应用内工具，包括可能计费的生成、配置和删除。仍遵守预算，不重复提交状态不明的任务；不开放任意系统文件或命令。",
+    "enableAutoMode": "启用自动执行",
+    "noImageOnSelection": "请先选中包含图片的画布节点",
+    "enterHint": "Enter 发送，Shift + Enter 换行",
+    "resolveApprovalHint": "先处理上方待确认操作，再发送下一条消息",
+    "resolvePlanHint": "先审核上方执行计划，再发送下一条消息",
+    "noHistory": "当前项目还没有 Agent 对话",
+    "newItems": "查看新内容",
+    "streaming": "正在生成",
+    "pendingApprovals": "有 {{count}} 项操作等待确认",
+    "approvalQueueTitle": "待确认操作",
+    "collapseApproval": "折叠已处理操作",
+    "approvalQueueCount": "共 {{count}} 项，可单独处理或批量处理",
+    "approveAll": "一键批准",
+    "rejectAll": "一键拒绝",
+    "affectedNodes": "{{count}} 个节点",
+    "affectedEdges": "{{count}} 条连线",
+    "modelLabel": "模型：{{model}}",
+    "costUnknown": "费用未知",
+    "costEstimate": "含费用预估",
+    "costKnown": "约 {{value}} credits",
+    "durationRange": "约 {{min}}-{{max}} 秒",
+    "durationUnknown": "耗时未知",
+    "planTitle": "执行计划",
+    "planRevision": "第 {{revision}} 版 · {{count}} 个步骤",
+    "planStepLabel": "计划步骤 {{index}}",
+    "planStepEffect": "步骤 {{index}} 的操作类型",
+    "removePlanStep": "删除步骤 {{index}}",
+    "movePlanStepUp": "上移步骤 {{index}}",
+    "movePlanStepDown": "下移步骤 {{index}}",
+    "newPlanStep": "新增步骤",
+    "addPlanStep": "添加步骤",
+    "runPlan": "按计划继续",
+    "cancelPlan": "取消计划",
+    "planApproved": "计划已确认；每个工具调用仍会单独请求批准。",
+    "planCancelled": "计划已取消。",
+    "budgetBlocked": "预计需要 {{cost}} credits，但本项目只剩 {{remaining}} credits。",
+    "adjustBudget": "调整本项目 Agent 预算",
+    "newBudgetLimit": "新的预算上限",
+    "unknownCostBudgetNotice": "本次费用未知，剩余预算 {{remaining}} credits；批准仍只授权这一次调用。",
+    "rollback": "整笔撤销",
+    "rolledBack": "已撤销",
+    "rollbackSuccess": "Agent 事务已整笔撤销，画布已恢复到执行前状态。",
+    "copyDiagnosticBundle": "复制诊断包",
+    "copyDiagnosticIssueDraft": "复制 Issue 草稿",
+    "downloadDiagnosticBundle": "下载诊断包",
+    "diagnosticBundleCopied": "已复制脱敏诊断包",
+    "diagnosticIssueDraftCopied": "已复制未发布的 Issue 草稿",
+    "diagnosticBundleDownloaded": "已下载脱敏诊断包",
+    "diagnosticExportFailed": "诊断包未通过安全校验或当前环境不支持此操作",
+    "skillsLoaded": "已按需加载 {{count}} 项技能：{{skills}}，约 {{tokens}} tokens",
+    "skillRouteSummary": "{{mode}} · {{tools}} 个工具 · {{deferred}} 个延迟加载",
+    "skillRouteReason": "路由原因：",
+    "skillRouteMode": {
+      "minimal": "最小能力",
+      "local-router": "本地裁剪",
+      "tool-search": "Responses 工具搜索"
+    },
+    "toolStatus": {
+      "awaiting-approval": "等待确认",
+      "executing": "执行中",
+      "succeeded": "已完成",
+      "failed": "失败",
+      "warning": "需要重新预览",
+      "unknown": "提交结果未知，仅可查询状态"
+    },
+    "effect": {
+      "read": "读取",
+      "canvas-write": "修改画布",
+      "config-write": "修改配置",
+      "external-submit": "提交外部任务"
+    },
+    "approvalStatus": {
+      "pending": "等待确认",
+      "approving": "正在批准并执行",
+      "rejecting": "正在拒绝",
+      "approved": "已批准并执行",
+      "rejected": "已拒绝",
+      "failed": "审批未能执行",
+      "expired": "审批已过期，请重新发起"
+    },
+    "withdrawTurn": "撤回本回合",
+    "withdrawnTurn": "已撤回本回合",
+    "withdrawTurnHint": "一次撤回本回合 Agent 对画布的全部修改；已提交的生成任务不会取消。普通 ⌘Z 仍按单步撤销。",
+    "withdrawTurnSuccess": "已撤回本回合的 {{count}} 处画布修改；已提交的生成任务仍保留。",
+    "withdrawTurnLive": "本回合仍在运行或有待处理的审批，请先停止或处理后再撤回。",
+    "withdrawTurnRefused": {
+      "not-latest": "此后存在其他画布修改，无法安全撤回本回合。",
+      "no-changes": "本回合没有可撤回的画布修改。",
+      "project-changed": "请先打开本回合所属项目。"
+    },
+    "mergedApprovalTitle": "{{count}} 个同类操作待审批",
+    "mergedApprovalHint": "同一回合的 {{count}} 个同类操作，逐项执行，任一失败不影响其余项的结果显示。",
+    "approveGroup": "全部批准（{{count}}）",
+    "rejectGroup": "全部拒绝（{{count}}）",
+    "skillsLoadedNoEstimate": "已按需加载 {{count}} 项技能：{{skills}}",
+    "question": {
+      "title": "需要补充信息",
+      "answered": "询问已处理",
+      "custom": "补充说明或其他选择",
+      "invalid": "请补充有效答案",
+      "cancel": "暂不继续",
+      "continue": "确认并继续",
+      "continuing": "正在继续",
+      "cancelled": "已取消此次询问",
+      "expired": "此询问已失效，请重新发起"
+    },
+    "context": {
+      "lastInput": "上次输入已用",
+      "system": "系统提示与技能",
+      "tools": "工具定义",
+      "conversation": "对话与工具结果",
+      "media": "图片与附件",
+      "empty": "发送后显示实际请求的上下文占用，包含系统提示、工具和对话。",
+      "providerNote": "总量来自供应商上次请求用量；分项按请求结构估算。尚未包含之后的新回复和草稿。",
+      "estimateNote": "供应商尚未返回用量；根据实际请求内容估算，图片占用随模型与分辨率变化。",
+      "draft": "待发送内容另约 {{tokens}} tokens",
+      "cache": "其中缓存命中 {{tokens}} tokens（{{percent}}%）"
+    },
+    "fullModeEnable": "启用完全执行"
+  },
+  "generationJob": {
+    "status": {
+      "queued": "已进入队列",
+      "submitting": "正在提交请求",
+      "running": "上游正在生成",
+      "recoverable_wait": "任务已暂停",
+      "materializing": "正在保存结果",
+      "succeeded": "已完成",
+      "failed": "失败",
+      "not_found": "任务已失效",
+      "unknown": "提交结果未知",
+      "canceled": "已取消"
+    },
+    "phase": {
+      "submit": "提交",
+      "polling": "查询",
+      "materialize": "保存"
+    },
+    "route": {
+      "system": "系统网络",
+      "direct": "直连",
+      "custom-proxy": "自定义代理"
+    },
+    "unknownTitle": "提交结果未知",
+    "unknownBlockedHint": "可能已计费，不会自动重提",
+    "unknownSafeHint": "已找到上游恢复句柄，可手动安全恢复",
+    "recoverableTitle": "可安全恢复",
+    "recoverableDescription": "已保留上游任务信息，不需要重新提交生成请求。",
+    "recoverableHint": "选中节点后点击“安全恢复”",
+    "taskPanelTitle": "生成任务",
+    "desktopPersistenceNotice": "本机持久化 · 关闭应用后仍可查询",
+    "webPersistenceNotice": "Web 模式 · 关闭页面后无法恢复",
+    "refreshTasks": "刷新任务",
+    "loadingTasks": "正在读取任务…",
+    "noTasks": "还没有可显示的生成任务",
+    "unknownModel": "未知生成模型",
+    "safeHandle": "可安全恢复",
+    "locateTask": "定位到画布",
+    "taskNodeMissing": "当前项目中没有找到对应节点",
+    "operationsView": "生成任务操作视图",
+    "view": {
+      "tasks": "任务",
+      "logs": "日志"
+    },
+    "copyLogs": "复制脱敏诊断",
+    "searchLogs": "搜索日志",
+    "filterSeverity": "按级别筛选",
+    "filterSource": "按来源筛选",
+    "allSeverity": "全部级别",
+    "allSources": "全部来源",
+    "sourceGeneration": "生成任务",
+    "sourceApplication": "应用日志",
+    "loadingLogs": "正在读取诊断日志...",
+    "noLogs": "没有匹配的诊断记录",
+    "nativeLogsUnavailable": "应用文件日志仅在桌面版可用；这里仍会显示持久化的生成任务事件。",
+    "nativeLogsEmpty": "暂时还没有可读取的应用日志文件。",
+    "logRecoverable": "该持久任务包含可安全恢复的上游句柄。",
+    "recoverResult": "取回已有结果",
+    "recoveryConfirm": "只会查询已有上游任务、下载结果并保存到本机；不会提交新的生成请求，也不会主动产生新的生成费用。",
+    "confirmRecovery": "取回结果",
+    "recoveryRunning": "正在取回已有结果...",
+    "recoverySucceeded": "结果已保存到本机并更新到画布。",
+    "logDrawerTitle": "运行日志",
+    "logDrawerDescription": "用易懂摘要查看问题，必要时再展开技术原文",
+    "showRaw": "查看原文",
+    "hideRaw": "收起原文",
+    "filterOption": {
+      "error": "错误",
+      "warning": "警告",
+      "info": "信息",
+      "debug": "调试",
+      "generation": "生成任务",
+      "application": "应用"
+    },
+    "summary": {
+      "generationFailed": "生成结果获取失败",
+      "generationRecovered": "已重新获取生成结果",
+      "generationRunning": "生成任务状态已更新",
+      "generationCompleted": "生成任务已完成",
+      "applicationStarted": "应用已启动",
+      "canvasOpened": "画布窗口已打开",
+      "networkFailed": "网络请求未成功",
+      "diagnosticsUnavailable": "部分诊断信息暂时不可用",
+      "applicationEvent": "应用运行信息",
+      "generationEvent": "生成任务信息"
+    }
+  },
+  "common": {
+    "save": "保存",
+    "cancel": "取消",
+    "confirm": "确认",
+    "delete": "删除",
+    "clear": "清除",
+    "edit": "编辑",
+    "close": "关闭",
+    "loading": "加载中...",
+    "saving": "保存中...",
+    "saved": "已保存",
+    "error": "错误",
+    "success": "成功",
+    "imageMissing": "图片缺失",
+    "on": "开",
+    "off": "关"
+  },
+  "blueprintAssetPicker": {
+    "title": "选择导演台参考图",
+    "subtitle": "点击图片多选，加入左侧导演台图片栏",
+    "searchPlaceholder": "搜索图片名称",
+    "empty": "没有匹配的图片资产",
+    "selected": "已选",
+    "confirm": "加入 {{count}} 张"
+  },
+  "theme": {
+    "dark": "深色",
+    "light": "浅色"
+  },
+  "titleBar": {
+    "back": "返回",
+    "minimize": "最小化",
+    "maximize": "最大化",
+    "close": "关闭",
+    "backHint": "返回首页",
+    "renameHint": "点击重命名项目",
+    "settingsHint": "设置：渠道与模型、密钥、存储、快捷键",
+    "toEnglishHint": "界面语言：切换为 English",
+    "toChineseHint": "界面语言：切换为中文",
+    "toLightHint": "切换为浅色主题",
+    "toDarkHint": "切换为深色主题",
+    "restore": "还原窗口",
+    "enterFullscreenHint": "进入全屏（Option 点击最大化）",
+    "exitFullscreenHint": "退出全屏（Option 点击切换窗口大小）",
+    "resizeFailed": "窗口状态切换失败，请重试。",
+    "minimizeFailed": "无法最小化窗口，请重试。",
+    "closeFailed": "无法关闭窗口，请重试。",
+    "dragFailed": "无法拖动窗口，请重试。"
+  },
+  "canvas": {
+    "addImage": "添加图片",
+    "splitStoryboard": "切割",
+    "generate": "生成",
+    "emptyHintTitle": "双击鼠标添加节点",
+    "emptyHintSubtitle": "Double-click to add a node",
+    "batchToolbar": {
+      "selectedCount": "已选 {{count}} 个",
+      "copy": "复制节点",
+      "group": "打组",
+      "tagGroup": "创建标签组",
+      "tagGroupUnavailable": "请至少选择 2 个图片、视频或文字节点",
+      "tagGroupExcluded": "已排除 {{count}} 个不支持的节点",
+      "ungroup": "解组",
+      "trigger": "批量触发",
+      "delete": "删除"
+    },
+    "toolbar": {
+      "zoomIn": "放大",
+      "zoomOut": "缩小",
+      "fitView": "适应视图",
+      "lock": "锁定画布",
+      "unlock": "解锁画布"
+    },
+    "connection": {
+      "reject": {
+        "targetIsMaterial": "素材与媒体结果只能作为上游参考",
+        "kindMismatch": "此节点接受{{expected}}参考，不接受{{actual}}参考",
+        "cycle": "此连接会形成循环",
+        "duplicate": "这两个节点已经连接",
+        "missingSource": "源节点不存在",
+        "missingTarget": "目标节点不存在",
+        "selfConnection": "节点不能连接到自身",
+        "sourceNotConnectable": "此节点不能作为连线起点",
+        "targetNotConnectable": "此节点不接受输入连接",
+        "invalidHandle": "请从右侧输出连接到左侧输入",
+        "tagSourceConflict": "此标签已有上游来源",
+        "tagGroupTarget": "标签组只能连接到支持的生成节点"
+      },
+      "kind": {
+        "image": "图片",
+        "video": "视频",
+        "audio": "音频",
+        "text": "文本",
+        "stage": "舞台"
+      }
+    }
+  },
+  "tool": {
+    "crop": "裁剪",
+    "annotate": "标注",
+    "split": "切割"
+  },
+  "toolDialog": {
+    "suffix": "工具",
+    "noProcessableImage": "当前节点没有可处理的图片",
+    "processFailed": "处理失败",
+    "processing": "处理中...",
+    "apply": "应用",
+    "cropResultTitle": "裁剪结果",
+    "annotateResultTitle": "标注结果"
+  },
+  "nodeToolbar": {
+    "reupload": "重新上传",
+    "copy": "复制",
+    "copyNode": "复制节点",
+    "paste": "粘贴",
+    "copyText": "复制文本",
+    "generateImage": "生成图片",
+    "copyErrorReport": "复制报错",
+    "copied": "已复制",
+    "copySuccess": "复制成功",
+    "copyFailed": "复制失败",
+    "download": "下载",
+    "retryFetch": "重新获取",
+    "safeRecover": "安全恢复",
+    "downloadSuccess": "下载成功",
+    "downloadFailed": "下载失败",
+    "audioTrim": "音频裁剪",
+    "audioTrimDialogTitle": "音频裁剪",
+    "audioTrimStart": "开始秒数",
+    "audioTrimEnd": "结束秒数",
+    "audioTrimApply": "裁剪",
+    "audioTrimming": "裁剪中...",
+    "audioTrimHint": "裁剪会生成一个新的音频节点，原音频不会被覆盖。",
+    "ungroup": "解散",
+    "saveAs": "另存为...",
+    "noDownloadPresetPathsHint": "暂无预设路径，请在设置 - 通用中添加",
+    "storyboardLine": "分镜 {{index}}：{{content}}",
+    "multiAngle": "多角度",
+    "lighting": "打光",
+    "multiFunction": "多功能",
+    "edit": "编辑",
+    "gridSplit": "宫格切分",
+    "panorama": "全景",
+    "blueprint": "导演台",
+    "promptPreset": "预设",
+    "promptPresetMenuTitle": "提示词预设",
+    "promptPresetEmpty": "暂无提示词预设",
+    "managePromptPresets": "去设置管理预设",
+    "toolbarToggle": "功能",
+    "expandToolbar": "展开功能",
+    "collapseToolbar": "收起功能",
+    "zoomPreview": "预览",
+    "options": {
+      "highDefinition": "高清",
+      "expandImage": "扩图",
+      "redraw": "重绘",
+      "erase": "擦除",
+      "matting": "抠图",
+      "crop": "裁剪",
+      "annotate": "标注",
+      "grid": "{{grid}}",
+      "custom": "自定义"
+    }
+  },
+  "promptPresetPanel": {
+    "title": "预设生成",
+    "sourcePreview": "参考图片",
+    "sourcePreviewHint": "将作为本次预设生成的图片来源",
+    "modelTitle": "供应商 / 模型",
+    "presetTitle": "选择预设",
+    "selectedPrompt": "当前预设内容",
+    "generate": "提交生成",
+    "submitting": "提交中...",
+    "errors": {
+      "noSelectedNode": "未选中可提交的节点。",
+      "missingSourceImage": "当前节点没有可作为预设生成来源的图片。",
+      "noModel": "未选择可用的供应商/模型，请先在设置中添加服务商或登录 Dreamina。",
+      "missingCustomApiKey": "自定义服务商「{{provider}}」未填写 API Key，请先在设置中配置。",
+      "missingBuiltinApiKey": "「{{provider}}」模型缺少 API Key，请先在设置中配置。",
+      "unsupportedUpscaleModel": "当前选择的是高清放大模型，不支持提示词预设生成。请切换到图片生成/编辑模型。",
+      "unsupportedImageReferenceModel": "当前选择的即梦 3.x 模型仅支持文生图，不支持带参考图的预设生成。请切换到即梦 4.0+ 或其他支持图生图的模型。",
+      "submitFailed": "提交预设生成任务失败"
+    }
+  },
+  "canvasToolbar": {
+    "assets": "资产",
+    "assetsTitle": "查看当前项目资产",
+    "bulkPromptImport": "批量导入",
+    "bulkPromptImportTitle": "从文本或表格文件批量导入提示词",
+    "logs": "日志",
+    "logsTitle": "查看运行日志与安全取回生成结果",
+    "addAiText": "添加 AI 文本节点",
+    "addAiImage": "添加 AI 图片节点",
+    "addAiVideo": "添加 AI 视频节点",
+    "addPanorama": "添加全景图节点",
+    "createDirectorStudio": "新建并打开导演台"
+  },
+  "promptImport": {
+    "title": "批量导入提示词",
+    "stage": {
+      "select": "选择并解析文件",
+      "mapping": "设置列、范围并预览",
+      "confirm": "确认创建节点"
+    },
+    "fileLabel": "提示词文件",
+    "supportedFiles": "支持 .txt、.csv、.tsv、.xlsx，最大 20 MB",
+    "txtMode": {
+      "label": "TXT 分行方式",
+      "nonEmptyLines": "按非空行",
+      "paragraphs": "按空行分段"
+    },
+    "parse": "解析文件",
+    "parsing": "正在解析文件",
+    "cancelParsing": "取消解析",
+    "sheet": "工作表",
+    "hasHeader": "第一行为表头",
+    "promptColumn": "提示词列",
+    "nameColumn": "名称列",
+    "noNameColumn": "不使用名称列",
+    "range": "导入范围",
+    "rangeStart": "起始数据行",
+    "rangeEnd": "结束数据行",
+    "totalRows": "共 {{count}} 条数据",
+    "validRows": "将创建 {{count}} 个节点",
+    "skippedRows": "跳过 {{count}} 条空提示词",
+    "duplicateRows": "保留 {{count}} 条重复提示词",
+    "preview": "数据预览",
+    "previewLimit": "当前显示 {{count}} 行",
+    "back": "返回",
+    "reviewImport": "检查导入摘要",
+    "confirmTitle": "创建 {{count}} 个 AI 图片节点",
+    "confirmSummary": "将跳过 {{skipped}} 条空提示词，并保留 {{duplicates}} 条重复提示词。",
+    "fitImportedNodes": "导入后适应新节点",
+    "noAutomaticGeneration": "导入只创建可编辑节点，不会自动发起图片生成。",
+    "importNodes": "导入 {{count}} 个节点",
+    "defaultNodeName": "提示词 {{index}}",
+    "warnings": {
+      "decodedAsGb18030": "文件已按 GB18030 编码解析，请在导入前检查预览内容。"
+    },
+    "errors": {
+      "aborted": "已取消解析。",
+      "emptyFile": "所选文件为空。",
+      "fileTooLarge": "所选文件超过 20 MB 限制。",
+      "invalidDelimitedFile": "CSV 或 TSV 文件中存在未闭合的引号字段。",
+      "invalidFile": "无法读取文件，请检查编码和文件内容。",
+      "invalidXlsx": "无法解析该 XLSX 工作簿。",
+      "tooManyRows": "解析结果超过 20,000 行限制。",
+      "tooManySheets": "工作簿超过 20 个工作表限制。",
+      "unsupportedFileType": "请选择 .txt、.csv、.tsv 或 .xlsx 文件。",
+      "tooManyNodes": "当前范围包含 {{count}} 条有效提示词，请缩小至 {{limit}} 个以内并分批导入。"
+    }
+  },
+  "gridSplit": {
+    "title": "宫格切分",
+    "presets": {
+      "2x2": "四宫格",
+      "3x3": "九宫格",
+      "4x4": "十六宫格",
+      "5x5": "二十五宫格"
+    },
+    "custom": "自定义",
+    "currentSelection": "当前: {{rows}} × {{cols}}"
+  },
+  "edit": {
+    "hd": {
+      "title": "高清",
+      "desc": "提升分辨率，消除噪点"
+    },
+    "outpainting": {
+      "title": "扩图",
+      "desc": "扩展图像边界，补全背景"
+    },
+    "inpainting": {
+      "title": "重绘",
+      "desc": "局部重绘选区内容"
+    },
+    "erase": {
+      "title": "擦除",
+      "desc": "智能擦除不需要的元素"
+    },
+    "matting": {
+      "title": "抠图",
+      "desc": "提取主体，去除背景"
+    },
+    "crop": {
+      "desc": "调整画幅和构图"
+    },
+    "annotate": {
+      "desc": "在图片上添加标记和文字"
+    }
+  },
+  "modelParams": {
+    "provider": "供应商",
+    "model": "模型",
+    "providerKeyRequiredTitle": "需要配置供应商密钥",
+    "providerKeyRequiredDesc": "当前尚未配置 {{provider}} 的 API Key，请先到设置中完成配置后再使用该供应商。",
+    "goConfigure": "去配置",
+    "autoAspectRatio": "自动",
+    "quality": "画质",
+    "aspectRatio": "比例",
+    "enableWebSearch": "启用联网搜索",
+    "otherParams": "其他参数",
+    "extraOptions": "额外参数",
+    "thinkingLevel": "思考等级",
+    "thinkingLevelDesc": "仅对 fal 的 Nano Banana 2 生效；高思考会额外增加费用。",
+    "thinkingDisabled": "关闭",
+    "thinkingMinimal": "标准",
+    "thinkingHigh": "高"
+  },
+  "cameraControl": {
+    "title": "摄像机控制",
+    "camera": "摄影机",
+    "cameraDesc": "数字电影摄影机，决定画面质感与色彩科学",
+    "lens": "镜头",
+    "lensDesc": "电影定焦镜头，影响焦外虚化和畸变控制",
+    "focalLength": "焦距",
+    "focalLengthDesc": "24mm广角至200mm长焦，决定视角和空间感",
+    "aperture": "光圈",
+    "apertureDesc": "f/1.4大光圈浅景深至f/11小光圈深景深",
+    "current": "当前配置",
+    "apply": "保存",
+    "preset": {
+      "myPresets": "我的预设",
+      "saveAs": "保存为预设",
+      "saveTitle": "保存预设",
+      "editTitle": "编辑预设",
+      "deleteTitle": "删除预设",
+      "namePlaceholder": "输入预设名称",
+      "deleteConfirm": "确定要删除预设「{{name}}」吗？",
+      "apply": "启用",
+      "empty": "暂无预设"
+    },
+    "cameras": {
+      "panavision_dxl2": "Panavision DXL2",
+      "arri_alexa_mini_lf": "ARRI Alexa Mini LF",
+      "red_weapon_8k": "RED Weapon 8K",
+      "sony_venice": "Sony Venice",
+      "blackmagic_ursa": "Blackmagic URSA"
+    },
+    "lenses": {
+      "arri_signature_prime": "ARRI Signature Prime",
+      "cooke_s7i": "Cooke S7/i",
+      "zeiss_supreme_prime": "Zeiss Supreme Prime",
+      "canon_cne": "Canon CN-E",
+      "anamorphic": "Anamorphic"
+    }
+  },
+  "directorStudio": {
+    "title": "导演台",
+    "studioMode": {
+      "label": "工作模式",
+      "director": "导演台",
+      "previs": "预演台",
+      "directorHelp": "导演台：摆放人物、道具与镜头，截取静帧构图",
+      "previsHelp": "预演台：给人物和摄影机加路径与动作，预演一段镜头"
+    },
+    "open": "打开",
+    "openFullscreen": "打开全屏导演台",
+    "saveProject": "保存工程",
+    "panoramaImport": "全景导入",
+    "projects": "我的工程",
+    "elements": "元素",
+    "saved": "已保存",
+    "unsaved": "未保存",
+    "defaultProjectName": "导演台工程 {{count}}",
+    "untitledProject": "未命名工程",
+    "confirmDeleteProject": "确定删除「{{name}}」吗？",
+    "confirmSaveBeforeNew": "当前导演台有未保存修改。保存工程后再新建？",
+    "confirmSaveBeforeSwitch": "当前导演台有未保存修改。确定会先保存当前工程再切换；取消会不保存并直接切换。",
+    "noSnapshotForCover": "当前没有可用截图，无法更换封面。",
+    "noProjects": "暂无保存的导演台工程",
+    "noElements": "当前导演台还没有元素",
+    "noCover": "暂无封面",
+    "openProject": "打开工程",
+    "renameHint": "双击修改工程名称",
+    "renameElementHint": "双击修改元素名称",
+    "createdAt": "创建 {{time}}",
+    "updatedAt": "更新 {{time}}",
+    "changeCover": "用当前截图更换封面",
+    "newProject": "新建导演台工程",
+    "elementCount": "{{count}} 个元素",
+    "loadingScene": "正在加载导演台场景…",
+    "sceneError": {
+      "title": "导演台场景加载失败",
+      "description": "场景模块或 WebGL 上下文刚才没有正确就绪。画布数据没有丢失，可以直接重试；如果浏览器仍在热更新，稍等片刻再试。",
+      "retry": "重新加载场景"
+    },
+    "selectElementFirst": "请先选择一个元素",
+    "collapsePanel": "隐藏项目与元素面板",
+    "openProjectsPanel": "展开我的工程面板",
+    "openElementsPanel": "展开元素面板",
+    "overlay": {
+      "noSelectedNode": "未选中可提交的节点",
+      "emptyPrompt": "导演台提示词为空",
+      "noModel": "未选择可用的供应商/模型，请先在设置中添加服务商或登录 Dreamina。",
+      "missingBuiltinApiKey": "「{{provider}}」模型缺少 API Key，请先在设置中配置",
+      "missingCustomApiKey": "自定义服务商「{{provider}}」未填写 API Key",
+      "resultTitle": "导演台 · {{name}}",
+      "untitled": "未命名",
+      "submitFailed": "提交导演台生成任务失败"
+    },
+    "defaultLabels": {
+      "element": "元素",
+      "copySuffix": "副本",
+      "pedestrian": "路人"
+    },
+    "transform": {
+      "move": "移动",
+      "moveTitle": "移动：沿 XYZ 轴拖拽元素",
+      "rotate": "旋转",
+      "rotateTitle": "旋转：拖拽三轴旋转环",
+      "scale": "缩放",
+      "scaleTitle": "缩放：拖拽三轴缩放手柄",
+      "cancel": "取消变换",
+      "cancelTitle": "Esc 取消当前变换模式",
+      "help": "G 移动 · R 旋转 · T 缩放 · V 选择 · Esc 取消"
+    },
+    "clearPanorama": "清除全景",
+    "assetFallbackName": "图片 {{count}}",
+    "safeFrame": "安全框",
+    "snapshotPreview": "截屏预览",
+    "openSnapshotLightbox": "放大查看截图",
+    "sidePanels": {
+      "inspector": "属性面板",
+      "snapshot": "截图预览"
+    },
+    "snapshotHistory": "截图列表",
+    "snapshotCount": "{{count}} 张",
+    "snapshotThumbnail": "截图 {{count}}",
+    "selectSnapshot": "切换到这张截图",
+    "deleteSnapshot": "删除这张截图",
+    "clearCurrentSnapshot": "清空当前",
+    "clearAllSnapshots": "清空全部",
+    "addToCanvas": "添加到画布",
+    "addAllToCanvas": "全部添加",
+    "addAllToCanvasTitle": "按截图列表顺序全部添加到画布",
+    "addToCanvasTitle": "创建可编辑 AI 图片节点，并连接截图与关联参考图",
+    "addToCanvasNoSnapshot": "请先截屏，再添加到画布。",
+    "addToCanvasEmpty": "先摆放至少一个人物/物体，或补充场景描述。",
+    "addToCanvasFailed": "添加截图到画布失败。",
+    "legacyPanel": {
+      "errors": {
+        "emptyScene": "先摆放至少一个人物/物体，或补充场景描述。",
+        "panoramaRequiresImage": "全景环境模式需要先选中一张可用图片。"
+      },
+      "confirmDeleteItem": "确定删除「{{name}}」吗？",
+      "confirmDeleteAction": "确定删除动作预设「{{name}}」吗？",
+      "customActionFallback": "自定义动作",
+      "referenceTokenName": "图{{index}}",
+      "sceneDefaultLabel": "场景设定",
+      "objectDefaultName": "物体{{count}}",
+      "title": "导演台 · 3D 空间布局生图",
+      "subtitle": "上方统一生成 · 左侧导入参考 · 中央摆放 · 右侧编辑物体",
+      "generate": "按导演台生图",
+      "importImages": "导入图片",
+      "importedCount": "{{imported}} / {{total}} 张已加入导演台",
+      "emptyReferences": "还没导入参考图",
+      "referenceListItem": "图{{index}} · {{label}}",
+      "addFromAssets": "从资产加入图片",
+      "manageImages": "加入/管理图片",
+      "flatModeTitle": "平面导演台：3D 地面上摆放人物和物品",
+      "flatMode": "3D 地面",
+      "panoramaModeTitle": "全景导演台：以选中的全景图为环境球，在场景中摆人物",
+      "panoramaMode": "全景环境",
+      "panoramaRequiresSelectionSuffix": "（需选中图节点）",
+      "loadingEditor": "正在加载 3D 编辑器…",
+      "workflow": {
+        "add": "添加",
+        "select": "选择",
+        "itemSummary": "主体 {{subjects}} · 场景 {{scenes}} · 参考 {{refs}}",
+        "newObject": "新物体",
+        "objectColor": "物体颜色",
+        "objectNameFromImagePlaceholder": "图像对象名，例如：图1 / 主角",
+        "newObjectNamePlaceholder": "新物体名称",
+        "addToStudio": "添加到导演台",
+        "selectHint": "点击左侧图1/图2、右侧对象列表，或在导演台里开启选择模式后点选物体。选中后可在右侧修改名称、颜色、坐标、关系和动作。"
+      },
+      "category": {
+        "person": "人",
+        "object": "事物",
+        "scene": "场景"
+      },
+      "noAssetsHint": "当前画布还没有可关联的图片资产。先上传或生成图片后，导演台标记就能关联身份、物体或场景参考。",
+      "basePromptPlaceholder": "整体画面、风格、情绪描述（会与导演台位置信息一起打包，支持 @图1 / @角色名）",
+      "showFinalPrompt": "查看最终提示词",
+      "importedStatus": "已导入参考图：{{count}} 张 · 在标记详情里关联",
+      "textOnlyHint": "提示：先在左侧导入图片，也可以只用文字和空间标记生成",
+      "copied": "已复制",
+      "copyPrompt": "复制提示词",
+      "assetPickerTitle": "选择导演台参考图",
+      "assetPickerSubtitle": "点击图片可多选，再加入到左侧导演台图片栏"
+    },
+    "snapshotSourceName": "导演台截图",
+    "referenceSourceName": "参考图 · {{label}}",
+    "generationNodeName": "导演台生成",
+    "nodeCard": {
+      "summary": "{{environment}} · {{count}} 个元素 · {{refs}} 张参考",
+      "flatEnvironment": "3D 地面",
+      "panoramaEnvironment": "全景环境",
+      "emptyPreview": "进入全屏导演台",
+      "snapshotAlt": "导演台最新截图",
+      "enter": "进入导演台"
+    },
+    "resolutionNote": "当前版本按选中画幅导出截图；1440p 与 4K 会基于当前视口放大输出。",
+    "previs": {
+      "tools": "预演工具",
+      "select": "选择",
+      "selectHelp": "点击选中；拖空白处框选；Alt 拖动旋转视角",
+      "move": "移动",
+      "moveHelp": "拖动场景中的红绿蓝坐标轴，改变选中对象的位置",
+      "rotate": "旋转",
+      "rotateHelp": "拖动三轴圆环，调整选中对象的朝向",
+      "scale": "缩放",
+      "scaleHelp": "拖动三轴手柄，调整选中对象的大小",
+      "selectFirst": "先在场景或右侧图层中选择一个对象",
+      "draw": "绘制",
+      "drawHelp": "为 {{name}} 绘制路径：按住鼠标在地面拖动，松开后生成时间轴片段",
+      "points": "标记",
+      "pointsHelp": "为 {{name}} 逐点标记路径：在地面依次点击，回车或双击结束",
+      "routePersonOnly": "请选中人物，或选择摄影机后再绘制路径",
+      "person": "人物",
+      "personHelp": "在场景中添加一个人物，再为它绘制路径和添加动作",
+      "models": "模型库",
+      "modelsHelp": "打开模型库，选择人物、物品或场景模型",
+      "camera": "摄影机",
+      "cameraHelp": "选中摄影机，绘制运镜路径或应用运镜模板",
+      "actions": "动作库",
+      "actionsHelp": "为选中人物添加行走、奔跑等本地动作",
+      "lighting": "灯光",
+      "lightingHelp": "调整主光、环境光、方向和颜色",
+      "help": "教程",
+      "helpDescription": "查看预演台的四步操作方法",
+      "routeViewHelp": "从外部观察人物、摄影机和运动路径",
+      "shotViewHelp": "从摄影机视角检查最终构图和运镜",
+      "followHelp": "先选择一个已有路径的人物",
+      "drawingFor": "正在为 {{name}} 绘制路径",
+      "navigationHint": "拖空白处框选 · Shift / ⌘ 加选 · Alt 拖动旋转 · 右键平移 · 滚轮缩放",
+      "currentTarget": "当前：{{name}}",
+      "helpTitle": "从人物到一段预演",
+      "helpStep1": "点左侧“添加 → 人物”放置角色，或在右侧图层里选中已有角色。",
+      "helpStep2": "点击“绘制路径”在地面拖动，或用“标记路径”逐点点击。完成后，底部会出现路径片段。",
+      "helpStep3": "拖动片段改开始时间、拖两端改时长。点菱形关键帧后，在右侧调整位置和时间；用动作库添加动作。",
+      "helpStep4": "选择摄影机绘制镜头路径或应用运镜模板。点击播放检查运动，切到“看成片”检查构图，再录制预演视频。",
+      "undo": "撤销",
+      "record": "录制",
+      "follow": "跟拍人物",
+      "focus": "聚焦",
+      "timeline": {
+        "playHelp": "播放当前路线与动作。聚焦时间刻度后按空格也可播放或暂停。",
+        "pauseHelp": "暂停预演，保留当前时间以便调整镜头或动作。",
+        "startHelp": "回到第 0 秒，查看镜头与人物的初始位置。",
+        "loopHelp": "到达总时长后自动从头播放；再次点击关闭循环。",
+        "snap": "吸附",
+        "snapHelp": "拖动时按 24 帧/秒对齐时间；按住 Alt 可临时关闭吸附。",
+        "zoomOut": "缩小时间轴",
+        "zoomOutHelp": "缩小时间刻度，查看更长的路线和更多关键帧。",
+        "zoomIn": "放大时间轴",
+        "zoomInHelp": "放大时间刻度，分开相邻关键帧以便精确拖动。",
+        "fit": "适应",
+        "fitHelp": "将完整项目时长放入当前时间轴宽度。",
+        "selectTrackHelp": "选择“{{name}}”，在右侧检查和编辑它的关键帧。",
+        "addActionHelp": "在当前时间记录该人物的动作；可在右侧选择或修改动作。",
+        "addKeyframeHelp": "在当前时间记录该对象的位置与朝向，形成可编辑的关键帧。",
+        "routeHelp": "拖动整条路线平移时间，两端把手调整时长；方向键微调，Shift 加方向键移动 10 帧。",
+        "startHandleHelp": "拖动左侧把手调整开始时间，按比例压缩或拉长整条路线。",
+        "endHelp": "拖动右侧把手调整结束时间，按比例压缩或拉长整条路线。",
+        "actionHelp": "{{name}}：拖动动作条调整开始时间；动作持续到下一动作或项目结尾。",
+        "keyframeHelp": "拖动调整时间；⌘ 拖动复制；Shift 点击或在轨道上 Shift 拖框多选；右键改插值、看向或删除；K 在当前轨道打帧，Delete 删除。",
+        "emptyTrack": "点右侧 ◇ 记录关键帧，或在场景中画路径",
+        "emptyAction": "点右侧 ◇ 记录动作，或打开动作库",
+        "speed": "预览速度",
+        "speedHelp": "改变预览播放速度；导出视频仍按项目原始时长播放。",
+        "keyframeCount": "{{count}} 个关键帧",
+        "keyframeCountAria": "放大查看“{{name}}”的 {{count}} 个关键帧",
+        "keyframeCountHelp": "放大并定位到这条轨道的关键帧；也可按住 Cmd/Ctrl 滚动滚轮缩放时间轴。",
+        "durationShort": "时长",
+        "multiLabel": "关键帧多选",
+        "multiCount": "已选 {{count}} 个关键帧",
+        "multiLookAt": "统一看向…",
+        "multiLookAtHelp": "让选中的机位关键帧都对准同一对象（定点跟拍）。",
+        "multiClear": "取消多选"
+      },
+      "sceneAndProperties": "场景与属性",
+      "sceneObjects": "场景对象",
+      "addPersonHelp": "在场景中添加并选中人物，随后可绘制路线或添加动作。",
+      "openModelsHelp": "浏览本地人物、道具和场景模型，添加到当前场景。",
+      "selectCameraHelp": "查看相机路线；可从当前视角添加关键帧。",
+      "selectObjectHelp": "选择 {{name}}，编辑名称、颜色和空间变换。",
+      "backToObjectHelp": "返回当前对象的名称、颜色和空间属性。",
+      "objectProperties": "对象属性",
+      "cameraEmpty": "相机还没有运动。先调整场景视角并添加关键帧，或用左侧工具绘制相机路线。",
+      "addCameraKey": "记录当前机位",
+      "addCameraKeyHelp": "将当前相机的位置、朝向和视野记录到时间线当前时刻。",
+      "objectRouteEmpty": "用左侧路线工具为此对象设置移动路径。",
+      "editRoute": "编辑移动路线",
+      "editRouteHelp": "查看此对象的路线时长、关键帧位置与朝向。",
+      "openActionsHelp": "为选中的人物选择本地姿势、动态动作或已保存片段。",
+      "editActions": "编辑动作时间",
+      "editActionsHelp": "选择动作关键帧，调整开始时间或删除动作。",
+      "deleteObject": "删除对象",
+      "deleteObjectHelp": "从当前场景中移除此对象及其运动轨道。",
+      "followObject": "跟随 {{name}}",
+      "duplicateFrameHelp": "复制选中的关键帧，可继续调整时间和属性。",
+      "toggleSidebar": "场景与属性",
+      "toggleSidebarHelp": "收起或展开右侧面板，腾出更多场景空间",
+      "recordHelp": "按摄影机路径录制预演视频",
+      "previewSource": "预览视角",
+      "presetSubject": "对准：{{name}}",
+      "propKeyEmpty": "道具没有路径工具：把时间拖到目标时刻，移动道具后点时间轴该行的 ◇ 记录关键帧。",
+      "pip": {
+        "show": "显示机位画中画",
+        "hide": "隐藏机位画中画",
+        "open": "切到成片视角",
+        "openHelp": "画中画是当前时间机位实际拍到的画面；点击切到「看成片」。",
+        "empty": "还没有机位关键帧：在时间轴摄影机轨按 ◇ 或 K 记录。"
+      },
+      "rig": {
+        "title": "相对跟随 / 特写跟踪",
+        "help": "机位跟着对象走：之后改路线，镜头自动跟上。拖参数时画中画实时变化。",
+        "subject": "跟踪对象",
+        "addFollow": "相对位置跟随",
+        "addCloseup": "新建特写跟踪",
+        "followHelp": "从当前时间到对象路线结束，机位保持在对象身后一定距离跟随。",
+        "closeupHelp": "从当前时间开始，近距离对准对象头部，适合说话、反应镜头。",
+        "noSubjects": "先在场景中添加人物或物体。",
+        "follow": "跟随",
+        "closeup": "特写",
+        "missingSubject": "对象已删除",
+        "start": "始",
+        "end": "终",
+        "bodyPart": "对准部位",
+        "distance": "距离",
+        "height": "高度",
+        "azimuth": "水平角",
+        "pitch": "俯仰",
+        "fov": "视场角",
+        "damping": "阻尼",
+        "relative": "随对象朝向转动",
+        "relativeHelp": "开：机位相对对象朝向保持角度（始终在身后）；关：机位保持世界方向。",
+        "lockHorizon": "锁定高度",
+        "lockHorizonHelp": "机位高度不随对象上下起伏。",
+        "bake": "转为关键帧",
+        "bakeHelp": "把跟踪结果转成普通机位关键帧（每秒 4 帧），之后可逐帧手调；跟踪本身会被移除。",
+        "delete": "删除"
+      },
+      "line": "直线",
+      "lineHelp": "为 {{name}} 画直线路径：点起点、再点终点；按住 Shift 走正交方向"
+    },
+    "motion": {
+      "guide": {
+        "selectPerson": "先在场景或左侧元素栏选择人物；也可直接画镜头路线",
+        "selectedPerson": "已选中 {{name}}，可以画轨迹或添加动作",
+        "addPerson": "添加人物",
+        "personRoute": "人物逐点轨迹",
+        "drawPersonRoute": "人物手绘轨迹",
+        "cameraRoute": "镜头逐点轨迹",
+        "drawCameraRoute": "镜头手绘轨迹",
+        "addAction": "添加人物动作",
+        "followPerson": "镜头跟拍人物",
+        "emptyTracks": "添加或选中人物后，这里会出现人物轨道和动作轨道。可先用上方按钮绘制镜头路线。"
+      },
+      "timeline": {
+        "title": "时间轴",
+        "camera": "摄影机",
+        "actionTrack": "{{name}} · 动作",
+        "tracks": "轨道",
+        "play": "播放",
+        "pause": "暂停",
+        "goToStart": "回到开头",
+        "loop": "循环播放",
+        "currentTime": "当前时间",
+        "duration": "总时长",
+        "routePreview": "看路线",
+        "shotPreview": "看成片",
+        "showRoutes": "显示运动路线",
+        "hideRoutes": "隐藏运动路线",
+        "addKeyframe": "添加关键帧",
+        "routeClip": "路径 {{start}}–{{end}} 秒",
+        "routeClipAria": "{{name}} 的路径，{{start}} 到 {{end}} 秒",
+        "routeClipHelp": "拖动路径片段可调整开始时间；拖动两端可调整时长",
+        "trimStart": "调整路径起点",
+        "trimEnd": "调整路径终点",
+        "keyframeAria": "{{name}} 第 {{index}} 个关键帧，{{time}} 秒",
+        "actionClip": "动作",
+        "scrubHelp": "拖动刻度尺定位时间；方向键逐帧移动，Shift 加方向键移动 10 帧",
+        "resize": "拖动调整时间轴高度"
+      },
+      "route": {
+        "point": "逐点绘制轨迹",
+        "draw": "手绘轨迹",
+        "finish": "完成轨迹",
+        "cancel": "取消绘制",
+        "hintPoints": "在地面上依次点击添加轨迹点，回车或双击结束；完成后可拖动关键帧调整。",
+        "hintDraw": "按住鼠标在地面上绘制轨迹；完成后可在时间轴中微调。",
+        "hintLine": "点击地面放起点，再点终点；按住 Shift 走正交方向。",
+        "lineStart": "点击地面放起点 · Esc 取消",
+        "lineEnd": "点击终点完成 · 按住 Shift 正交 · Esc 取消",
+        "pointsStart": "点击地面放第 1 个点 · Esc 取消",
+        "pointsCount": "已 {{count}} 点 · 回车结束 · Esc 取消"
+      },
+      "inspector": {
+        "title": "运动参数",
+        "empty": "选中关键帧后可编辑。",
+        "time": "时间",
+        "easing": "插值",
+        "linear": "线性",
+        "smooth": "平滑",
+        "fov": "视场角",
+        "orientToPath": "面向行进方向",
+        "duplicate": "复制",
+        "delete": "删除关键帧",
+        "position": "位置",
+        "yaw": "朝向",
+        "targetMode": "镜头看向",
+        "fixedTarget": "固定目标",
+        "targetBodyPart": "跟随部位",
+        "head": "头部",
+        "torso": "躯干",
+        "feet": "脚部",
+        "trackSummary": "{{count}} 个关键帧",
+        "keyframes": "关键帧列表",
+        "keyframeNumber": "关键帧 {{index}}",
+        "emptyTrack": "在时间轴上绘制路径或添加关键帧后，即可在这里调整。",
+        "clipStart": "片段开始",
+        "clipEnd": "片段结束",
+        "clipHelp": "也可直接拖动时间轴上的路径片段和两端把手。",
+        "hold": "定格",
+        "lookAt": "镜头朝向",
+        "lookTarget": "跟对象",
+        "lookPoint": "看定点",
+        "lookFree": "自由",
+        "lookTargetHelp": "镜头始终对准所选对象的部位，对象移动时自动跟拍。",
+        "lookPointHelp": "镜头看向场景中的一个固定点，适合定点摇镜。",
+        "lookFreeHelp": "直接设定镜头旋转角度（X 俯仰 · Y 水平 · Z 翻滚），不受目标约束。",
+        "rotationDeg": "旋转（度）"
+      },
+      "library": {
+        "title": "动作库",
+        "poses": "静态姿势",
+        "actions": "可播放动作",
+        "clips": "自定义动作",
+        "custom": "自定义",
+        "selectPerson": "请先选择一个人物。",
+        "clipNamePlaceholder": "动作名称",
+        "saveClip": "轨道存为动作",
+        "noClips": "暂无自定义动作",
+        "keyframes": "个关键帧",
+        "apply": "应用动作",
+        "rename": "重命名",
+        "duplicate": "复制动作",
+        "loop": "循环动作",
+        "delete": "删除动作",
+        "timeAt": "应用到 {{time}}秒",
+        "untitledClip": "未命名动作"
+      },
+      "pilot": {
+        "enter": "自由运镜",
+        "exit": "退出自由运镜",
+        "active": "自由运镜中",
+        "noTarget": "未锁定目标",
+        "help": "像摄影师一样移动镜头；按 Enter 将当前镜头位置记入时间轴。",
+        "controls": "WASD 移动 · 鼠标转向 · Enter 记录镜头 · F 锁定人物 · Esc 退出"
+      },
+      "cameraPresets": {
+        "title": "运镜模板",
+        "cinematicPush": "电影慢推",
+        "characterFollow": "人物跟拍",
+        "fastChase": "快速追拍",
+        "productOrbit": "产品环绕",
+        "craneRise": "摇臂升起",
+        "lateralDolly": "横向移镜",
+        "followActorRoute": "沿人物路线跟拍"
+      },
+      "export": {
+        "title": "导出预演视频",
+        "needsCamera": "至少添加两个摄影机关键帧才能导出。",
+        "resolution": "分辨率",
+        "fps": "帧率",
+        "duration": "时长",
+        "format": "格式",
+        "unsupported": "不可用",
+        "recording": "正在录制纯净场景",
+        "remaining": "预计剩余 {{seconds}}秒",
+        "complete": "{{format}} 录制完成",
+        "start": "开始录制",
+        "cancel": "取消录制",
+        "save": "保存到磁盘",
+        "addToCanvas": "添加到画布",
+        "failed": "参考视频录制失败。",
+        "sceneUnavailable": "3D 场景尚未准备好。",
+        "canvasNodeName": "导演台参考视频",
+        "addToCanvasFailed": "录制视频添加到画布失败。"
+      },
+      "actions": {
+        "walk": "行走",
+        "run": "奔跑",
+        "squatRise": "蹲起",
+        "stepOver": "跨步",
+        "jump": "跳跃",
+        "wave": "挥手",
+        "idleBreath": "站立呼吸",
+        "turnLook": "转身张望",
+        "clap": "鼓掌",
+        "phone": "接电话",
+        "walkBack": "后退行走",
+        "sideStep": "侧步移动",
+        "bow": "鞠躬",
+        "sneak": "潜行",
+        "talk": "说话手势",
+        "nod": "点头",
+        "shakeHead": "摇头",
+        "typing": "打字",
+        "sitDown": "坐下",
+        "standUp": "起身",
+        "pickUp": "拾取",
+        "punch": "出拳",
+        "kick": "踢腿",
+        "fallDown": "摔倒"
+      },
+      "poses": {
+        "standNeutral": "自然站立",
+        "standAttention": "立正",
+        "leanForward": "身体前倾",
+        "leanBack": "身体后仰",
+        "handsOnHips": "双手叉腰",
+        "armsCrossed": "双臂交叉",
+        "sitUpright": "端坐",
+        "sitRelaxed": "放松坐姿",
+        "squatLow": "低蹲",
+        "kneelOne": "单膝跪地",
+        "kneelTwo": "双膝跪地",
+        "lieBack": "仰躺",
+        "walkStride": "行走跨步",
+        "runStride": "奔跑跨步",
+        "pointForward": "向前指",
+        "reachUp": "向上伸手",
+        "wave": "挥手",
+        "lookUp": "抬头",
+        "lookDown": "低头",
+        "lookLeft": "看向左侧",
+        "lookRight": "看向右侧",
+        "talkGesture": "对话手势",
+        "observe": "观察",
+        "jumpApex": "跳跃顶点",
+        "standRelaxed": "放松站立",
+        "handsBehindBack": "背手",
+        "handsInPockets": "插兜",
+        "thinking": "思考",
+        "shrug": "耸肩",
+        "cheer": "欢呼",
+        "handsOnHead": "抱头",
+        "reachForward": "双手前伸",
+        "phoneCall": "打电话",
+        "salute": "敬礼",
+        "pray": "合十",
+        "holdObject": "手持物品",
+        "sitForward": "前倾坐",
+        "sitCrossLegged": "盘腿坐",
+        "sitKneesUp": "抱膝坐",
+        "crouchHide": "蹲伏躲藏",
+        "lieSide": "侧躺",
+        "lieFront": "趴下",
+        "crawl": "爬行",
+        "fallBack": "后仰倒地",
+        "fightStance": "格斗架势",
+        "punch": "出拳",
+        "kick": "踢腿",
+        "aimPistol": "持枪瞄准",
+        "push": "推",
+        "pull": "拉",
+        "carryBox": "搬箱子",
+        "pickUp": "弯腰拾取",
+        "bow": "鞠躬",
+        "lookBack": "回头"
+      },
+      "categories": {
+        "all": "全部",
+        "stand": "站姿",
+        "gesture": "手势",
+        "sit": "坐姿",
+        "ground": "地面",
+        "move": "移动",
+        "action": "动作",
+        "look": "视线",
+        "locomotion": "行进",
+        "body": "身体"
+      }
+    },
+    "prompt": {
+      "title": "提示词草稿",
+      "placeholder": "写入整体画面、风格、情绪和导演意图，会与空间布局、元素动作、关联图一起送入 AI 图片节点。",
+      "hint": "添加到画布时会保留为 AI 图片节点的可编辑提示词。"
+    },
+    "viewSettings": {
+      "title": "视图设置",
+      "wheelZoomEnabled": "滚轮焦距",
+      "wheelZoomEnabledHint": "关闭后，鼠标滚轮不会缩放导演台镜头。",
+      "reverseWheelZoom": "反向滚轮视角",
+      "reverseWheelZoomHint": "开启后，滚轮缩放方向与默认方向相反。",
+      "showAdvancedPedestrianTags": "高级路人编号",
+      "showAdvancedPedestrianTagsHint": "在 3D 标签中显示路人序号和短编号。"
+    },
+    "scene": {
+      "positionHint": "点击地面即可将选中对象移动到该位置（点 ✗ 取消）",
+      "moveHint": "WASD/箭头键=移动 · QE=升降 · 左键拖=环绕 · 右键/Shift拖=平移 · 滚轮=缩放",
+      "orbitHint": "点击对象选中 · 拖空白处框选 · Shift / ⌘ 加选 · Alt 拖动旋转 · 右键平移 · 滚轮缩放",
+      "reset": "重置",
+      "resetView": "重置视角",
+      "fitAll": "框选全部",
+      "fitAllTitle": "框选所有对象",
+      "moveMode": "移动模式",
+      "enterMoveMode": "进入移动模式（WASD 平移视角）",
+      "exitMoveMode": "退出移动模式（WASD 失效）",
+      "moveXyCancel": "移动 XY · 取消",
+      "exitMoveXy": "退出移动 XY 模式",
+      "fullscreen": "全屏放大（ESC 退出）",
+      "exitFullscreen": "退出全屏（ESC）",
+      "expand": "放大",
+      "collapse": "缩回",
+      "sceneLabel": "3D 导演台",
+      "panoramaGround": "全景底图",
+      "flatGround": "平面地面",
+      "referenceIndex": "图{{index}}"
+    },
+    "uploadPanorama": "上传全景图",
+    "importing": "正在导入…",
+    "importFailed": "全景导入失败，请重试。",
+    "importStages": {
+      "checking": "正在检查比例…",
+      "generating": "正在发起图生全景…",
+      "polling": "正在等待全景生成…",
+      "normalizing": "正在合成全景贴图…"
+    },
+    "importErrors": {
+      "noModel": "未选择可用的供应商/模型，请先在设置中添加服务商或登录 Dreamina。",
+      "missingBuiltinApiKey": "「{{provider}}」模型缺少 API Key，请先在设置中配置。",
+      "missingCustomApiKey": "自定义服务商「{{provider}}」未填写 API Key。",
+      "timeout": "全景生成等待超过 10 分钟，请稍后重试。",
+      "submitFailed": "提交全景生成任务失败。",
+      "generationFailed": "全景生成失败。",
+      "fetchResultFailed": "获取全景生成结果失败。",
+      "missingSource": "请选择或上传一张可用的全景图。"
+    },
+    "importFromAssets": "选择已生成的全景图",
+    "panoramaImportHint": "仅显示画布里的全景图节点或全景结果；本地图片请使用上传全景图。",
+    "noImportAssets": "画布中还没有已生成的全景图。你也可以直接上传一张全景图。",
+    "panoramaAssetFallbackName": "全景图 {{count}}",
+    "linkedImage": {
+      "title": "关联图片",
+      "choose": "选择关联图",
+      "change": "更换关联图",
+      "clear": "清除关联",
+      "empty": "尚未关联图片",
+      "associated": "已关联为身份/材质参考",
+      "pickerTitle": "选择元素关联图",
+      "pickerSubtitle": "为「{{name}}」选择一张画布资产或参考图",
+      "search": "搜索图片名称",
+      "noAssets": "没有可选择的图片资产",
+      "uploadAndLink": "上传图片并关联",
+      "uploading": "正在上传…",
+      "uploadFailed": "上传关联图片失败，请重试。",
+      "uploadedFallbackName": "上传图片"
+    },
+    "inspector": {
+      "title": "属性",
+      "noSelection": "未选择元素",
+      "empty": "选择一个元素后可编辑名称、关联图、位置、旋转、缩放和动作。",
+      "basic": "基础",
+      "color": "颜色",
+      "name": "名称",
+      "showLabel": "显示名称",
+      "hideLabel": "隐藏名称",
+      "relation": "相关描述",
+      "relationPlaceholder": "描述它与其他元素、画面或参考图的关系",
+      "note": "元素备注",
+      "notePlaceholder": "补充外观细节、材质说明或连续性要求",
+      "position": "位置 XYZ",
+      "rotation": "旋转 XYZ",
+      "scale": "缩放 XYZ",
+      "action": "动作",
+      "actionPlaceholder": "输入自定义动作或姿态描述",
+      "saveActionPreset": "保存为预设",
+      "customActionDefaultName": "自定义动作",
+      "deleteActionPreset": "删除动作预设「{{name}}」",
+      "confirmDeleteActionPreset": "确定删除动作预设「{{name}}」吗？",
+      "body": "身体参数",
+      "bodyStyle": "身体风格",
+      "showControls": "显示控制块",
+      "bodyCore": "身体核心",
+      "bodyArms": "手臂",
+      "bodyLegs": "腿部",
+      "bodyHeight": "身高",
+      "torsoWidth": "躯干宽度",
+      "headScale": "头部比例",
+      "torsoLean": "躯干倾斜",
+      "armLength": "手臂长度",
+      "armThickness": "手臂粗细",
+      "armSpread": "手臂外展",
+      "legLength": "腿部长度",
+      "legThickness": "腿部粗细",
+      "legSpread": "腿部外展",
+      "transform": "变换",
+      "scrubHint": "左右拖动字母可微调数值，按住 Shift 更精细",
+      "notes": "关系与备注",
+      "motion": "运动"
+    },
+    "actionPresets": {
+      "stand": "站立",
+      "walk": "行走",
+      "talk": "对话",
+      "point": "指向",
+      "halfSquat": "半蹲",
+      "sit": "坐姿",
+      "lie": "躺下"
+    },
+    "actionValues": {
+      "stand": "站立",
+      "walk": "行走",
+      "talk": "对话",
+      "point": "伸手指向",
+      "halfSquat": "半蹲",
+      "sit": "坐姿",
+      "lie": "躺下"
+    },
+    "bodyStyles": {
+      "preset": "预设",
+      "slim": "纤细",
+      "strong": "强壮",
+      "heavy": "厚重",
+      "childlike": "儿童"
+    },
+    "modelLibrary": {
+      "title": "选择模型",
+      "uploadModel": "上传模型",
+      "myModelsEmpty": "我的模型暂无内容",
+      "myModelsHint": "点「上传模型」导入 GLB / glTF（内嵌资源，≤100 MB）。模型按原始米制尺寸落地居中，放入场景后可缩放。",
+      "categories": {
+        "basic": "基础模型",
+        "people": "基础人物",
+        "props": "日常道具",
+        "architecture": "建筑模块",
+        "street": "街道设施",
+        "nature": "自然环境",
+        "scenes": "日常场景",
+        "vehicles": "常见交通",
+        "mine": "我的模型"
+      },
+      "models": {
+        "people-construction-worker": {
+          "name": "建筑工人",
+          "labelBase": "建筑工人"
+        },
+        "people-medical-worker": {
+          "name": "医护人员",
+          "labelBase": "医护人员"
+        },
+        "people-security-officer": {
+          "name": "安保人员",
+          "labelBase": "安保人员"
+        },
+        "people-stage-performer": {
+          "name": "舞台表演者",
+          "labelBase": "舞台表演者"
+        },
+        "people-raincoat": {
+          "name": "雨衣人物",
+          "labelBase": "雨衣人物"
+        },
+        "architecture-wall-segment": {
+          "name": "墙体",
+          "labelBase": "墙体"
+        },
+        "architecture-wall-doorway": {
+          "name": "带门洞墙体",
+          "labelBase": "带门洞墙体"
+        },
+        "architecture-wall-window": {
+          "name": "带窗墙体",
+          "labelBase": "带窗墙体"
+        },
+        "architecture-floor-slab": {
+          "name": "楼板",
+          "labelBase": "楼板"
+        },
+        "architecture-stairs": {
+          "name": "楼梯",
+          "labelBase": "楼梯"
+        },
+        "architecture-column": {
+          "name": "立柱",
+          "labelBase": "立柱"
+        },
+        "architecture-railing": {
+          "name": "栏杆/围栏",
+          "labelBase": "栏杆/围栏"
+        },
+        "architecture-archway": {
+          "name": "拱门",
+          "labelBase": "拱门"
+        },
+        "street-road-segment": {
+          "name": "道路",
+          "labelBase": "道路"
+        },
+        "street-crosswalk": {
+          "name": "人行横道",
+          "labelBase": "人行横道"
+        },
+        "street-street-lamp": {
+          "name": "路灯",
+          "labelBase": "路灯"
+        },
+        "street-traffic-light": {
+          "name": "交通信号灯",
+          "labelBase": "交通信号灯"
+        },
+        "street-bench": {
+          "name": "长椅",
+          "labelBase": "长椅"
+        },
+        "street-bus-stop": {
+          "name": "公交站亭",
+          "labelBase": "公交站亭"
+        },
+        "street-trash-bin": {
+          "name": "垃圾桶",
+          "labelBase": "垃圾桶"
+        },
+        "street-fire-hydrant": {
+          "name": "消防栓",
+          "labelBase": "消防栓"
+        },
+        "street-road-sign": {
+          "name": "道路标志",
+          "labelBase": "道路标志"
+        },
+        "nature-tree-deciduous": {
+          "name": "阔叶树",
+          "labelBase": "阔叶树"
+        },
+        "nature-tree-pine": {
+          "name": "松树",
+          "labelBase": "松树"
+        },
+        "nature-bush": {
+          "name": "灌木",
+          "labelBase": "灌木"
+        },
+        "nature-rock": {
+          "name": "岩石",
+          "labelBase": "岩石"
+        },
+        "nature-grass-patch": {
+          "name": "草地",
+          "labelBase": "草地"
+        },
+        "nature-pond": {
+          "name": "池塘/水面",
+          "labelBase": "池塘/水面"
+        },
+        "nature-hill": {
+          "name": "山丘",
+          "labelBase": "山丘"
+        },
+        "props-book": {
+          "name": "书本",
+          "labelBase": "书本"
+        },
+        "props-bottle": {
+          "name": "瓶子",
+          "labelBase": "瓶子"
+        },
+        "props-backpack": {
+          "name": "背包",
+          "labelBase": "背包"
+        },
+        "props-umbrella": {
+          "name": "雨伞",
+          "labelBase": "雨伞"
+        },
+        "props-guitar": {
+          "name": "吉他",
+          "labelBase": "吉他"
+        },
+        "props-camera-tripod": {
+          "name": "三脚架摄影机",
+          "labelBase": "三脚架摄影机"
+        },
+        "props-crate-stack": {
+          "name": "木箱堆",
+          "labelBase": "木箱堆"
+        },
+        "props-knife": {
+          "name": "道具刀",
+          "labelBase": "道具刀"
+        },
+        "props-sword": {
+          "name": "道具剑",
+          "labelBase": "道具剑"
+        },
+        "props-pistol-prop": {
+          "name": "手枪形道具",
+          "labelBase": "手枪形道具"
+        },
+        "props-food-plate": {
+          "name": "餐盘与食物",
+          "labelBase": "餐盘与食物"
+        },
+        "vehicles-helicopter": {
+          "name": "直升机",
+          "labelBase": "直升机"
+        },
+        "vehicles-boat": {
+          "name": "小船",
+          "labelBase": "小船"
+        },
+        "vehicles-yacht": {
+          "name": "游艇",
+          "labelBase": "游艇"
+        },
+        "vehicles-airplane": {
+          "name": "小型飞机",
+          "labelBase": "小型飞机"
+        },
+        "scenes-ground": {
+          "name": "地面场景",
+          "labelBase": "地面场景"
+        },
+        "scenes-aerial": {
+          "name": "空中场景",
+          "labelBase": "空中场景"
+        },
+        "basic-female": {
+          "name": "女",
+          "labelBase": "女人"
+        },
+        "basic-male": {
+          "name": "男",
+          "labelBase": "男人"
+        },
+        "basic-terrain": {
+          "name": "地形",
+          "labelBase": "地形"
+        },
+        "basic-pipe": {
+          "name": "管道",
+          "labelBase": "管道"
+        },
+        "basic-cube": {
+          "name": "立方体",
+          "labelBase": "立方体"
+        },
+        "basic-sphere": {
+          "name": "球体",
+          "labelBase": "球体"
+        },
+        "basic-ramp": {
+          "name": "斜坡",
+          "labelBase": "斜坡"
+        },
+        "basic-torus": {
+          "name": "圆环体",
+          "labelBase": "圆环体"
+        },
+        "basic-cylinder": {
+          "name": "圆柱体",
+          "labelBase": "圆柱体"
+        },
+        "basic-cone": {
+          "name": "圆锥体",
+          "labelBase": "圆锥体"
+        },
+        "basic-plane": {
+          "name": "平面",
+          "labelBase": "平面"
+        },
+        "basic-disc": {
+          "name": "圆盘",
+          "labelBase": "圆盘"
+        },
+        "people-adult-male-average": {
+          "name": "成年-男性",
+          "labelBase": "成年-男性"
+        },
+        "people-adult-female-average": {
+          "name": "成年-女性",
+          "labelBase": "成年-女性"
+        },
+        "people-adult-male-slim": {
+          "name": "瘦-成年-男性",
+          "labelBase": "瘦-成年-男性"
+        },
+        "people-adult-female-slim": {
+          "name": "瘦-成年-女性",
+          "labelBase": "瘦-成年-女性"
+        },
+        "people-adult-male-strong": {
+          "name": "壮-成年-男性",
+          "labelBase": "壮-成年-男性"
+        },
+        "people-adult-female-strong": {
+          "name": "壮-成年-女性",
+          "labelBase": "壮-成年-女性"
+        },
+        "people-adult-male-heavy": {
+          "name": "胖-成年-男性",
+          "labelBase": "胖-成年-男性"
+        },
+        "people-adult-female-heavy": {
+          "name": "胖-成年-女性",
+          "labelBase": "胖-成年-女性"
+        },
+        "people-elder-male": {
+          "name": "老年-男性",
+          "labelBase": "老年-男性"
+        },
+        "people-elder-female": {
+          "name": "老年-女性",
+          "labelBase": "老年-女性"
+        },
+        "people-child-boy": {
+          "name": "儿童-男",
+          "labelBase": "儿童-男"
+        },
+        "people-child-girl": {
+          "name": "儿童-女",
+          "labelBase": "儿童-女"
+        },
+        "people-teen-male": {
+          "name": "青少年-男",
+          "labelBase": "青少年-男"
+        },
+        "people-teen-female": {
+          "name": "青少年-女",
+          "labelBase": "青少年-女"
+        },
+        "props-chair": {
+          "name": "椅子",
+          "labelBase": "椅子"
+        },
+        "props-office-chair": {
+          "name": "办公椅",
+          "labelBase": "办公椅"
+        },
+        "props-stool": {
+          "name": "凳子",
+          "labelBase": "凳子"
+        },
+        "props-table": {
+          "name": "桌子",
+          "labelBase": "桌子"
+        },
+        "props-desk": {
+          "name": "书桌",
+          "labelBase": "书桌"
+        },
+        "props-sofa": {
+          "name": "沙发",
+          "labelBase": "沙发"
+        },
+        "props-bed": {
+          "name": "床",
+          "labelBase": "床"
+        },
+        "props-cabinet": {
+          "name": "柜子",
+          "labelBase": "柜子"
+        },
+        "props-bookshelf": {
+          "name": "书架",
+          "labelBase": "书架"
+        },
+        "props-door": {
+          "name": "门",
+          "labelBase": "门"
+        },
+        "props-window": {
+          "name": "窗",
+          "labelBase": "窗"
+        },
+        "props-floor-lamp": {
+          "name": "落地灯",
+          "labelBase": "落地灯"
+        },
+        "props-table-lamp": {
+          "name": "台灯",
+          "labelBase": "台灯"
+        },
+        "props-plant": {
+          "name": "绿植",
+          "labelBase": "绿植"
+        },
+        "props-laptop": {
+          "name": "笔记本电脑",
+          "labelBase": "笔记本电脑"
+        },
+        "props-phone": {
+          "name": "手机",
+          "labelBase": "手机"
+        },
+        "props-cup": {
+          "name": "水杯",
+          "labelBase": "水杯"
+        },
+        "props-suitcase": {
+          "name": "行李箱",
+          "labelBase": "行李箱"
+        },
+        "props-monitor-tv": {
+          "name": "电视/监视器",
+          "labelBase": "电视/监视器"
+        },
+        "scenes-living-room": {
+          "name": "客厅",
+          "labelBase": "客厅"
+        },
+        "scenes-kitchen": {
+          "name": "厨房",
+          "labelBase": "厨房"
+        },
+        "scenes-bedroom": {
+          "name": "卧室",
+          "labelBase": "卧室"
+        },
+        "scenes-office": {
+          "name": "办公室",
+          "labelBase": "办公室"
+        },
+        "scenes-classroom": {
+          "name": "教室",
+          "labelBase": "教室"
+        },
+        "scenes-hospital-room": {
+          "name": "病房",
+          "labelBase": "病房"
+        },
+        "scenes-shop-cafe": {
+          "name": "店铺/咖啡店",
+          "labelBase": "店铺/咖啡店"
+        },
+        "scenes-restaurant": {
+          "name": "餐厅",
+          "labelBase": "餐厅"
+        },
+        "scenes-street-corner": {
+          "name": "街角",
+          "labelBase": "街角"
+        },
+        "scenes-parking-lot": {
+          "name": "停车场",
+          "labelBase": "停车场"
+        },
+        "scenes-park-path": {
+          "name": "公园小路",
+          "labelBase": "公园小路"
+        },
+        "scenes-warehouse": {
+          "name": "仓库",
+          "labelBase": "仓库"
+        },
+        "scenes-house-exterior": {
+          "name": "住宅外立面",
+          "labelBase": "住宅外立面"
+        },
+        "scenes-apartment-exterior": {
+          "name": "公寓外立面",
+          "labelBase": "公寓外立面"
+        },
+        "vehicles-sedan": {
+          "name": "轿车",
+          "labelBase": "轿车"
+        },
+        "vehicles-suv": {
+          "name": "SUV",
+          "labelBase": "SUV"
+        },
+        "vehicles-taxi": {
+          "name": "出租车",
+          "labelBase": "出租车"
+        },
+        "vehicles-van": {
+          "name": "面包车",
+          "labelBase": "面包车"
+        },
+        "vehicles-bus": {
+          "name": "公交车",
+          "labelBase": "公交车"
+        },
+        "vehicles-truck": {
+          "name": "货车",
+          "labelBase": "货车"
+        },
+        "vehicles-motorcycle": {
+          "name": "摩托车",
+          "labelBase": "摩托车"
+        },
+        "vehicles-bicycle": {
+          "name": "自行车",
+          "labelBase": "自行车"
+        },
+        "vehicles-e-scooter": {
+          "name": "电动车/踏板车",
+          "labelBase": "电动车/踏板车"
+        },
+        "vehicles-ambulance": {
+          "name": "救护车",
+          "labelBase": "救护车"
+        },
+        "vehicles-police-car": {
+          "name": "警车",
+          "labelBase": "警车"
+        },
+        "vehicles-subway-car": {
+          "name": "地铁/列车车厢",
+          "labelBase": "地铁/列车车厢"
+        }
+      },
+      "uploadHint": "导入 GLB / glTF 2.0 模型（内嵌贴图与缓冲，≤100 MB）",
+      "myModelMeta": "高 {{height}} m · {{size}}",
+      "deleteMine": "从我的模型库删除「{{name}}」",
+      "confirmDeleteMine": "从我的模型库删除「{{name}}」？已放入场景的副本会在下次打开时无法加载。"
+    },
+    "pedestrians": {
+      "title": "添加路人",
+      "directHint": "在默认位置添加一个程序化路人，并自动选中。",
+      "count": "数量",
+      "columns": "列数",
+      "xSpacing": "横向间距",
+      "zSpacing": "纵向间距",
+      "radius": "分布半径",
+      "addOne": "添加路人",
+      "addBatch": "批量添加",
+      "modes": {
+        "direct": "直接添加",
+        "array": "阵列",
+        "random": "随机分布"
+      }
+    },
+    "camera": {
+      "fov": "FOV",
+      "lensDistance": "镜头距离"
+    },
+    "cameraPresets": {
+      "standard": "标准",
+      "wide": "广角",
+      "ultraWide": "超广角",
+      "portrait": "人像",
+      "telephoto": "长焦",
+      "superTelephoto": "超长焦",
+      "fisheye": "鱼眼"
+    },
+    "lighting": {
+      "enabled": "灯光开关",
+      "mainIntensity": "主光强度",
+      "mainYaw": "主光水平",
+      "mainPitch": "主光俯仰",
+      "mainColor": "主光颜色",
+      "ambientIntensity": "环境光强度",
+      "ambientColor": "环境光颜色"
+    },
+    "grid": {
+      "visible": "显示网格",
+      "height": "网格高度"
+    },
+    "aspectFrames": {
+      "panorama": "全景",
+      "square": "1:1",
+      "fourThree": "4:3",
+      "threeFour": "3:4",
+      "sixteenNine": "16:9",
+      "nineSixteen": "9:16",
+      "threeTwo": "3:2",
+      "twoThree": "2:3",
+      "twentyOneNine": "21:9"
+    },
+    "resolutions": {
+      "p1080": "1080p",
+      "p1440": "1440p",
+      "k4": "4K"
+    },
+    "shortcuts": {
+      "title": "快捷键",
+      "recording": "按下新按键",
+      "sections": {
+        "move": "移动",
+        "view": "视图",
+        "camera": "相机",
+        "transform": "变换工具",
+        "workflow": "工程与面板"
+      },
+      "rows": {
+        "moveWasd": "移动视角目标",
+        "moveVertical": "升降视角目标",
+        "moveFast": "按住后加速移动",
+        "viewOrbit": "环绕视角",
+        "viewPan": "平移视角",
+        "viewZoom": "缩放镜头距离",
+        "viewFocusFit": "聚焦选中元素 / 适配全部",
+        "focus": "聚焦跟随选中元素",
+        "fit": "适配全部元素",
+        "viewReset": "重置视角",
+        "reset": "重置视角",
+        "cameraWheelZoom": "按视图设置缩放焦距",
+        "cameraWheelToggle": "开启或关闭滚轮焦距响应",
+        "cameraReverseWheel": "反转滚轮缩放方向",
+        "transformModes": "移动 / 旋转 / 缩放",
+        "transformMove": "变换工具：移动",
+        "transformRotate": "变换工具：旋转",
+        "transformScale": "变换工具：缩放",
+        "escape": "逐层取消：路径绘制、弹窗、姿态、选择、变换",
+        "delete": "删除选中元素",
+        "copyPaste": "复制 / 粘贴选中元素",
+        "copy": "复制选中元素",
+        "paste": "粘贴选中元素",
+        "undo": "撤销上一步导演台或画布改动",
+        "redo": "重做被撤销的改动",
+        "save": "保存当前工程",
+        "screenshot": "截屏并打开预览",
+        "model": "打开模型库",
+        "panels": "灯光 / 网格 / 提示词 / 快捷键",
+        "lighting": "打开灯光面板",
+        "grid": "打开网格面板",
+        "prompt": "打开提示词面板",
+        "shortcuts": "打开快捷键面板",
+        "advancedPedestrianTags": "显示或隐藏路人序号和短编号",
+        "poseEdit": "姿态编辑（摆姿势）"
+      },
+      "editHint": "点击右侧按键后按下新组合即可改键",
+      "clickToEdit": "点击后按下新按键"
+    },
+    "category": {
+      "person": "人物",
+      "object": "物体",
+      "scene": "场景"
+    },
+    "toolbar": {
+      "addModel": "添加模型",
+      "addPedestrian": "添加路人",
+      "defaultPedestrian": "默认位置路人",
+      "delete": "删除",
+      "focus": "聚焦",
+      "prompt": "提示",
+      "transform": "变换模式",
+      "params": "参数面板",
+      "cameraPreset": "镜头预设",
+      "lighting": "灯光",
+      "reset": "复位",
+      "grid": "网格",
+      "frame": "画幅",
+      "resolution": "分辨率",
+      "screenshot": "截屏",
+      "shortcuts": "快捷键"
+    },
+    "pose": {
+      "title": "姿态编辑",
+      "enter": "摆姿势",
+      "exit": "退出姿态编辑",
+      "viewportHint": "姿态模式：点人物身体或黄点选关节，拖彩环旋转；拖粉色手脚控制点摆动整条肢体；Esc 退出",
+      "targetItem": "修改人物默认姿态",
+      "targetKeyframe": "记录到 {{time}}s 动作关键帧",
+      "noJoint": "在视口点人物身体或下方按钮选择一个关节。",
+      "resetJoint": "复位",
+      "resetAll": "清除修改",
+      "mirror": "左右镜像",
+      "copyArmLeftToRight": "左臂 → 右臂",
+      "copyArmRightToLeft": "右臂 → 左臂",
+      "copyLegLeftToRight": "左腿 → 右腿",
+      "copyLegRightToLeft": "右腿 → 左腿",
+      "hands": "手型",
+      "hand": {
+        "left": "左手",
+        "right": "右手"
+      },
+      "handShapes": {
+        "relaxed": "放松",
+        "open": "张开",
+        "fist": "握拳",
+        "point": "指",
+        "grip": "握持",
+        "pinch": "捏"
+      },
+      "save": "存为姿态",
+      "savePlaceholder": "姿态名称（存入动作预设）",
+      "regions": {
+        "core": "躯干",
+        "head": "头颈",
+        "leftArm": "左臂",
+        "rightArm": "右臂",
+        "leftLeg": "左腿",
+        "rightLeg": "右腿"
+      },
+      "jointShort": {
+        "spine": "腰",
+        "chest": "胸",
+        "neck": "颈",
+        "head": "头",
+        "clavicle": "锁骨",
+        "upperArm": "上臂",
+        "forearm": "肘",
+        "wrist": "腕",
+        "thigh": "大腿",
+        "shin": "膝",
+        "foot": "踝",
+        "toes": "趾"
+      },
+      "joints": {
+        "spine": "腰椎",
+        "chest": "胸椎",
+        "neck": "颈",
+        "head": "头",
+        "leftClavicle": "左锁骨",
+        "rightClavicle": "右锁骨",
+        "leftUpperArm": "左上臂",
+        "rightUpperArm": "右上臂",
+        "leftForearm": "左肘",
+        "rightForearm": "右肘",
+        "leftWrist": "左手腕",
+        "rightWrist": "右手腕",
+        "leftThigh": "左大腿",
+        "rightThigh": "右大腿",
+        "leftShin": "左膝",
+        "rightShin": "右膝",
+        "leftFoot": "左脚踝",
+        "rightFoot": "右脚踝",
+        "leftToes": "左脚趾",
+        "rightToes": "右脚趾"
+      },
+      "axes": {
+        "core": {
+          "x": "前屈 / 后仰",
+          "y": "左右转",
+          "z": "左右侧倾"
+        },
+        "clavicle": {
+          "x": "耸肩",
+          "y": "肩前扣"
+        },
+        "limb": {
+          "x": "前后摆",
+          "y": "内外旋",
+          "z": "侧抬"
+        },
+        "elbow": {
+          "x": "屈肘"
+        },
+        "knee": {
+          "x": "屈膝"
+        },
+        "wrist": {
+          "x": "掌屈 / 背伸",
+          "y": "翻腕",
+          "z": "桡偏 / 尺偏"
+        },
+        "foot": {
+          "x": "绷脚 / 勾脚",
+          "y": "脚尖内外转",
+          "z": "内翻 / 外翻"
+        },
+        "toes": {
+          "x": "翘趾"
+        }
+      },
+      "editing": "正在摆姿态：{{name}}",
+      "jointSelected": "已选关节：{{joint}}，拖动旋转环调整",
+      "done": "完成"
+    },
+    "redo": "重做",
+    "captureHelp": "截取取景框内画面，存入截图",
+    "captured": "已截图",
+    "viewSnapshots": "查看截图",
+    "frameHelp": "画幅：切换取景框比例",
+    "dock": {
+      "toggle": "显示/隐藏右侧面板",
+      "label": "右侧面板",
+      "layers": "图层",
+      "shots": "截图",
+      "scene": "场景",
+      "sceneHelp": "提示词、网格、背景与视图设置",
+      "sceneCounts": "{{person}} 人物 · {{object}} 道具 · {{scene}} 场景",
+      "background": "背景全景图",
+      "noSnapshots": "还没有截图",
+      "noSnapshotsHint": "构好图后按 {{keys}} 或点顶部“截图”"
+    },
+    "projectsHint": "双击名称重命名；悬停卡片可设封面或删除",
+    "newProjectShort": "新建",
+    "openProjectNamed": "打开工程 {{name}}",
+    "currentProject": "当前",
+    "renameProject": "重命名工程",
+    "rail": {
+      "label": "舞台工具",
+      "add": "添加",
+      "addHelp": "添加人物、群演、模型库或我的模型",
+      "addPerson": "人物",
+      "addCrowdHelp": "按阵列或随机范围一次添加多人",
+      "myModels": "我的模型",
+      "lens": "镜头",
+      "lensHelp": "焦距、机位距离与镜头预设",
+      "help": "快捷键与教程",
+      "helpHint": "查看全部快捷键，点击按键可自定义"
+    },
+    "selection": {
+      "label": "当前选择",
+      "duplicate": "复制一份",
+      "clear": "取消选择"
+    },
+    "view": {
+      "focus": "聚焦并跟随",
+      "stopFollow": "停止跟随"
+    },
+    "guide": {
+      "title": "上手三步",
+      "done": "都完成了",
+      "close": "关闭引导",
+      "person": "放人物",
+      "personHint": "从左侧「添加」放一个人物到场景",
+      "route": "画路线",
+      "routeHint": "选中人物，按住鼠标在地面画出走位",
+      "play": "播放",
+      "playHint": "按空格播放，看人物沿路线走"
+    }
+  },
+  "node": {
+    "menu": {
+      "uploadImage": "上传图片",
+      "uploadMaterial": "上传素材",
+      "uploadVideo": "上传视频",
+      "aiImageGeneration": "AI 图片",
+      "aiVideoGeneration": "AI 视频",
+      "aiTextGeneration": "AI 文本",
+      "aiAudioGeneration": "AI 音频",
+      "audio": "音频",
+      "storyboard": "分镜节点",
+      "storyboardGen": "分镜生成",
+      "textAnnotation": "文本节点",
+      "jsonCard": "JSON 卡片",
+      "tag": "标签组",
+      "tagGroup": "标签组",
+      "panorama": "全景图",
+      "blueprint": "导演台"
+    },
+    "tag": {
+      "disabled": "已禁用",
+      "disabledByGroup": "所属标签组已禁用",
+      "connected": "兼容标签组已连接来源",
+      "missingSource": "兼容标签组尚未连接来源",
+      "disable": "禁用标签组",
+      "enable": "启用标签组",
+      "disableGroup": "禁用标签组",
+      "enableGroup": "启用标签组",
+      "groupDisabled": "标签组已禁用",
+      "memberCount": "{{count}} 个成员",
+      "noMembers": "暂无成员",
+      "colorLabel": "标签组颜色",
+      "groupName": "标签组名称",
+      "view": "查看",
+      "viewMembers": "查看标签组成员",
+      "locateMember": "定位成员",
+      "memberTypes": {
+        "image": "图片",
+        "video": "视频",
+        "text": "文字"
+      },
+      "shapes": {
+        "rectangle": "直角边界",
+        "rounded": "圆角边界",
+        "frame": "虚线画框"
+      },
+      "colors": {
+        "neutral": "中性",
+        "amber": "琥珀",
+        "cyan": "青色",
+        "violet": "紫罗兰",
+        "rose": "玫瑰"
+      },
+      "editConnections": "编辑兼容标签组连接",
+      "editMembers": "编辑标签组成员",
+      "duplicate": "复制标签组",
+      "connectionsTitle": "编辑兼容标签组连接",
+      "membersTitle": "编辑标签组成员",
+      "sourceLabel": "来源节点",
+      "noSource": "不连接来源",
+      "targetsLabel": "下游节点",
+      "membersLabel": "图片、视频和文字成员",
+      "selectedCount": "已选 {{count}} 项",
+      "emptyCandidates": "没有可用节点",
+      "tooManyConnections": "一次最多修改 100 条连接",
+      "missingMemberCount": "{{count}} 个成员引用已缺失",
+      "missingMembersWillBeRemoved": "保存时将清理 {{count}} 个已缺失的成员引用。"
+    },
+    "imageNode": {
+      "title": "图片节点",
+      "prompt": "提示词",
+      "model": "模型",
+      "size": "尺寸",
+      "aspectRatio": "宽高比",
+      "referenceImages": "参考图",
+      "noImage": "暂无图片",
+      "dragImage": "拖拽或点击上传图片",
+      "resultAlt": "结果图",
+      "generatedAlt": "生成图",
+      "waitingResult": "等待输出结果图片",
+      "waitingResultDelayed": "已经等待 {{minutes}} 分钟了，还没有结果。继续等待中...",
+      "selectToEdit": "选中后在下方输入提示词生成或编辑图片",
+      "generationFailed": "生成失败",
+      "fetchResultFailed": "获取生成结果失败,请重试",
+      "generationElapsed": "生成耗时",
+      "providerWarning": "上游提示"
+    },
+    "imageEdit": {
+      "promptRequired": "请输入提示词",
+      "promptPresetMissing": "所选提示词预设已不存在，请重新选择。",
+      "referenceRequiredForPromptSource": "当前功能或预设需要至少一张连接参考图。",
+      "userSupplementLabel": "用户补充：",
+      "apiKeyRequired": "请在设置中填写 API Key",
+      "resultTitle": "结果图片",
+      "promptPlaceholder": "描述任何你想要生成或编辑的内容",
+      "generateCount": "数量",
+      "customCount": "自定义",
+      "payloadDebug": "预览将发送的请求内容",
+      "payloadDebugShort": "请求预览",
+      "payloadDebugTitle": "请求内容预览",
+      "payloadDebugHint": "这里展示将发送给网关 / 供应商的请求内容，不是图片预览。API Key、Authorization、query secret 与 base64 / data URL 已脱敏或摘要；此预览只构建请求，不会提交生成。"
+    },
+    "aiVideo": {
+      "workflow": "由工作流决定",
+      "promptPlaceholder": "描述视频内容、镜头运动、动作节奏；输入 @ 可引用已连接图片",
+      "promptRequired": "请输入视频提示词",
+      "noVideoProvider": "请先在「设置 → 我的配置 → 视频生成」中添加可用的视频供应商。",
+      "noModel": "选择视频模型",
+      "duration": "时长",
+      "agnesDurationHint": "Agnes 按 24fps 转换为 8n+1 帧，最长约 18 秒。",
+      "agnesMode": "Agnes 模式",
+      "agnesModeMulti": "多参考",
+      "agnesModeKeyframes": "关键帧",
+      "aspectRatio": "宽高比",
+      "payloadDebug": "预览将发送的视频请求内容",
+      "resolution": "分辨率",
+      "referenceCount": "{{count}} 引用",
+      "multiframeTransitions": "{{count}} 段转场",
+      "multiframeHint": "3 张及以上需要为每两帧分别描述转场，不会复用总提示词。",
+      "multiframeSummary": "{{count}} 段·{{resolution}}",
+      "multiframeIncomplete": "请检查 {{count}} 段多帧转场：提示词不能留空，分段时长需要全部填写或全部交由即梦自动分配。",
+      "segmentDurations": "分段时长",
+      "segmentSeconds": "秒数",
+      "frameLabel": "图{{index}}",
+      "transitionPromptLabel": "图{{from}} 到图{{to}} 的转场提示词",
+      "transitionPromptPlaceholder": "描述图{{from}} 到图{{to}} 的动作、镜头与过渡"
+    },
+    "aiText": {
+      "promptPlaceholder": "输入这次任务的 prompt",
+      "noChatModel": "请先在设置中配置可用的 Chat 文本模型",
+      "modelNotReady": "当前 Chat 模型配置不可用",
+      "generated": "已生成文本结果",
+      "generatedStreaming": "已流式生成文本结果",
+      "generatedWithStreamingFallback": "已生成文本结果。流式输出当前仍使用完整响应兜底模式。",
+      "streamingFallback": "流式传输失败，已使用普通完整响应模式。",
+      "generateFailed": "文本生成失败",
+      "generate": "生成",
+      "outputTitle": "文本结果",
+      "legacyAgentNotice": "旧文本 Agent 自动化已退役；原内容和模型配置已保留，本节点可作为普通 AI 文本节点继续使用。",
+      "payloadDebug": "查看 payload",
+      "payloadDebugTitle": "Chat Payload",
+      "textInputCount": "文本输入 {{count}}",
+      "imageInputCount": "图片输入 {{count}}",
+      "expandToolbar": "展开功能区",
+      "collapseToolbar": "收起功能区",
+      "selectProvider": "选择 Provider",
+      "selectModel": "选择模型",
+      "noProviderModels": "当前 Provider 还没有可选模型",
+      "staleResult": "结果可能已过期"
+    },
+    "aiAudio": {
+      "promptPlaceholder": "输入要文生音频的文字；也可以连接文本节点作为输入",
+      "textRequired": "请输入要生成音频的文字，或连接一个文本节点",
+      "noModel": "请先在渠道中添加支持音频生成的模型",
+      "noVoice": "未同步音色",
+      "generated": "已生成音频结果",
+      "generateFailed": "音频生成失败",
+      "generate": "生成音频",
+      "outputTitle": "音频结果",
+      "textInputCount": "文本输入 {{count}}",
+      "staleResult": "输入已变化，结果可能已过期",
+      "payloadDebug": "预览将发送的音频请求内容",
+      "payloadDebugTitle": "音频 Payload 预览",
+      "payloadDebugHint": "这里展示当前音频渠道按声明组装的请求预览；密钥和内嵌素材会脱敏。",
+      "voice": "音色",
+      "unavailableModel": "当前音频模型已不可用，请在渠道中重新选择。已有素材与历史记录会保留。"
+    },
+    "audioNode": {
+      "waitingResult": "等待音频生成结果",
+      "generationFailed": "音频生成失败",
+      "empty": "点击或拖拽上传音频",
+      "generationElapsed": "生成耗时",
+      "ready": "可播放",
+      "replace": "替换音频"
+    },
+    "videoNode": {
+      "waitingResult": "等待视频生成结果",
+      "waitingResultDelayed": "已经等待 {{minutes}} 分钟了，还没有视频结果。继续等待中...",
+      "generationFailed": "视频生成失败",
+      "uploadFailed": "视频上传失败",
+      "empty": "点击或拖拽上传视频",
+      "uploading": "正在读取视频...",
+      "replace": "替换视频",
+      "generationElapsed": "生成耗时"
+    },
+    "panoramaViewer": {
+      "expand": "放大全景图",
+      "screenshot": "保存当前画面",
+      "quad": "生成四宫格场景图（前/右/后/左）",
+      "currentViewNodeTitle": "全景当前画面",
+      "quadNodeTitle": "全景四宫格场景图",
+      "reset": "复位视角",
+      "loading": "正在合成全景图...",
+      "loadFailed": "全景图加载失败",
+      "loadFailedDetail": "全景图加载失败，请重新生成或导入一张图片。",
+      "captureFailed": "当前全景画面捕获失败，请等待画面加载完成后重试。",
+      "deleteNode": "关闭全景图（删除节点）",
+      "closeExpanded": "关闭放大查看",
+      "expandedTitle": "全景图查看",
+      "expandedHint": "双击节点或点击放大按钮进入；拖动、滚轮和方向键可检查画面细节。",
+      "spherical": "720° 球体",
+      "cylindrical": "360° 环绕",
+      "controlsHint": "拖动 / 方向键浏览"
+    },
+    "upload": {
+      "uploadedAlt": "已上传图片",
+      "hint": "点击或拖拽上传图片、视频或音频",
+      "uploading": "正在上传素材…",
+      "uploadFailed": "素材上传失败"
+    },
+    "storyboardNode": {
+      "title": "分镜节点",
+      "frames": "分镜格",
+      "rows": "行数",
+      "cols": "列数",
+      "frameIndex": "第 {{index}} 格"
+    },
+    "storyboardGen": {
+      "rowsShort": "行",
+      "colsShort": "列",
+      "frameCount": "{{count}} 格",
+      "ratioModeOverall": "整体比",
+      "ratioModeCell": "单格比",
+      "cellAspectRatio": "单格比例",
+      "overallAspectRatio": "整体比例",
+      "requestAspectRatio": "请求比例",
+      "framePlaceholder": "分镜 {{index}} 描述",
+      "gridPreviewTitle": "网格预览"
+    },
+    "textAnnotation": {
+      "placeholder": "输入 Markdown 文本，取消选中后会渲染预览",
+      "empty": "空注释"
+    }
+  },
+  "viewer": {
+    "imageAlt": "图片",
+    "prev": "上一张",
+    "next": "下一张",
+    "reset": "重置视图"
+  },
+  "split": {
+    "title": "切割",
+    "rows": "行数",
+    "cols": "列数",
+    "preview": "预览",
+    "split": "切割"
+  },
+  "ai": {
+    "provider": "AI 提供商",
+    "model": "模型",
+    "prompt": "提示词",
+    "generating": "生成中...",
+    "success": "生成成功",
+    "error": "生成失败"
+  },
+  "portability": {
+    "project": {
+      "importAction": "导入项目",
+      "exportAction": "导出项目",
+      "inspecting": "正在检查项目包",
+      "exporting": "正在导出项目",
+      "importing": "正在导入项目",
+      "exportSuccess": "项目已导出",
+      "importSuccess": "项目已导入",
+      "webBundleTooLarge": "网页版项目包最大支持 512 MB；更大的项目请使用桌面版迁移。",
+      "importedSuffix": "（导入）",
+      "previewTitle": "导入项目预览",
+      "replaceConfirmTitle": "确认替换项目",
+      "replaceConfirmDescription": "将使用导入包替换“{{name}}”的全部画布内容。此操作不会覆盖其他项目。",
+      "replaceConfirmAction": "确认替换",
+      "projectName": "项目名",
+      "appVersion": "应用版本",
+      "schemaVersion": "格式版本",
+      "nodeCount": "节点数",
+      "assets": "资产",
+      "assetSummary": "{{count}} 项 · {{size}} MB",
+      "warnings": "导入警告",
+      "importMode": "导入方式",
+      "replaceTarget": "替换目标项目",
+      "modes": {
+        "new": "创建新项目",
+        "replace": "替换现有项目"
+      }
+    },
+    "settings": {
+      "nav": "设置备份",
+      "title": "应用设置备份与恢复",
+      "description": "这里只处理应用设置，不包含任何画布项目或项目媒体。导入前会逐项预览，并由你选择覆盖哪些类别。",
+      "projectTransferTitle": "项目文件导入/导出",
+      "projectTransferDescription": "包含单个项目的画布节点、连线和随项目打包的媒体；可新建项目，或在明确确认后替换一个现有项目。它不包含应用供应商设置和 API Key。",
+      "projectTransferLocation": "入口位于首页的“画布项目”区域，不在本页操作。",
+      "settingsBackupTitle": "应用设置备份/恢复",
+      "settingsBackupDescription": "包含界面与交互偏好、提示词、模型选择、供应商结构和图床设置。导入会按你勾选的类别覆盖当前对应设置。",
+      "settingsBackupExcludes": "不包含项目、画布节点、连线和项目媒体；凭据默认排除。",
+      "exportTitle": "导出设置",
+      "exportDescription": "默认不包含 API Key、令牌、密码、Dreamina 会话和本机绝对路径。",
+      "exportAction": "导出设置",
+      "exportSuccess": "设置已导出",
+      "importTitle": "导入设置",
+      "importDescription": "先预览每个设置类别的变化，再选择要覆盖的内容；不会导入或替换项目。",
+      "importAction": "选择设置文件",
+      "importSuccess": "所选设置已导入",
+      "fileTooLarge": "设置文件不能超过 16 MB。",
+      "previewTitle": "设置覆盖预览",
+      "applySelected": "应用所选类别",
+      "appVersion": "应用版本",
+      "schemaVersion": "格式版本",
+      "noChanges": "无变化",
+      "toggleCategory": "包含{{category}}",
+      "before": "导入前",
+      "after": "导入后",
+      "categories": {
+        "general": "通用与交互",
+        "appearance": "外观",
+        "prompts": "提示词与文本 Agent",
+        "models": "模型与音频参数",
+        "providers": "自定义供应商",
+        "imageHosting": "图床设置"
+      },
+      "status": {
+        "add": "新增",
+        "update": "更新",
+        "unchanged": "无变化",
+        "conflict": "敏感覆盖"
+      }
+    }
+  },
+  "mainHome": {
+    "canvasProjects": "画布项目",
+    "promptLibrary": "提示词库",
+    "views": "工作区视图",
+    "canvasProjectsHint": "管理本地画布工程",
+    "promptLibraryHint": "浏览社区提示词、收藏灵感并应用到画布"
+  },
+  "project": {
+    "title": "画布项目",
+    "newProject": "新建项目",
+    "newProjectTitle": "新建项目",
+    "open": "打开项目",
+    "save": "保存项目",
+    "name": "项目名称",
+    "namePlaceholder": "请输入项目名称",
+    "rename": "重命名",
+    "renameTitle": "重命名项目",
+    "delete": "删除项目",
+    "deleteConfirmTitle": "删除这个项目？",
+    "deleteConfirmDescription": "“{{name}}”及其中的画布内容将被永久删除，此操作无法撤销。",
+    "opening": "正在打开项目",
+    "created": "创建时间",
+    "modified": "修改时间",
+    "updatedAt": "更新时间",
+    "sortBy": "排序字段",
+    "sortDirection": "排序顺序",
+    "sortByName": "按名称",
+    "sortByCreatedAt": "按创建日期",
+    "sortByUpdatedAt": "按修改日期",
+    "sortAsc": "升序",
+    "sortDesc": "降序",
+    "nodes": "节点数",
+    "noProjects": "暂无项目",
+    "empty": "暂无项目",
+    "emptyHint": "点击上方按钮创建新项目",
+    "webStorageFallback": "浏览器持久化存储不可用，项目暂时只保存在当前页面会话中。关闭或刷新页面前，请保留重要内容。"
+  },
+  "promptLibrary": {
+    "title": "提示词中心",
+    "description": "自动拉取社区开源提示词并保留本地精选兜底，按标题、标签、分类和来源快速查找灵感；打开详情后可收藏或应用到画布。",
+    "builtInBadge": "本地精选兜底",
+    "liveBadge": "社区实时更新",
+    "resultCount": "显示 {{count}} / {{total}} 条，社区 {{remote}} 条",
+    "searchPlaceholder": "搜索标题或提示词正文",
+    "allPrompts": "全部提示词",
+    "myFavorites": "我的收藏 {{count}}",
+    "favorite": "收藏",
+    "removeFavorite": "取消收藏",
+    "refresh": "刷新",
+    "refreshing": "刷新中",
+    "lastUpdated": "更新于 {{time}}",
+    "updating": "正在同步社区源",
+    "partialOffline": "部分社区源暂不可用",
+    "clearFilters": "清除筛选",
+    "categoryFilter": "分类",
+    "sourceFilter": "来源",
+    "tagFilter": "标签",
+    "emptyTitle": "没有匹配的提示词",
+    "emptyHint": "尝试减少筛选条件或更换搜索关键词。",
+    "emptyFavoriteTitle": "还没有收藏的提示词",
+    "emptyFavoriteHint": "打开任意提示词详情或点击卡片右上角爱心，就能把它加入我的收藏。",
+    "loadMore": "继续加载 {{visible}} / {{total}}",
+    "endOfList": "已显示全部 {{total}} 条",
+    "applyToCanvas": "应用到画布",
+    "detail": {
+      "fullPrompt": "完整提示词",
+      "preview": "来源预览",
+      "updatedAt": "更新：{{date}}"
+    },
+    "applyDialog": {
+      "title": "应用到画布",
+      "prompt": "当前提示词",
+      "existingProject": "已有画布",
+      "newProject": "新建画布",
+      "noProjects": "暂无可选画布项目，请新建一个项目。",
+      "newProjectName": "新项目名称",
+      "newProjectPlaceholder": "输入画布项目名称",
+      "nodeCount": "{{count}} 个节点",
+      "confirm": "创建 AI 节点",
+      "applying": "应用中...",
+      "error": "应用失败，请稍后重试。"
+    },
+    "categories": {
+      "scene": "场景",
+      "character": "角色",
+      "camera": "镜头",
+      "product": "产品",
+      "sequence": "连续动作"
+    },
+    "sources": {
+      "cinematic": "电影感",
+      "director": "导演台",
+      "storyboard": "分镜",
+      "commercial": "商业视觉"
+    },
+    "tags": {
+      "cinematic": "电影感",
+      "character": "角色",
+      "composition": "构图",
+      "detail": "细节",
+      "environment": "环境",
+      "interior": "室内",
+      "lighting": "光影",
+      "motion": "动作",
+      "night": "夜景",
+      "portrait": "肖像",
+      "product": "产品",
+      "storyboard": "分镜",
+      "wide": "广角"
+    },
+    "entries": {
+      "neonAlley": {
+        "title": "霓虹巷道对峙",
+        "excerpt": "雨夜窄巷里的两人对峙，霓虹反光、低机位和强烈明暗对比。",
+        "prompt": "雨夜的狭窄城市巷道，两名角色在远近两个景深层次上对峙，湿润地面反射青蓝色和玫红色霓虹。低机位广角镜头，前景有虚化的管线和墙面纹理，中景角色轮廓被背光勾边，远处有微弱烟雾和城市招牌。画面强调紧张的电影感构图、清晰的空间纵深、真实材质、细节丰富但不杂乱。"
+      },
+      "characterPortrait": {
+        "title": "角色连续性肖像",
+        "excerpt": "适合角色参考：正面半身、清晰服饰材质和可复用身份特征。",
+        "prompt": "一名可复用的影视角色半身肖像，面部五官清晰，眼神稳定，服饰层次和材质明确，发型、配饰、轮廓具有高辨识度。柔和主光从左前方照射，轻微轮廓光分离背景，背景简洁但保留真实摄影质感。保持角色身份特征一致，避免夸张变形，适合作为后续分镜和多角度生成的角色参考。"
+      },
+      "wideEstablishing": {
+        "title": "广角环境建立镜头",
+        "excerpt": "用于开场或转场的空间建立：远景、主体比例和动线清楚。",
+        "prompt": "一张用于分镜开场的广角环境建立镜头，展示完整场景尺度、主要建筑或地形边界、人物在空间中的小比例位置，以及清晰的行动路径。镜头略高于视线，构图有前景、中景、远景三层，光线自然，画面可直接作为后续镜头调度和导演台摆位参考。"
+      },
+      "productHero": {
+        "title": "产品英雄静物",
+        "excerpt": "单一产品居中展示，材质、边缘高光和背景层次可控。",
+        "prompt": "商业广告风格的产品英雄静物，一件核心产品置于画面中心偏下位置，边缘高光清晰，材质细节真实，背景使用低调的几何台面和柔和渐变光。主光塑造产品形体，辅光保留阴影层次，画面干净、专业、可用于海报或电商主视觉，不添加多余文字和标志。"
+      },
+      "actionBeat": {
+        "title": "动作分镜关键拍",
+        "excerpt": "强调动作方向、速度线索和角色前后关系，适合连续分镜扩展。",
+        "prompt": "一张动作分镜关键拍，角色从画面左下向右上快速移动，身体姿态有明确发力方向，衣物和环境细节产生轻微运动拖影。前景障碍物增强速度感，中景角色动作清楚，背景保留可识别空间线索。画面需要有强烈构图方向、可继续拆成连续分镜的动作逻辑，以及真实电影镜头质感。"
+      },
+      "interiorMorning": {
+        "title": "室内清晨氛围",
+        "excerpt": "窗光、灰尘微粒和安静室内陈设，适合情绪型场景。",
+        "prompt": "清晨室内场景，窗外柔和日光斜射进房间，空气中有微弱尘埃颗粒，家具陈设简洁真实，墙面、织物、木质表面都有细腻材质。画面安静、克制、带有生活痕迹，适合人物独处或对话前的情绪铺垫。构图留出角色活动空间，不要过度装饰。"
+      }
+    }
+  },
+  "settings": {
+    "externalAgents": "外部 Agent 接入",
+    "externalAgentsDescription": "让外部 Codex 或 Claude Code 通过受限 MCP 工具接管当前画布。所有工具调用仍需在应用中手动确认。",
+    "title": "设置",
+    "providers": "密钥",
+    "providersDesc": "配置 AI 服务商的 API 密钥",
+    "myConfigurations": "我的配置",
+    "agnes": {
+      "description": "独立管理 Agnes Key，用于 Agnes 图片、视频和对话模型。保存只会存储密钥；验证会另外发起一次免费的模型列表请求。",
+      "keyLabel": "Agnes Key",
+      "keyPlaceholder": "输入 Agnes API Key",
+      "save": "保存",
+      "saved": "已保存 Agnes Key（未验证）",
+      "verify": "验证 Key",
+      "verifying": "验证中...",
+      "verifySuccess": "Key 验证成功，Agnes 返回了 {{count}} 个模型。",
+      "verifyFailed": "Key 验证失败。",
+      "verifyErrors": {
+        "authentication": "Agnes Key 未填写、无效或已过期。",
+        "authorization": "Agnes 账号或当前套餐无权访问模型列表。",
+        "rate-limit": "Agnes 正在限流，请稍后再验证。",
+        "network": "模型列表请求失败。请检查当前系统/直连/自定义代理路线、代理地址、DNS、TLS 和网络连接。",
+        "response-shape": "Agnes 已成功响应，但返回的模型列表格式无法识别。"
+      },
+      "chatNote": "Agnes 2.5 Flash 是当前主要的内置对话选项；Agnes 2.0 和 1.5 仍保留给历史工程使用。",
+      "docs": {
+        "chat25": "当前多模态对话模型，支持流式、工具调用和 thinking。",
+        "chatLegacy": "为历史工程保留的多模态对话模型。",
+        "image21": "当前图片模型，使用 1K-4K 档位和独立比例。",
+        "image20": "为兼容保留的旧版图片与多参考模型。",
+        "video20": "支持文生、图生、多参考和关键帧模式的视频生成模型。"
+      }
+    },
+    "dreamina": {
+      "title": "Dreamina 即梦",
+      "description": "使用本机 Dreamina CLI 的 OAuth 登录态，无需在应用中保存 API Key。账号、积分与 session 分开检测，单项故障不会掩盖其他可用能力。",
+      "runtime": {
+        "title": "运行状态",
+        "subtitle": "检测只读取本机 CLI 与账号状态，不会提交生成任务或消耗积分。",
+        "cli": "CLI",
+        "account": "账号",
+        "credits": "积分",
+        "session": "Session",
+        "path": "二进制路径：",
+        "refresh": "重新检测",
+        "desktopOnlyTitle": "Dreamina CLI 仅在桌面版可用",
+        "desktopOnlyDescription": "Web 版无法访问本机 CLI 与 OAuth 登录态。请在 Storyboard Copilot 桌面应用中管理即梦账号、积分和 session。"
+      },
+      "status": {
+        "checking": "检测中...",
+        "installed": "已安装",
+        "notInstalled": "未安装",
+        "loggedIn": "已登录",
+        "loggedOut": "未登录",
+        "unknown": "状态未知",
+        "unavailable": "暂不可用",
+        "vip": "账号等级：{{level}}"
+      },
+      "oauth": {
+        "title": "OAuth 设备授权",
+        "description": "应用会向 CLI 请求一次设备码。打开授权页并输入用户码后，回到这里检查结果。设备码只保存在当前页面内存中。",
+        "start": "开始授权",
+        "starting": "正在请求...",
+        "startFailed": "无法启动 OAuth 授权",
+        "userCode": "用户码",
+        "copyCode": "复制用户码",
+        "expires": "授权材料约 {{seconds}} 秒后过期。",
+        "openVerification": "打开授权页",
+        "check": "检查授权",
+        "checking": "等待授权...",
+        "checkFailed": "无法检查授权结果",
+        "pending": "尚未完成授权。完成网页操作后再次检查。",
+        "retryHint": "请重新开始授权，或运行一次状态检测查看具体原因。"
+      },
+      "sessions": {
+        "title": "默认生成 Session",
+        "description": "图片和视频任务都会提交到这里。Session 列表不可用时仍可安全使用默认 session 0。",
+        "label": "提交到",
+        "refresh": "刷新 session 列表",
+        "defaultName": "默认对话",
+        "current": "Session {{id}}",
+        "available": "列表可用",
+        "degraded": "使用默认回退",
+        "unavailable": "Session 列表暂不可用。账号登录可能仍然正常。",
+        "selectedMissing": "当前选择的 session 不在最新列表中，请刷新或切回默认 session 0。",
+        "missingOption": "Session {{id}}（当前不可用）",
+        "defaultOption": "{{name}} · {{id}}（默认）",
+        "option": "{{name}} · {{id}}",
+        "useDefault": "切回 session 0"
+      },
+      "network": {
+        "run": "运行网络体检",
+        "title": "网络体检结果",
+        "commandFailed": "诊断命令调用失败"
+      },
+      "install": {
+        "title": "安装 Dreamina CLI",
+        "description": "未检测到可执行文件。可使用官方安装脚本，或前往官方页面下载适合当前系统的版本。",
+        "copy": "复制安装命令",
+        "officialPage": "打开 Dreamina CLI 官方页"
+      }
+    },
+    "providerGuideText": "不同供应商在模型能力、队列速度和稳定性上可能有差异。建议按当前任务场景切换供应商，并优先使用对应官方文档中的推荐参数。",
+    "imageProviderConfig": {
+      "preset": "图片模型预设配置",
+      "fullCustom": "图片模型全自定义配置"
+    },
+    "comfyui": {
+      "description": "选用常见工作流模板，或导入自己的 API 格式工作流；本机和云端服务都可以连接。",
+      "newConnection": "新建连接",
+      "savedConnections": "已有 ComfyUI 连接",
+      "edit": "编辑",
+      "setupDescription": "先选工作流，再填写服务地址和模型文件；高级节点映射按需展开。",
+      "connectionTitle": "工作流与连接",
+      "connectionDescription": "选模板后填写地址。模板只用 ComfyUI 内置节点；自定义工作流可导入图片或视频流程。",
+      "chooseWorkflow": "选择工作流",
+      "templates": {
+        "text-to-image": {
+          "title": "基础文生图",
+          "description": "提示词、尺寸和种子自动写入工作流。"
+        },
+        "image-to-image": {
+          "title": "参考图重绘",
+          "description": "上传一张参考图，再按提示词重新生成。"
+        },
+        "minimax-h3-local": {
+          "title": "MiniMax H3 本地视频",
+          "description": "导入已在服务器跑通的 H3 API 工作流，自动映射时长与画幅。"
+        },
+        "custom": {
+          "title": "自定义工作流",
+          "description": "导入 API 格式 JSON，可选择图片或视频输出。"
+        }
+      },
+      "h3LocalHelp": "先在 ComfyUI 安装 H3 本地模型及节点，并确认工作流可生成视频，再导入 API JSON。需包含 MiniMaxH3ImageToVideo 或 MiniMaxH3ReferenceToVideo 和视频保存节点。5–15 秒按 24fps 对齐；无需 MiniMax API Key。此入口不支持 Comfy Partner 计费节点，请使用官方直连渠道。",
+      "h3WorkflowRequired": "请导入包含本地 MiniMax H3 节点的 API 工作流；Comfy Partner/API 节点不适用于此入口。",
+      "durations": "可选时长（秒；需要 duration 绑定）",
+      "ratios": "可选比例（需要 aspectRatio 绑定）",
+      "videoBindingsHelp": "通用视频只有配置对应绑定的选项才会生效；未绑定则保留工作流值。本地 H3 自动使用 5–15 秒、768P 和预设画幅。参考图按绑定数组顺序替换服务器图片，不支持从画布上传视频或音频。",
+      "checkpoint": "模型文件名",
+      "loadCheckpoints": "读取服务器模型",
+      "checkpointHelp": "选择服务器返回的模型文件，或按 ComfyUI 中的文件名手动填写。",
+      "checkpointRequired": "请先选择或填写模型文件名。",
+      "noCheckpoints": "服务器没有返回可用模型；可以手动填写模型文件名。",
+      "advanced": "高级：工作流 JSON、节点映射与请求参数",
+      "displayTitle": "画布中如何显示",
+      "displayDescription": "给这条工作流起一个容易辨认的名字，之后可从画布模型列表中选择。",
+      "canvasName": "工作流名称",
+      "steps": {
+        "connection": "工作流与连接",
+        "capabilities": "画布显示",
+        "review": "检查并保存"
+      }
+    },
+    "customProviders": {
+      "assistant": {
+        "open": "让 AI 配置",
+        "title": "AI 图片供应商配置助手",
+        "securityTitle": "只分析公开文档",
+        "securityDescription": "应用只发送固定 schema 指令和你粘贴的公开文档；现有 API Key、配置 Header 和图片 base64 不会发送。返回 JSON 会再次清除敏感字段，并先进入可编辑草稿。",
+        "model": "文本模型",
+        "selectModel": "选择已配置的文本模型",
+        "noUsableModel": "没有可用的文本模型",
+        "noUsableModelHelp": "请先在文本对话配置中添加可用模型；你仍可复制外部提示词，并把外部 AI 返回的 JSON 粘贴到下方。",
+        "documentation": "供应商公开文档 / cURL",
+        "documentationPlaceholder": "粘贴 endpoint、method、请求字段、图生图图片字段、比例映射、轮询和响应示例。请不要粘贴真实密钥。",
+        "generate": "生成配置草稿",
+        "generating": "分析中...",
+        "jsonDraft": "可编辑 JSON 草稿 / 外部 AI 结果",
+        "jsonPlaceholder": "AI 结果会显示在这里；也可以直接粘贴外部 AI 返回的 JSON。",
+        "applyJson": "应用到配置页",
+        "appliedNotice": "已应用到配置页；保存前请检查 endpoint、model、图片字段、比例映射和响应路径。",
+        "copyExternalPrompt": "复制外部 AI 提示词",
+        "promptCopied": "提示词已复制",
+        "fallbackTitle": "改用外部 AI 生成配置",
+        "fallbackDescription": "复制提示词到任意 AI，并粘贴供应商公开文档。将返回的 JSON 放到这里校验后继续。"
+      },
+      "workbench": {
+        "chooseTitle": "选择创建方式",
+        "chooseDescription": "选择 AI 辅助或手动 HTTP 契约；ComfyUI 请使用设置左侧的独立入口。",
+        "aiRouteTitle": "让 AI 生成配置",
+        "aiRouteDescription": "粘贴供应商公开文档，由已配置的文本模型生成可编辑草稿。",
+        "manualRouteTitle": "手动搭建配置",
+        "manualRouteDescription": "按连接、请求、图片、响应、能力逐步组合完整 HTTP 契约；可让文生图和图生图使用同一端点或不同字段。",
+        "comfyRouteTitle": "连接 ComfyUI",
+        "comfyRouteDescription": "导入 API 工作流，连接本地或云端 ComfyUI；参考图上传、任务轮询和结果恢复由应用处理。",
+        "title": "全自定义图片模型工作台",
+        "description": "每一步只处理一类问题；最后统一检查、测试并保存。",
+        "comfyTitle": "ComfyUI API 工作流",
+        "comfyDescription": "请在 ComfyUI 开启 Dev Mode 后使用“Save (API Format)”导出工作流。可选填写节点绑定；留空时应用会从常见节点自动推断。",
+        "comfyOutputImage": "图片输出",
+        "comfyOutputVideo": "视频输出",
+        "comfyTest": "只读测试连接",
+        "comfyTestNotice": "连接测试只查询 ComfyUI 状态，不提交生成任务。",
+        "comfyReviewDescription": "核对工作流输出类型和请求预览；连接测试只读，确认后保存。",
+        "aiDraftNotice": "AI 已生成草稿，请逐步检查端点、字段、图片编码、比例映射和响应路径。",
+        "backToChoice": "重新选择创建方式",
+        "previous": "上一步",
+        "next": "下一步",
+        "test": "试生成（可能计费）",
+        "testing": "测试中...",
+        "testPassed": "请求成功，已找到可用图片结果。",
+        "testCostNotice": "试生成会向服务商提交真实生图请求，可能产生费用。",
+        "requestPreviewTitle": "实际请求预览",
+        "requestPreviewHelp": "使用示例提示词和示例图片计算最终请求；密钥与图片内容已脱敏，预览不会发送请求。",
+        "previewText": "文生图",
+        "previewImage": "图生图",
+        "comfyPreview": "工作流提交",
+        "save": "保存配置",
+        "saved": "配置已保存到“我的配置”。",
+        "steps": {
+          "connection": "连接",
+          "request": "生成请求",
+          "images": "图片与几何",
+          "response": "响应与轮询",
+          "capabilities": "模型与能力",
+          "review": "检查与保存"
+        },
+        "stepTitles": {
+          "connection": "连接与鉴权",
+          "request": "文生图请求",
+          "images": "图生图与几何映射",
+          "response": "结果提取与异步轮询",
+          "capabilities": "模型和界面能力",
+          "review": "检查、测试、保存"
+        },
+        "stepDescriptions": {
+          "connection": "设置根地址和鉴权。API Key 可放在 Bearer、自定义 Header 或 Query 参数中。",
+          "request": "定义 endpoint、HTTP 方法、编码方式和任意嵌套请求体模板。",
+          "images": "按需启用独立图生图请求，并声明图片字段形状、编码和比例/分辨率映射。",
+          "response": "列出同步图片路径；异步接口可配置任务 ID、状态字段和轮询地址。",
+          "capabilities": "声明对用户可见的模型、比例、分辨率、版本和说明。",
+          "review": "先检查声明式契约，可选测试真实请求，确认后保存。"
+        },
+        "fields": {
+          "label": "配置名称",
+          "baseUrl": "API 根地址",
+          "apiKey": "API Key",
+          "authMode": "鉴权方式",
+          "authName": "Header / Query 字段名",
+          "authPrefix": "密钥前缀（可选）",
+          "extraHeaders": "额外 Headers JSON",
+          "queryParams": "固定 Query 参数 JSON",
+          "endpointPath": "文生图 endpoint",
+          "method": "HTTP 方法",
+          "bodyMode": "请求编码",
+          "bodyTemplate": "请求体模板 JSON",
+          "defaultParams": "默认请求参数 JSON",
+          "enableImageToImage": "图生图使用独立请求配置",
+          "imageEndpointPath": "图生图 endpoint",
+          "imageFieldName": "图片字段名 / 路径",
+          "imageFieldMode": "多图字段形状",
+          "imageEncoding": "图片编码",
+          "imageBodyTemplate": "图生图请求体模板 JSON",
+          "supportedRatios": "界面可选比例",
+          "supportedResolutions": "界面可选分辨率",
+          "ratioMappings": "比例与分辨率映射 JSON",
+          "responseImagePaths": "文生图响应图片路径",
+          "imageResponsePaths": "图生图响应图片路径",
+          "enableAsync": "提交后需要轮询任务结果",
+          "taskIdPath": "任务 ID 路径",
+          "resultEndpointPath": "轮询 endpoint 模板",
+          "resultMethod": "轮询方法",
+          "statusPath": "状态路径",
+          "successValues": "成功状态",
+          "pendingValues": "进行中状态",
+          "failedValues": "失败状态",
+          "errorPath": "错误信息路径",
+          "imagePath": "轮询结果图片路径（可选）",
+          "intervalMs": "轮询间隔（毫秒）",
+          "timeoutMs": "轮询超时（毫秒）",
+          "pollingRequestBody": "轮询 POST 请求体 JSON",
+          "models": "模型列表",
+          "modelListEndpointPath": "模型列表 endpoint（可选）",
+          "supportedModelVersions": "模型版本 / 变体（可选）",
+          "note": "使用说明（可选）",
+          "comfyWorkflow": "ComfyUI API 工作流 JSON",
+          "comfyBindings": "ComfyUI 节点绑定 JSON",
+          "comfyOutputs": "输出节点 ID JSON 数组",
+          "comfyOutputType": "工作流输出类型",
+          "comfyImportFile": "导入 API 工作流文件"
+        },
+        "authModes": {
+          "bearer": "Authorization: Bearer",
+          "header": "自定义 Header",
+          "query": "Query 参数",
+          "none": "无需鉴权"
+        },
+        "help": {
+          "extraHeaders": "例如 {\"Referer\":\"https://example.com\",\"X-Version\":\"2026-01\"}。",
+          "queryParams": "所有提交、轮询和模型列表请求都会附带这些固定参数。",
+          "bodyTemplate": "可使用 {{model}}、{{prompt}}、{{size}}、{{aspectRatio}} 和 {{extra.foo}}。",
+          "defaultParams": "作为 {{extra.foo}} 的数据源，也会保留给兼容请求层。",
+          "imageBodyTemplate": "图片通过下方图片字段注入，模板不需要重复粘贴 base64。",
+          "ratioMappings": "例如 {\"16:9\":{\"size\":\"3840x2160\",\"fields\":{\"input.ratio\":\"wide\"}}}。",
+          "pollingRequestBody": "轮询接口需要 POST 请求体时，可在字符串值中使用 {taskId}。",
+          "comfyWorkflow": "只接受 API Format 工作流，不接受画布 nodes/links 文件。不要把图片或模型文件内嵌进 JSON。",
+          "comfyBindings": "例如 {\"prompt\":{\"nodeId\":\"6\",\"input\":\"text\"},\"images\":[{\"nodeId\":\"10\",\"input\":\"image\"}]}。",
+          "comfyOutputs": "例如 [\"9\"]；留空数组时会从 SaveImage/SaveVideo 节点推断。"
+        },
+        "errors": {
+          "comfyOutputs": "ComfyUI 输出节点必须是非空字符串数组。",
+          "comfyFileTooLarge": "ComfyUI 工作流文件超过 8 MiB，请移除内嵌媒体后再导入。"
+        },
+        "review": {
+          "label": "配置",
+          "baseUrl": "根地址",
+          "models": "模型数量",
+          "requestVariants": "请求能力"
+        }
+      },
+      "contract": {
+        "title": "高级声明式图片请求契约 JSON",
+        "subtitle": "文生图 / 图生图分流、模板、图片字段、比例映射、轮询与响应路径",
+        "editorLabel": "声明式图片请求契约 JSON 编辑器",
+        "validationTitle": "请修正以下字段",
+        "securityHint": "仅允许 JSON 和受限模板变量；不执行脚本、函数或插件代码。",
+        "apply": "校验并应用 JSON",
+        "aiDraftNotice": "此契约由 AI 生成，已经过 schema 与敏感字段校验；保存前仍需人工核对。",
+        "sections": {
+          "basicRequest": {
+            "title": "基础请求",
+            "description": "endpoint、method、JSON / multipart / form"
+          },
+          "templates": {
+            "title": "字段与模板",
+            "description": "model、prompt、size 与安全变量"
+          },
+          "imageFields": {
+            "title": "图片字段",
+            "description": "显式 single / array / repeat 与编码"
+          },
+          "ratioMappings": {
+            "title": "比例映射",
+            "description": "任意嵌套路径、ratio 或 size 映射"
+          },
+          "asyncResponse": {
+            "title": "异步与响应",
+            "description": "taskId、轮询状态、多图片路径和错误"
+          }
+        }
+      }
+    },
+    "customProviderHelp": {
+      "title": "不知道怎么配？",
+      "step1": "点左侧「复制教程提示词」，粘贴到你常用的 AI 助手。",
+      "step2": "把你要接入的服务商 API 文档 / curl 示例发给 AI，让它按格式输出一段 JSON。",
+      "step3": "把 AI 返回的 JSON 贴到「一键导入 JSON」框里，点导入 → 表单自动填好 → 再填 API Key 保存。",
+      "step4": "如果接口需要签名、multipart/form-data、x-www-form-urlencoded 或任务轮询，让 AI 在 note 里明确标出来，优先走可直连表单模式、代理或后续专用适配。"
+    },
+    "doNotShowAgain": "不再显示",
+    "appearance": "外观",
+    "appearanceDesc": "自定义应用外观",
+    "about": "关于",
+    "aboutDesc": "开源项目信息与更新设置",
+    "general": "通用",
+    "generalDesc": "分镜生成、提示词生成和下载路径",
+    "keybindings": "键位设置",
+    "keybindingsDesc": "配置鼠标操作、画布平移和 WASD 移动习惯",
+    "imageHosting": {
+      "title": "自定义图床",
+      "desc": "接入你自己的图片上传接口。默认关闭；上传参考图前会单独确认。",
+      "uploadUrl": "上传地址（POST）",
+      "uploadUrlPlaceholder": "填写服务提供的完整上传 URL",
+      "uploadHelp": "使用 multipart/form-data 上传图片，不会自动拼接路径或登录账号。",
+      "fileField": "图片文件字段",
+      "responseUrlPath": "返回图片 URL 的字段",
+      "responseHelp": "例如返回 {\"data\":{\"url\":\"https://…\"}}，填写 data.url。数组可填写 data.images[0].url。",
+      "headers": "请求头与凭据（可选）",
+      "addHeader": "添加请求头",
+      "headerName": "名称",
+      "headerValue": "值 / 凭据",
+      "removeHeader": "删除请求头",
+      "headersHelp": "按服务文档填写，例如 Authorization → Bearer 你的令牌。请求头的值保存在凭据保险库；无需填写 Content-Type。",
+      "enable": "启用我配置的上传接口",
+      "enableDesc": "保存配置不会上传图片。只有在参考图操作中明确确认后，才会把图片发送到此地址。",
+      "previousEndpoint": "以前的接口：",
+      "migration": {
+        "retired-provider": "原内置图床已停用。旧素材仍保留；如需上传，请填写自己的接口后启用。",
+        "custom-endpoint": "旧自定义地址已保留为关闭的草稿。请核对完整上传地址、字段及凭据，再明确启用。旧账号密码不会自动登录。",
+        "imported": "导入的图床配置保持关闭。请核对地址并补齐本机凭据后，再明确启用。"
+      },
+      "errors": {
+        "uploadUrl": "请填写完整的 HTTP(S) 上传地址，不要包含账号密码或 # 片段。",
+        "fileField": "请填写有效的图片文件字段名。",
+        "responsePath": "请填写返回 URL 的 JSON 字段路径，例如 data.url 或 data.images[0].url。",
+        "headers": "请求头名称或值无效；Content-Type、Content-Length 和 Host 由上传器处理。",
+        "duplicateHeader": "请求头名称不能重复。",
+        "disabled": "请先在设置中配置并明确启用自定义图床。",
+        "saveFailed": "保存图床配置失败。"
+      }
+    },
+    "canvasInteraction": {
+      "title": "画布操作习惯",
+      "desc": "为左右中键分别设置单击、双击和拖动；选择适合自己的操作习惯。",
+      "leftDrag": "左键拖动空白处",
+      "leftDragOptions": {
+        "select": "框选",
+        "pan": "平移画布"
+      },
+      "wheel": "鼠标滚轮",
+      "wheelOptions": {
+        "auto": "自动识别",
+        "zoom": "缩放",
+        "pan": "平移"
+      },
+      "wheelAutoHelp": "自动识别：触控板滚动平移，鼠标滚轮缩放。",
+      "gesturesTitle": "始终可用的快捷操作",
+      "gestures": {
+        "panButtons": "平移和框选使用上方设置的鼠标按键",
+        "spacePan": "按住空格 + 左键拖动：临时平移画布",
+        "trackpad": "自动识别时，触控板双指滚动平移；捏合缩放",
+        "modifierZoom": "⌘/Ctrl + 滚轮：缩放",
+        "shiftSelect": "框选时按住 Shift：追加选择；Shift + 左拖空白：临时框选",
+        "contextMenu": "菜单使用上方设置的单击或双击操作",
+        "addNode": "快速添加使用上方设置的单击或双击操作",
+        "tools": "V：选择工具；H：抓手工具"
+      },
+      "wasdPan": "开启 WASD 移动画布",
+      "wasdPanDesc": "画布获得焦点且不在输入框内时，W/A/S/D 平移视图。",
+      "wasdSensitivity": "WASD 平移灵敏度",
+      "wasdSensitivityValue": "灵敏度 {{value}}",
+      "preset": "操作预设",
+      "presetHelp": "更改下方任一操作后显示为自定义；所有修改在保存设置后生效。",
+      "presets": {
+        "default": "推荐：左拖平移 · 右拖框选",
+        "traditional": "传统：左拖框选 · 中拖平移",
+        "custom": "自定义"
+      },
+      "scope": "左键自定义只作用于画布空白处，节点的选择、双击编辑和拖动保持正常。右键和中键也可在节点上使用；输入框、按钮和内嵌编辑器不受影响。",
+      "button": "鼠标按键",
+      "buttons": {
+        "left": "左键",
+        "middle": "中键",
+        "right": "右键"
+      },
+      "events": {
+        "click": "单击",
+        "doubleClick": "双击",
+        "drag": "按住拖动"
+      },
+      "slots": {
+        "leftClick": "左键单击",
+        "leftDoubleClick": "左键双击",
+        "leftDrag": "左键拖动",
+        "middleClick": "中键单击",
+        "middleDoubleClick": "中键双击",
+        "middleDrag": "中键拖动",
+        "rightClick": "右键单击",
+        "rightDoubleClick": "右键双击",
+        "rightDrag": "右键拖动"
+      },
+      "actions": {
+        "selectNode": "选择 / 清空选择",
+        "nodeMenu": "打开菜单",
+        "quickCreate": "快速添加节点",
+        "fitView": "适合屏幕",
+        "none": "不执行操作",
+        "panCanvas": "平移画布",
+        "selectionBox": "框选节点"
+      }
+    },
+    "promptManagement": {
+      "title": "提示词管理",
+      "desc": "管理内置功能提示词的默认语言和自定义覆盖。",
+      "globalLanguage": "全局默认语言",
+      "templateLanguage": "当前语言",
+      "inheritGlobal": "继承全局",
+      "languageInherit": "继承全局（{{language}}）",
+      "languages": {
+        "zh": "中文",
+        "en": "英文"
+      },
+      "customized": "已自定义",
+      "editPrompt": "修改提示词",
+      "editorTitle": "修改提示词 · {{name}}",
+      "restoreDefault": "恢复默认",
+      "saveAndClose": "保存并关闭",
+      "dynamicFields": "动态字段 / 占位符",
+      "noPlaceholders": "此提示词没有可替换占位符，但生成时仍可能拼接参考图或用户输入。",
+      "editableTemplate": "可编辑模板",
+      "defaultTemplatePreview": "当前语言默认模板",
+      "scopes": {
+        "canvasPanel": "画布面板",
+        "multiFunction": "多功能",
+        "camera": "摄像机",
+        "panorama": "全景",
+        "directorStudio": "导演台",
+        "storyboard": "分镜",
+        "tool": "工具处理"
+      },
+      "dynamicNotes": {
+        "none": "无动态字段。",
+        "multiAngle": "滑杆、镜头方向、景别、保持一致约束和用户附加提示词会在生成时注入。",
+        "lighting": "光位、亮度、边缘光、色彩、智能描述和保持一致约束会在生成时注入。",
+        "referenceImage": "生成时会随当前节点或工具引用图一起发送，模板本身不需要写入图片 URL。",
+        "cameraControl": "相机机身、镜头、焦距和光圈会根据面板选择替换到占位符中。",
+        "panorama": "投影类型、通用全景约束、参考图和用户输入会在全景生成流程中组合。",
+        "directorStudioLayout": "模式说明、参考图、元素摆位、场景参考和用户原始提示词由导演台状态动态生成。",
+        "directorStudioScreenshotHandoff": "截图作为第一张连接图，后续连接图作为身份、材质或道具参考。",
+        "directorStudioPanoramaImport": "导入图片名称会作为动态上下文；此模板描述导演台环境球/环绕背景用途，全景生成流程会继续拼接 2:1/4:1、无文字、无边框、无接缝等几何约束。",
+        "storyboardGrid": "行列数、格数、风格一致、禁用文字和每格描述由分镜节点动态生成。",
+        "inpaint": "目标内容来自工具面板输入，蒙版图作为请求参数随生成一起发送。",
+        "matting": "目标主体来自工具面板输入；没有蒙版时使用主要前景主体。"
+      }
+    },
+    "promptPresets": {
+      "title": "提示词预设",
+      "desc": "保存可复用的自定义提示词正文，供后续画布工具接入。",
+      "addTitle": "新增预设",
+      "editTitle": "编辑预设",
+      "formHint": "预设只保存名称和提示词正文，不区分中英文。",
+      "nameLabel": "名称",
+      "namePlaceholder": "例如：电影级产品海报",
+      "promptLabel": "提示词描述 / 正文",
+      "promptPlaceholder": "输入完整提示词，或输入一段可复用的描述模板",
+      "addButton": "新增预设",
+      "saveEdit": "保存修改",
+      "nameRequired": "请输入预设名称。",
+      "promptRequired": "请输入提示词正文。",
+      "listTitle": "已有预设",
+      "count": "{{count}} 个",
+      "updatedAt": "更新于 {{time}}",
+      "empty": "暂无提示词预设。"
+    },
+    "promptTemplates": {
+      "multiAngle": {
+        "title": "多角度",
+        "desc": "从选中图片生成不同镜头角度时使用的提示词骨架。"
+      },
+      "lighting": {
+        "title": "打光",
+        "desc": "从选中图片生成光线调整时使用的提示词骨架。"
+      },
+      "cameraControlVirtualCamera": {
+        "title": "摄像机控制",
+        "desc": "AI 图片节点附加的虚拟摄影机、镜头、焦距和光圈说明。"
+      },
+      "panoramaSpherical": {
+        "title": "球形全景核心约束",
+        "desc": "生成 2:1 等距柱状投影全景时使用的固定几何约束。"
+      },
+      "panoramaCylindrical": {
+        "title": "环绕全景核心约束",
+        "desc": "生成水平 360 度环绕全景时使用的固定几何约束。"
+      },
+      "panoramaImageFallback": {
+        "title": "图生全景包装",
+        "desc": "把普通图片转换为全景环境时组合参考图、投影和用户提示词。"
+      },
+      "panoramaTextFallback": {
+        "title": "文生全景包装",
+        "desc": "从文字和参考图生成全景环境时组合投影和用户提示词。"
+      },
+      "directorStudioLayout": {
+        "title": "导演台布局生成",
+        "desc": "把导演台空间布局、元素、动作、关系和参考图组织成生成提示词。"
+      },
+      "directorStudioScreenshotHandoff": {
+        "title": "导演台截图交接",
+        "desc": "截图添加到画布时解释截图与关联参考图的职责。"
+      },
+      "directorStudioPanoramaImport": {
+        "title": "导演台全景导入",
+        "desc": "把选中图片转换为可包裹 3D 导演台场景的环境球或环绕背景时追加的任务描述。"
+      },
+      "storyboardGridGeneration": {
+        "title": "分镜宫格生成",
+        "desc": "分镜生成节点把行列、每格描述和开关项组合成宫格提示词。"
+      },
+      "tool_hdSketch": {
+        "title": "工具 · 高清线稿",
+        "desc": "高清工具第一步，把原图转换为结构线稿。"
+      },
+      "tool_hdComposite": {
+        "title": "工具 · 高清细化",
+        "desc": "高清工具第二步，结合原图和线稿进行细节修复。"
+      },
+      "tool_outpaint_balanced": {
+        "title": "工具 · 扩图四周",
+        "desc": "向四周扩展图像边界时使用的提示词。"
+      },
+      "tool_outpaint_horizontal": {
+        "title": "工具 · 横向扩图",
+        "desc": "向左右扩展图像边界时使用的提示词。"
+      },
+      "tool_outpaint_vertical": {
+        "title": "工具 · 纵向扩图",
+        "desc": "向上下扩展图像边界时使用的提示词。"
+      },
+      "tool_inpaint": {
+        "title": "工具 · 局部重绘",
+        "desc": "只重绘蒙版区域并保持未遮罩区域不变。"
+      },
+      "tool_erase": {
+        "title": "工具 · 擦除",
+        "desc": "移除蒙版对象并重建背景时使用的提示词。"
+      },
+      "tool_matting": {
+        "title": "工具 · 抠图",
+        "desc": "提取前景主体并移除背景时使用的提示词。"
+      }
+    },
+    "apiKey": "API Key",
+    "model": "模型",
+    "enterApiKey": "输入 API Key",
+    "nanoBananaProModel": "Nano Banana Pro 接入模型",
+    "nanoBananaProModelDesc": "切换该供应商 Nano Banana Pro 的接入点，当一个接入点失效时可尝试切换，具体请查阅<modelListLink>模型列表</modelListLink>。",
+    "addProvider": "添加供应商",
+    "providerPpioName": "派欧云",
+    "comingSoon": "即将推出...",
+    "radiusPreset": "圆角大小",
+    "radiusPresetDesc": "控制面板、输入框与节点的全局圆角风格。",
+    "radiusCompact": "紧凑",
+    "radiusDefault": "默认",
+    "radiusLarge": "圆润",
+    "themeTone": "明暗色调",
+    "themeToneDesc": "为深浅主题选择中性、暖色或冷色倾向。",
+    "toneNeutral": "中性",
+    "toneWarm": "暖色",
+    "toneCool": "冷色",
+    "edgeRoutingMode": "连线样式",
+    "edgeRoutingModeDesc": "切换节点间连线路径风格，可选择自动避让节点的直角走线。",
+    "edgeRoutingSpline": "曲线",
+    "edgeRoutingOrthogonal": "直角",
+    "edgeRoutingSmartOrthogonal": "智能避让（直角）",
+    "accentColor": "强调色",
+    "accentColorDesc": "用于按钮、选中边框和交互高亮。",
+    "resetAccentColor": "恢复默认",
+    "downloadPresetPaths": "下载预设路径",
+    "downloadPresetPathsDesc": "用于节点工具条下载菜单中的快速保存目录（最多 8 个）",
+    "storyboardGenKeepStyleConsistent": "分镜图风格与参考图保持一致",
+    "storyboardGenKeepStyleConsistentDesc": "启用后，分镜生成提示词会追加“图片风格与参考图保持一致”。",
+    "storyboardGenDisableTextInImage": "分镜图禁止生成描述文本",
+    "storyboardGenDisableTextInImageDesc": "启用后，分镜生成提示词会追加“禁止添加描述文本”。",
+    "ignoreAtTagWhenCopyingAndGenerating": "复制/保存文本时忽略 @ 标签",
+    "ignoreAtTagWhenCopyingAndGeneratingDesc": "启用后，复制文本和写入图片分镜元数据时会忽略类似“@图1”的标签；发送生成请求时仅移除“@”并保留“图1”。",
+    "appendParameterConstraintsToPrompt": "提示词加强参数约束",
+    "appendParameterConstraintsToPromptDesc": "启用后，提交生成前会把当前比例、分辨率和张数写入最终提示词，减少模型忽略画幅或清晰度设置的情况。",
+    "collapseNodeActionToolbarByDefault": "图片节点功能条折叠显示",
+    "collapseNodeActionToolbarByDefaultDesc": "启用后，AI 图片和图片节点被选中时只显示一个小提示，点击后展开上方功能框，再点收起。",
+    "showNodePayloadPreview": "节点 payload 预览",
+    "showNodePayloadPreviewDesc": "启用后，AI 图片、AI 视频、AI 音频和 AI 文本节点右上角显示请求内容预览按钮，便于检查提交给网关 / 服务商的 payload。",
+    "generationNetworkRoute": "生成与 Agent 网络路线",
+    "generationNetworkRouteDesc": "系统代理适合大多数环境；直连可绕过系统代理；显式代理仅支持 HTTP/HTTPS。生成 POST 不会因断线自动重发。",
+    "generationNetworkSystem": "使用系统代理",
+    "generationNetworkDirect": "直接连接",
+    "generationNetworkCustomProxy": "自定义 HTTP/HTTPS 代理",
+    "generationNetworkProxyUrl": "代理地址",
+    "generationNetworkTest": "测试连接",
+    "generationNetworkTestSuccess": "连接成功，当前路线可以访问外网。",
+    "generationNetworkTestFailed": "连接失败，请检查代理地址、证书、防火墙或系统网络。",
+    "generationNetworkInvalidProxy": "请输入包含主机的 HTTP 或 HTTPS 代理地址。",
+    "enableAiTextStreaming": "AI 文本流式输出（实验）",
+    "enableAiTextStreamingDesc": "启用后，AI 文本 Agent 会优先使用流式输出写入 JSON 卡片；如果服务商不支持流式，会自动回退完整响应。",
+    "useLegacyPanoramaControlDirection": "全景拖拽使用旧方向",
+    "useLegacyPanoramaControlDirectionDesc": "关闭时使用新的反向拖拽方向；开启后恢复旧版全景查看器的拖拽和方向键方向。",
+    "panoramaControlSensitivity": "全景操作灵敏度",
+    "panoramaControlSensitivityDesc": "调整全景查看器和全景导演台中的拖拽旋转、方向键与移动速度。",
+    "panoramaControlSensitivityLow": "低",
+    "panoramaControlSensitivityMedium": "中",
+    "panoramaControlSensitivityHigh": "高",
+    "useUploadFilenameAsNodeTitle": "上传素材自动使用文件名作为标题",
+    "useUploadFilenameAsNodeTitleDesc": "启用后，新上传的图片、视频、音频会默认使用文件名作为节点标题（仍可双击手动重命名）。",
+    "downloadPathPlaceholder": "输入目录路径，例如 /Users/name/Pictures/Storyboard 或 D:\\\\Images\\\\Storyboard",
+    "addPath": "添加路径",
+    "chooseFolder": "选择文件夹",
+    "noDownloadPresetPaths": "暂无预设路径",
+    "providerApiKeyGuidePrefix": "首先",
+    "providerRegisterLink": "点击这里注册",
+    "providerApiKeyGuideMiddle": "，然后",
+    "getApiKeyLink": "点击这里获取密钥",
+    "missingAnyApiKeyMessage": "您还没配置任何供应商，请打开设置进行配置。",
+    "openProvidersSettings": "打开设置",
+    "aboutAppName": "共绘 Studio",
+    "aboutIntro": "共绘 Studio：本地优先的 AI 分镜与导演台，支持节点连线、素材引用、三维预演与多供应商/ComfyUI 接入。",
+    "aboutVersionLabel": "版本",
+    "aboutVersionUnknown": "未知",
+    "aboutAuthorLabel": "作者",
+    "aboutAuthor": "LumiDust and contributors",
+    "aboutRepositoryLabel": "项目仓库",
+    "aboutRepositoryUrl": "https://github.com/LumiDust/cocanvas-studio",
+    "aboutOriginalAuthorLabel": "原作者",
+    "aboutOriginalAuthor": "痕继痕迹 / henjicc",
+    "aboutOriginalProjectLabel": "原项目",
+    "aboutOriginalProjectUrl": "https://github.com/henjicc/Storyboard-Copilot",
+    "aboutOriginalAttributionNote": "本项目基于 Open Storyboard Canvas 二次开发；该项目本身基于 Storyboard-Copilot。保留原作者名称、原项目链接与 MIT 许可声明。",
+    "autoCheckUpdateOnLaunch": "启动时自动检查更新",
+    "autoCheckUpdateOnLaunchDesc": "每次打开软件时检查本项目的 GitHub Releases 新版本。",
+    "enableUpdateDialog": "启用更新提示弹窗",
+    "enableUpdateDialogDesc": "检测到新版本时显示更新提示弹窗。",
+    "enableStoryboardGenGridPreviewShortcut": "启用分镜网格预览快捷键",
+    "enableStoryboardGenGridPreviewShortcutDesc": "启用后，在分镜生成节点按住 Ctrl + Alt + Shift 点击“生成”会直接输出网格预览图，不发送 AI 请求。",
+    "showStoryboardGenAdvancedRatioControls": "显示分镜比例高级控制",
+    "showStoryboardGenAdvancedRatioControlsDesc": "启用后显示单格/整体比例信息和“整体比/单格比”切换；关闭时默认按单格比逻辑运行。",
+    "storyboardGenAutoInferEmptyFrame": "空分镜自动推测",
+    "storyboardGenAutoInferEmptyFrameDesc": "启用后，分镜生成时如果某个格子没有填写内容，会自动追加“依据之前的内容进行推测”。",
+    "checkUpdateNow": "立即检查更新",
+    "checkingUpdate": "正在检查更新...",
+    "checkUpdateHasUpdate": "检测到新版本。",
+    "checkUpdateUpToDate": "当前已是最新版本。",
+    "checkUpdateFailed": "检查更新失败，请稍后重试。"
+  },
+  "update": {
+    "dialogTitle": "发现新版本",
+    "dialogDescription": "检测到软件有新版本，是否前往下载？",
+    "goToGithubDownload": "去 GitHub 下载",
+    "versionLine": "当前版本：{{currentVersion}}，最新版本：{{latestVersion}}",
+    "ignoreRule": "忽略提醒规则",
+    "ignoreTodayVersion": "今日不再提示该版本",
+    "ignoreThisVersionForever": "不再提示该版本",
+    "ignoreAllForever": "永远不再提示更新",
+    "applyIgnore": "应用忽略"
+  },
+  "errorDialog": {
+    "detailsTitle": "错误详情",
+    "copyReport": "复制报错信息"
+  },
+  "lighting": {
+    "title": "打光效果控制",
+    "globalSettings": "全局设置",
+    "smartMode": "智能模式",
+    "brightness": "亮度",
+    "color": "颜色",
+    "lightPosition": "主光源位置",
+    "rimLight": "轮廓光",
+    "rimLightDesc": "在物体边缘添加高光轮廓",
+    "stylePresets": "风格预设",
+    "preview": "效果预览",
+    "reset": "重置参数",
+    "apply": "使用",
+    "view": {
+      "perspective": "透视",
+      "front": "正面"
+    },
+    "position": {
+      "left": "左侧",
+      "right": "右侧",
+      "top": "顶部",
+      "bottom": "底部"
+    },
+    "presets": {
+      "overexposed": "过曝胶片",
+      "blueBacklight": "蓝色逆光",
+      "rembrandt": "伦勃朗光",
+      "cyberpunk": "赛博朋克",
+      "sunset": "落日迷幻",
+      "mysterious": "神秘暗调",
+      "goldenHour": "黄金时刻",
+      "nolanGrey": "诺兰冷灰"
+    }
+  },
+  "multiAngle": {
+    "title": "多角度控制",
+    "horizontal": "水平环绕",
+    "vertical": "垂直俯仰",
+    "shotSize": "景别缩放",
+    "promptEnable": "提示词开关",
+    "promptEnableDesc": "自动在 prompt 中添加角度描述",
+    "anglePresets": "视角预设",
+    "preview": "效果预览",
+    "reset": "重置参数",
+    "apply": "使用",
+    "view": {
+      "perspective": "透视",
+      "front": "正面"
+    },
+    "direction": {
+      "left": "左侧",
+      "right": "右侧",
+      "top": "顶部",
+      "bottom": "底部"
+    },
+    "presets": {
+      "custom": "自定义",
+      "fishEye": "鱼眼视角",
+      "tilted": "倾斜视角",
+      "overhead": "俯拍",
+      "lowAngle": "仰拍",
+      "frontOverhead": "正面俯拍",
+      "panorama": "全景俯拍",
+      "backView": "背面视角"
+    }
+  },
+  "multiFunction": {
+    "title": "多功能",
+    "hint": "点击选项会按当前模型配置直接生成新图片",
+    "items": {
+      "multiCameraGrid": {
+        "title": "多机位九宫格",
+        "desc": "生成同一场景的9个不同摄像机角度"
+      },
+      "plotDeduction": {
+        "title": "剧情推演四宫格",
+        "desc": "连续故事情节的2x2格发展"
+      },
+      "continuousStoryboard": {
+        "title": "25宫格连贯分镜",
+        "desc": "5x5连续故事板"
+      },
+      "lightingCorrection": {
+        "title": "电影级光影校正",
+        "desc": "专业级光影优化"
+      },
+      "characterThreeView": {
+        "title": "角色三视图生成",
+        "desc": "正面/侧面/背面三视图"
+      },
+      "predictNext": {
+        "title": "画面推演 - 3秒后",
+        "desc": "预测下一秒的场景"
+      },
+      "predictPrevious": {
+        "title": "画面推演 - 5秒前",
+        "desc": "回溯5秒前的场景"
+      }
+    }
+  },
+  "channelModes": {
+    "mode": "生成模式",
+    "addToSlot": "添加到「{{slot}}」",
+    "removeFromSlot": "从「{{slot}}」移除",
+    "wrongKind": "「{{slot}}」只接受对应类型的素材",
+    "noFreeSlot": "「{{mode}}」模式没有可放这类素材的空槽位",
+    "advanced": "高级参数",
+    "on": "开",
+    "off": "关",
+    "connectForSlot": "把素材节点连到这里，再选作「{{slot}}」",
+    "editor": {
+      "hint": "每个模式只发送它声明的参数和槽位；端点覆盖请在 JSON 里编辑，保存前看请求预览。",
+      "legacy": "当前是单一模式（沿用模型的操作和参考数量）。添加模式后可拆成文生 / 首帧 / 首尾帧 / 多参考等。",
+      "addMode": "添加模式",
+      "newMode": "模式{{index}}",
+      "count": "{{count}} 个模式",
+      "single": "单一模式",
+      "label": "名称",
+      "id": "模式 ID",
+      "operation": "操作",
+      "description": "说明",
+      "slots": "参考槽位",
+      "addSlot": "添加槽位",
+      "slotKey": "槽位键",
+      "kindLabel": "素材类型",
+      "kind": {
+        "image": "图片",
+        "video": "视频",
+        "audio": "音频"
+      },
+      "min": "最少",
+      "max": "最多",
+      "step": "步长",
+      "params": "参数",
+      "addParam": "添加参数",
+      "newParam": "新参数",
+      "paramKey": "参数键",
+      "type": "类型",
+      "types": {
+        "enum": "选项",
+        "number": "数字",
+        "boolean": "开关",
+        "text": "文本"
+      },
+      "group": "分组",
+      "basic": "基础",
+      "default": "默认值",
+      "options": "选项",
+      "optionsHint": "每行一个：标签=值，例如 720p=\"720p\" 或 5 秒=5"
+    }
+  },
+  "secrets": {
+    "state": {
+      "missing": "未配置",
+      "present": "已安全保存",
+      "locked": "保险库已锁定或不可用",
+      "error": "保险库操作失败"
+    },
+    "reveal": "显示密钥",
+    "hide": "隐藏密钥",
+    "delete": "删除已保存密钥",
+    "migrationError": "密钥迁移失败，原数据已保留",
+    "desktopRequired": "密钥保险库需要桌面应用",
+    "exportRefsOnly": "导出不包含任何密钥；在其他设备上需要重新填写。",
+    "deleteDraftNotice": "保存后将从系统保险库删除该密钥；取消或不保存则保持原样。"
+  },
+  "reference": {
+    "needsPublicUrl": "槽位 {{slotKey}} 需要上游可访问的 HTTP(S) URL；本地素材不会自动上传。",
+    "uploadConfirmTitle": "确认上传参考图片",
+    "uploadConfirmDescription": "将槽位 {{slotKey}} 的 {{count}} 张图片上传到你配置的图床，用公网地址替换本地素材后重新提交。请确认素材不含敏感信息。",
+    "uploadNotConfirmed": "上传参考图片需要明确确认。",
+    "publicUrlRequiredForMedia": "当前图床仅支持图片；请为视频或音频提供可访问的 HTTP(S) URL。",
+    "invalidHostedUrl": "图床未返回安全有效的 HTTP(S) URL。",
+    "uploadAndRetry": "上传到图床并重试",
+    "configureHost": "设置图床",
+    "uploadConfirm": "上传并重试",
+    "retryUnavailable": "找不到该槽位的参考素材，无法重试。"
+  },
+  "mediaEdit": {
+    "errors": {
+      "aborted": "已取消媒体编辑",
+      "invalid-operation": "不支持的媒体编辑操作",
+      "invalid-range": "编辑范围无效或超出媒体时长",
+      "wrong-node-kind": "此节点不支持该媒体操作",
+      "missing-node": "源节点已不存在",
+      "missing-source": "没有可编辑的媒体",
+      "stale-source": "源媒体或项目已改变，请重新操作",
+      "no-webcodecs": "当前环境缺少所需的本地媒体编解码能力",
+      "no-video-encoder": "当前环境没有可用的目标视频编码器",
+      "no-video-decoder": "当前环境无法解码此视频",
+      "no-audio-decoder": "当前环境无法解码此音频",
+      "no-audio-track": "视频没有音轨",
+      "no-video-track": "媒体没有视频轨",
+      "unsupported-container": "不支持此媒体格式或轨道组合",
+      "no-canvas": "当前环境不支持图像处理",
+      "read-failed": "无法读取源媒体",
+      "processing-failed": "本地媒体处理失败",
+      "persistence-failed": "无法保存编辑后的媒体"
+    },
+    "ratePitchNotice": "变速会同时改变音高",
+    "rotate": "向右旋转 90°",
+    "flipX": "水平镜像",
+    "flipY": "垂直镜像",
+    "done": "已生成 {{count}} 个编辑结果节点（可撤销）",
+    "audioSliced": "已生成裁剪音频",
+    "videoTitle": "视频编辑",
+    "audioTitle": "音频编辑",
+    "apply": "生成新节点",
+    "useCurrentTime": "取当前时间",
+    "addCurrentTime": "加入当前时间",
+    "tools": {
+      "captureFrame": "截帧",
+      "trim": "裁剪时长",
+      "crop": "裁切画面",
+      "separateAudio": "分离音频",
+      "slice": "截取",
+      "split": "分割",
+      "rate": "变速"
+    },
+    "duration": "时长 {{seconds}} 秒",
+    "time": "时间（秒）",
+    "start": "开始（秒）",
+    "end": "结束（秒）",
+    "splitPoints": "分割点（秒）",
+    "splitHint": "用逗号分隔，按顺序生成多段音频",
+    "rate": "倍速",
+    "crop": {
+      "x": "左（px）",
+      "y": "上（px）",
+      "width": "宽（px）",
+      "height": "高（px）"
+    },
+    "separateHint": "生成一个无声视频节点和一个音频节点，原节点保持不变。",
+    "unsupported": "当前环境不支持这项本地处理"
+  },
+  "characters": {
+    "title": "人物库",
+    "subtitle": "保存人物主图、参考图与音色，在 @ 引用或画布创作中重复使用。人物资料独立于项目。",
+    "create": "从图片创建",
+    "upload": "上传图片创建",
+    "search": "搜索人物或标签",
+    "all": "全部",
+    "noMatches": "没有匹配的人物",
+    "empty": "还没有人物",
+    "emptyHint": "从一张人物图片开始。建立后可添加更多角度、标签与音色，并在创作助手中使用 @ 引用。",
+    "editTitle": "编辑人物",
+    "name": "名字",
+    "description": "人物说明",
+    "images": "参考图片",
+    "addImages": "添加图片",
+    "imagesHint": "星标是主图。图片、排序与主图调整即时保存；下方名字、标签和音色点击「保存」后生效。",
+    "setMain": "设为主图",
+    "moveEarlier": "向前移动",
+    "moveLater": "向后移动",
+    "removeImage": "移除图片引用",
+    "tags": "标签",
+    "tagsHint": "使用逗号分隔，如：主角、短发、现代",
+    "voice": "音色",
+    "voiceNone": "不关联音色",
+    "voiceSample": "关联音频样本",
+    "voiceProvider": "关联供应商音色",
+    "chooseSample": "选择音频样本",
+    "providerId": "供应商 ID",
+    "voiceId": "音色 ID",
+    "voiceCloneUnavailable": "暂未配置声音复刻适配器。这里仅保存音频样本或已有供应商音色的引用，不会执行复刻或产生费用。",
+    "noImage": "尚无主图",
+    "apply": "应用到画布",
+    "sendMain": "发送主图到画布",
+    "applied": "已将「{{name}}」应用到画布",
+    "imageCount": "{{count}} 张参考图片",
+    "deleteNamed": "删除人物「{{name}}」",
+    "deleteTitle": "删除人物？",
+    "deleteDescription": "仅删除「{{name}}」的人物资料，不删除原图片、音频或画布节点。",
+    "storageWarning": "人物库当前仅保存在内存中，刷新可能丢失更改：{{reason}}",
+    "migrationIssues": "迁移时修复或忽略了 {{count}} 项数据",
+    "errors": {
+      "invalidInput": "人物资料不完整或格式不正确。",
+      "notFound": "人物已不存在。",
+      "assetNotFound": "引用的素材已不存在，请重新选择。",
+      "imageRequired": "请选择图片素材。",
+      "audioRequired": "请选择音频素材。",
+      "invalidImageOrder": "图片顺序已变化，请重新排序。",
+      "mainImageRequired": "请先设置主图。",
+      "mediaNotDurable": "素材尚未完成本地保存，请重新导入。",
+      "storage": "人物库保存失败，请检查存储后重试。",
+      "unknown": "人物操作失败，请重试。"
+    },
+    "createTitle": "从图片创建人物",
+    "createConfirm": "创建人物"
+  }
+}
