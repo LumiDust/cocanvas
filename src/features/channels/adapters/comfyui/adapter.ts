@@ -13,9 +13,16 @@ export interface ComfyUIConfig {
   comfyOrgKeyRequired?: boolean;
   mediaKind?: JobRef['kind'];
 }
+export interface ComfyUILoraSlot {
+  nodeId: string;
+  nameInput: string;
+  strengthInput?: string;
+  capability?: string;
+}
 export interface ComfyUIJobSnapshot {
   workflow: ComfyUIWorkflow;
   bindings: ComfyUIBindings;
+  loras?: ComfyUILoraSlot[];
   outputNodeIds?: string[];
   urls: ComfyUIResolvedUrls;
   auth: ComfyUIAuthConfig;
@@ -49,8 +56,11 @@ export function createComfyUIJob(job: JobInput, config: ComfyUIConfig): JobInput
   Object.assign(bindings, config.bindings);
   const auth: ComfyUIAuthConfig = config.auth?.mode === 'header' || config.auth?.mode === 'query'
     ? { mode: config.auth.mode, name: config.auth.name } : { mode: config.auth?.mode ?? 'none' };
+  // LoRA slots travel with the snapshot so recovery never re-reads edited settings.
+  const loraSlots = (config.bindings as unknown as { loras?: ComfyUILoraSlot[] } | undefined)?.loras;
   const snapshot: ComfyUIJobSnapshot = {
     workflow, bindings, urls: resolveComfyUIUrls(config.baseUrl), auth,
+    ...(loraSlots?.length ? { loras: loraSlots.map((slot) => ({ ...slot })) } : {}),
     ...(config.outputNodeIds ? { outputNodeIds: [...config.outputNodeIds] } : {}),
     comfyOrgKeyRequired: config.comfyOrgKeyRequired === true, mediaKind: config.mediaKind ?? (job.operation === 'video.generate' ? 'video' : job.operation === 'audio.generate' ? 'audio' : 'image'),
   };
@@ -91,6 +101,17 @@ function patchWorkflow(snapshot: ComfyUIJobSnapshot, job: JobInput, uploadedName
     const inputs = asRecord(workflow[binding.nodeId].inputs);
     if (!inputs || !safeKey(binding.input) || !Object.prototype.hasOwnProperty.call(inputs, binding.input)) throw new Error(`ComfyUI 节点 ${binding.nodeId} 没有输入字段 ${binding.input}。`);
     if (value !== undefined) setInput(workflow, binding, value);
+  }
+  const selections = asRecord(job.params.loras) ?? {};
+  for (const slot of snapshot.loras ?? []) {
+    const selection = selections[slot.capability ?? slot.nodeId] as { name?: unknown; strength?: unknown } | undefined;
+    if (!selection || typeof selection.name !== 'string' || !selection.name.trim()) continue;
+    const node = workflow[slot.nodeId];
+    if (!node) throw new Error(`ComfyUI LoRA 节点 ${slot.nodeId} 不存在。`);
+    const inputs = asRecord(node.inputs) ?? {};
+    inputs[slot.nameInput] = selection.name.trim();
+    if (slot.strengthInput && typeof selection.strength === 'number') inputs[slot.strengthInput] = Math.min(2, Math.max(0, selection.strength));
+    node.inputs = inputs;
   }
   job.refs.forEach((ref, index) => {
     if (ref.kind !== 'image') throw new Error('ComfyUI 参考素材目前只支持图片。');
