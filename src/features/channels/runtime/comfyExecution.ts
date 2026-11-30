@@ -8,6 +8,10 @@ import { createComfyUIAdapter, createComfyUIJob, type ComfyUIJobSnapshot, type C
 import type { ComfyUIBindings } from '../adapters/comfyui/bindings';
 import { applyComfyUIAuth, resolveComfyUIProviderAuth, resolveComfyUIUrls, type ComfyUIAuth } from '../adapters/comfyui/url';
 import { asRecord, nodeInputs, setInput } from '../adapters/comfyui/workflow';
+import { resolveLoraForCapability } from '@/features/channels/application/loraCatalog';
+import { loraLibraryKey } from '@/features/channels/application/loraSync';
+import { baseModelMismatch } from '@/features/channels/application/loraNaming';
+import { useLoraLibraryStore } from '@/features/channels/store/loraLibraryStore';
 import { createChannelHttpTransport } from './transport';
 import type { JobInput, JsonValue, Output } from './types';
 import { comfyAdapterSnapshotSchema, comfyExecutionSnapshotSchema, type ComfyRecoveryRoute } from './comfySnapshot';
@@ -131,7 +135,7 @@ async function save(id: string, patch: Partial<GenerationJobStatus>, create = fa
 export function comfyChannelJobFromRequest(cfg: CustomProviderConfig, model: string, request: GenerateRequest, id: string): ComfyExecutionSnapshot {
   const config = parseComfyUIConfig(cfg, model);
   if (request.reference_videos?.length || request.reference_audios?.length) throw new Error('ComfyUI 参考素材目前只支持图片');
-  const legacyBindings = { ...suggestComfyUIBindings(config.workflow), ...Object.fromEntries(Object.entries(config.bindings).filter(([name, value]) => name !== 'images' && value)) };
+  const legacyBindings = { ...suggestComfyUIBindings(config.workflow), ...Object.fromEntries(Object.entries(config.bindings).filter(([name, value]) => name !== 'images' && name !== 'loras' && value)) };
   legacyBindings.images = config.bindings.images.length ? config.bindings.images : suggestComfyUIBindings(config.workflow).images;
   const count = request.reference_images?.length ?? 0;
   const workflow = prepareComfyUIWorkflow(config, request, Array.from({ length: count }, (_, index) => `reference-${index + 1}.png`));
@@ -148,12 +152,52 @@ export function comfyChannelJobFromRequest(cfg: CustomProviderConfig, model: str
   }
   legacyBindings.images.forEach((binding, index) => { bindings[`image${index + 1}`] = binding; });
   if (config.outputNodeIds[0]) bindings.output = { nodeId: config.outputNodeIds[0], input: '$output' };
+  const loraSlots = (config.bindings as unknown as { loras?: { nodeId: string; nameInput: string; strengthInput?: string; capability?: string }[] }).loras;
+  // A slot that names a capability resolves to the single tagged LoRA, so tagging once is enough.
+  let loraSelections = asRecord(request.extra_params?.loras);
+  if (!loraSelections && loraSlots?.length) {
+    const entries = useLoraLibraryStore.getState().libraries[loraLibraryKey(cfg.baseUrl)]?.entries ?? [];
+    const resolved: Record<string, JsonValue> = {};
+    for (const slot of loraSlots) {
+      if (!slot.capability) continue;
+      const match = resolveLoraForCapability(entries, slot.capability);
+      if (match) resolved[slot.capability] = { name: match.file, strength: 1 };
+    }
+    if (Object.keys(resolved).length) loraSelections = resolved;
+  }
+  if (loraSelections) params.loras = loraSelections as unknown as JsonValue;
+  if (loraSelections) {
+    // A LoRA trained on another family cannot run here; refuse before spending a queue slot.
+    const workflowModel = Object.values(workflow)
+      .map((node) => { const inputs = asRecord(node.inputs); const value = inputs?.unet_name ?? inputs?.ckpt_name; return typeof value === 'string' ? value : undefined; })
+      .find((value): value is string => typeof value === 'string');
+    const entries = useLoraLibraryStore.getState().libraries[loraLibraryKey(cfg.baseUrl)]?.entries ?? [];
+    for (const selection of Object.values(loraSelections)) {
+      const chosen = asRecord(selection);
+      const name = typeof chosen?.name === 'string' ? chosen.name : undefined;
+      const entry = name ? entries.find((item) => item.file === name) : undefined;
+      const mismatch = baseModelMismatch(workflowModel, entry?.baseModel);
+      if (mismatch) throw new Error(`LoRA ${name} 的底模属于 ${mismatch.lora}，当前工作流是 ${mismatch.workflow}，不能混用。`);
+    }
+  }
   const { config: auth, prefix: authPrefix } = resolveComfyUIProviderAuth(cfg);
   const secrets = readSecrets(cfg, model);
+  // Trigger words belong to the LoRA, not to the user: prepend the ones the prompt is missing.
+  const chosenNames = new Set(Object.values(loraSelections ?? {})
+    .map((item) => { const record = asRecord(item); return typeof record?.name === 'string' ? record.name : ''; })
+    .filter(Boolean));
+  const triggerWords = (useLoraLibraryStore.getState().libraries[loraLibraryKey(cfg.baseUrl)]?.entries ?? [])
+    .filter((entry) => chosenNames.has(entry.file))
+    .flatMap((entry) => entry.triggerWords ?? [])
+    .filter((word) => word.length > 0 && !request.prompt.includes(word));
+  // The snapshot deliberately blanks the prompt; the adapter writes it at submit time.
+  if (triggerWords.length) params.loraTriggers = triggerWords as unknown as JsonValue;
   const job = createComfyUIJob({ jobId: id, channelId: cfg.id, modelId: model, prompt: request.prompt, params,
     operation: config.mediaType === 'video' ? 'video.generate' : count ? 'image.edit' : 'image.generate', refs: (request.reference_images ?? []).map((path, index) => ({
       kind: 'image', assetId: `image-${index}`, path, mime: /^data:([^;,]+)/.exec(path)?.[1] ?? 'image/png',
-    })), count: 1 }, { baseUrl: cfg.baseUrl, workflow, bindings, auth, mediaKind: config.mediaType,
+    })), count: 1 }, { baseUrl: cfg.baseUrl, workflow,
+    bindings: { ...bindings, ...(loraSlots?.length ? { loras: loraSlots } : {}) } as typeof bindings,
+    auth, mediaKind: config.mediaType,
     comfyOrgKeyRequired: Boolean(secrets.comfyOrgKey), outputNodeIds: config.outputNodeIds });
   const snapshot: ComfyExecutionSnapshot = { version: 2, adapter: 'comfyui', input: { ...job, prompt: '', refs: [] }, pollIntervalMs: config.pollIntervalMs, pollTimeoutMs: config.pollTimeoutMs,
     authPrefix, headerNames: Object.keys(cfg.extraHeaders ?? {}), queryNames: Object.keys(cfg.queryParams ?? {}) };
@@ -204,7 +248,9 @@ function dependencies(id: string, snapshot: ComfyExecutionSnapshot, secrets: Sec
           filename: `canvas-${file.assetId}.${file.mime.split('/')[1]?.replace('jpeg', 'jpg') ?? 'png'}`, mime: file.mime })) } : { mode: 'none' as const };
       const response = await http({ ...request, url: url.href, headers, body });
       let payload: unknown;
-      try { payload = JSON.parse(response.bodyText ?? ''); } catch { payload = { error: response.bodyText ?? '' }; }
+      // The channel transport hands back the decoded body as bodyText; any other field reads as empty.
+      const raw = response.bodyText ?? '';
+      try { payload = JSON.parse(raw); } catch { payload = { error: raw }; }
       return { status: response.status, body: payload };
     } };
 }

@@ -171,7 +171,8 @@ export function parseComfyUIConfig(cfg: CustomProviderConfig, modelId?: string):
   return {
     workflow,
     mediaType: selected.mediaType,
-    bindings: parseBindings(raw.bindings),
+    // LoRA slots are not scalar bindings; keep them alongside the parsed ones.
+    bindings: { ...parseBindings(raw.bindings), ...(raw.bindings?.loras?.length ? { loras: raw.bindings.loras } : {}) } as ComfyUIConfig['bindings'],
     outputNodeIds: outputNodeIds as string[],
     pollIntervalMs: boundedNumber(raw.pollIntervalMs, 1500, 500, 10000),
     pollTimeoutMs: boundedNumber(raw.pollTimeoutMs, 10 * 60 * 1000, 5000, 30 * 60 * 1000),
@@ -323,7 +324,8 @@ export function prepareComfyUIWorkflow(
   const workflow = cloneWorkflow(config.workflow);
   const bindings = effectiveBindings(config);
   // Validate every configured input before any upload, including an unused seed/image slot.
-  for (const binding of Object.values(bindings)) {
+  for (const [name, binding] of Object.entries(bindings)) {
+    if (name === 'loras') continue;
     if (Array.isArray(binding)) binding.forEach((item) => bindingValue(config, item));
     else if (binding) bindingValue(config, binding);
   }

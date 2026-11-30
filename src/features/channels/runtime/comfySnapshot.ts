@@ -11,6 +11,8 @@ export const comfyAdapterSnapshotSchema = z.object({
   auth: z.discriminatedUnion('mode', [z.object({ mode: z.literal('none') }).strict(), z.object({ mode: z.literal('bearer') }).strict(),
     z.object({ mode: z.literal('header'), name: z.string().min(1) }).strict(), z.object({ mode: z.literal('query'), name: z.string().min(1) }).strict()]),
   comfyOrgKeyRequired: z.boolean(), mediaKind: z.enum(['image', 'video', 'audio']),
+  loras: z.array(z.object({ nodeId: z.string().min(1), nameInput: z.string().min(1), strengthInput: z.string().min(1).optional(),
+    capability: z.string().min(1).optional() }).strict()).optional(),
 }).strict();
 const recoveryRouteSchema = z.object({
   providerId: z.string().min(1), baseUrl: z.string().url(), originalBaseUrl: z.string().url(), externalTaskId: z.string().min(1),
