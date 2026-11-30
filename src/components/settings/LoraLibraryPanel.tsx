@@ -24,7 +24,8 @@ export function LoraLibraryPanel({ provider }: { provider: CustomProviderConfig 
     setBusy(true); setError('');
     try {
       const transport = createComfyProviderTransport(provider);
-      await syncProviderLoras(libraryKey, () => transport.json('/models/loras', 'GET'));
+      await syncProviderLoras(libraryKey, () => transport.json('/models/loras', 'GET'),
+        (file) => transport.json('/view_metadata/loras?filename=' + encodeURIComponent(file), 'GET'));
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally { setBusy(false); }
@@ -58,6 +59,7 @@ export function LoraLibraryPanel({ provider }: { provider: CustomProviderConfig 
         <input defaultValue={entry.alias ?? ''} placeholder={loraLabel(entry)} aria-label={t('ui.comfy.loraAlias')}
           onBlur={(event) => annotate(libraryKey, entry.id, { alias: event.target.value })}
           className="min-w-40 flex-1 rounded-md border border-line bg-transparent px-2 py-1" />
+        {entry.baseModel && <span className="rounded bg-raised px-1.5 py-0.5 text-text-muted">{entry.baseModel}</span>}
         <span className="truncate text-text-subtle" title={entry.file}>{entry.file}</span>
         {library?.missing.includes(entry.id) && <span className="flex items-center gap-1 text-warning"><AlertTriangle size={12} />{t('ui.comfy.loraMissing')}</span>}
       </div>
