@@ -15,7 +15,8 @@ export interface ComfyUIBindingDetection {
 
 const INPUT_NAMES: Record<string, string[]> = {
   prompt: ['prompt', 'text', 'positive_prompt'], negativePrompt: ['negative_prompt', 'negative', 'text'],
-  seed: ['seed', 'noise_seed'], width: ['width'], height: ['height'], duration: ['duration', 'seconds', 'length', 'num_frames'],
+  seed: ['seed', 'noise_seed'], width: ['width'], height: ['height'],
+  duration: ['duration', 'seconds', 'length', 'num_frames', 'frame_count', 'video_length', 'total_frames', 'frames'],
 };
 
 /** Keep every candidate visible. Title markers resolve selection, never hide alternatives. */
