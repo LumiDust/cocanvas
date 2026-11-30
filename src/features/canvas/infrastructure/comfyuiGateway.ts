@@ -192,8 +192,6 @@ function findInput(
 }
 
 const LOCAL_H3_NODE = /^MiniMaxH3(?:ImageToVideo|ReferenceToVideo)$/;
-const LOAD_IMAGE_NODE = /LoadImage/i;
-const DURATION_INPUTS = ['length', 'num_frames', 'frame_count', 'video_length', 'total_frames', 'frames', 'duration', 'seconds'];
 const LOCAL_H3_GEOMETRY_NODE = /^(?:MiniMaxH3(?:ImageToVideo|ReferenceToVideo)|EmptyMiniMaxH3LatentAV)$/;
 const H3_SIZES: Record<string, [number, number]> = {
   '16:9': [1344, 768], '9:16': [768, 1344], '1:1': [768, 768],
@@ -204,40 +202,10 @@ export function isLocalH3Workflow(workflowInput: unknown): boolean {
   return Object.values(asRecord(workflowInput) ?? {}).some((node) => LOCAL_H3_NODE.test(nonemptyString(asRecord(node)?.class_type)));
 }
 
-function findInputAmong(
-  workflow: Record<string, JsonRecord>,
-  classPattern: RegExp,
-  inputs: string[],
-): ComfyUIInputBinding | undefined {
-  const matches: ComfyUIInputBinding[] = [];
-  for (const [nodeId, node] of Object.entries(workflow)) {
-    if (!classPattern.test(nonemptyString(node.class_type))) continue;
-    const values = asRecord(node.inputs) ?? {};
-    for (const input of inputs) {
-      if (Object.prototype.hasOwnProperty.call(values, input) && !Array.isArray(values[input])) matches.push({ nodeId, input });
-    }
-    if (matches.length > 1) return undefined;
-  }
-  return matches.length === 1 ? matches[0] : undefined;
-}
-
-/** Explicit `OSC:<parameter>` title markers let a graph bind an input no class-name rule can find. */
-function findMarkedInput(workflow: Record<string, JsonRecord>, parameter: string): ComfyUIInputBinding | undefined {
-  const pattern = new RegExp('(?:OSC|ARCREEL):' + parameter + '\\b', 'i');
-  for (const [nodeId, node] of Object.entries(workflow)) {
-    const title = nonemptyString(asRecord(node._meta)?.title ?? node.title);
-    if (!pattern.test(title)) continue;
-    const values = asRecord(node.inputs) ?? {};
-    const numeric = Object.keys(values).filter((key) => typeof values[key] === 'number');
-    if (numeric.length === 1) return { nodeId, input: numeric[0] };
-  }
-  return undefined;
-}
-
 export function suggestComfyUIBindings(workflowInput: unknown): ComfyUIBindings {
   const workflow = cloneWorkflow(workflowInput);
   const imageNodes = Object.entries(workflow).filter(([, node]) =>
-    LOAD_IMAGE_NODE.test(nonemptyString(node.class_type))
+    /^LoadImage$/i.test(nonemptyString(node.class_type))
     && Object.prototype.hasOwnProperty.call(asRecord(node.inputs) ?? {}, 'image')
   );
   return {
@@ -246,10 +214,7 @@ export function suggestComfyUIBindings(workflowInput: unknown): ComfyUIBindings 
       ?? findInput(workflow, /^(?:KSamplerAdvanced|RandomNoise)$/i, 'noise_seed'),
     width: findInput(workflow, LOCAL_H3_GEOMETRY_NODE, 'width') ?? findInput(workflow, /^EmptyLatentImage$/i, 'width'),
     height: findInput(workflow, LOCAL_H3_GEOMETRY_NODE, 'height') ?? findInput(workflow, /^EmptyLatentImage$/i, 'height'),
-    duration: findMarkedInput(workflow, 'duration')
-      ?? findInput(workflow, LOCAL_H3_GEOMETRY_NODE, 'length')
-      ?? findInputAmong(workflow, LOCAL_H3_GEOMETRY_NODE, DURATION_INPUTS)
-      ?? findInputAmong(workflow, /MiniMax|H3/i, DURATION_INPUTS),
+    duration: findInput(workflow, LOCAL_H3_GEOMETRY_NODE, 'length'),
     images: imageNodes.map(([nodeId]) => ({ nodeId, input: 'image' })),
   };
 }
