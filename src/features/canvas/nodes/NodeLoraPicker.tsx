@@ -27,7 +27,7 @@ function workflowBaseName(providerId: string, workflowId: string): string | unde
  */
 export function NodeLoraPicker({ nodeId, modelId }: { nodeId: string; modelId: string | undefined }) {
   const { t } = useTranslation();
-  const extraParams = useCanvasStore((state) => state.nodes.find((node) => node.id === nodeId)?.data.extraParams as Record<string, unknown> | undefined);
+  const modelConfig = useCanvasStore((state) => state.nodes.find((node) => node.id === nodeId)?.data.modelConfig as { extraParams?: Record<string, unknown> } | undefined);
   const updateNodeData = useCanvasStore((state) => state.updateNodeData);
   const libraries = useLoraLibraryStore((state) => state.libraries);
 
@@ -38,6 +38,7 @@ export function NodeLoraPicker({ nodeId, modelId }: { nodeId: string; modelId: s
   const entries = libraries[loraLibraryKey(provider.baseUrl)]?.entries ?? [];
   if (!entries.length) return null;
 
+  const extraParams = modelConfig?.extraParams;
   const current = extraParams?.loras as Record<string, LoraChoice> | undefined;
   const chosen = current?.['camera-angle'];
   const capability = 'camera-angle';
@@ -49,7 +50,7 @@ export function NodeLoraPicker({ nodeId, modelId }: { nodeId: string; modelId: s
       capability={capability}
       value={chosen}
       onChange={(next) => updateNodeData(nodeId, {
-        extraParams: { ...(extraParams ?? {}), loras: next ? { ...(current ?? {}), [capability]: next } : undefined },
+        modelConfig: { ...(modelConfig ?? {}), extraParams: { ...(extraParams ?? {}), loras: next ? { ...(current ?? {}), [capability]: next } : undefined } },
       })}
     />
   </div>;
