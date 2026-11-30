@@ -19,6 +19,7 @@ import { CameraControlPanel } from '@/features/canvas/ui/CameraControlPanel';
 import { GeneratorFace } from '@/features/canvas/ui/GeneratorFace';
 import { NodeFrame, resolveNodeBox } from '@/features/canvas/ui/NodeFrame';
 import { useCanvasStore } from '@/stores/canvasStore';
+import { NodeLoraPicker } from './NodeLoraPicker';
 import { useSettingsStore } from '@/stores/settingsStore';
 import { getCanvasHistoryReuseOptions } from '@/features/library/application/projectLibraryActions';
 
@@ -124,6 +125,7 @@ function ImageEditComposer({ id, data, selected, draft, catalog, modelConfig, fa
           <>
             <ImageModelControls nodeId={id} catalog={catalog} value={modelConfig} onChange={changeModel} />
             <CameraChip active={data.cameraControl?.enabled === true} onClick={() => onCamera()} />
+            <NodeLoraPicker nodeId={id} modelId={modelConfig?.entryId} />
           </>
         )}
       />
