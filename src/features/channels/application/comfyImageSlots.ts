@@ -63,6 +63,32 @@ export function expandImageSlots(workflowInput: Record<string, Json>, bindingsIn
   return { workflow, bindings, added };
 }
 
+/**
+ * Drop reference slots the request does not fill. A LoadImage left with an empty
+ * value resolves to the input directory itself, which ComfyUI reports as a
+ * permission error rather than a missing file.
+ */
+export function pruneImageSlots(workflowInput: Record<string, Json>, bindingsInput: readonly { nodeId: string; input: string }[], count: number): { workflow: Record<string, Json>; bindings: { nodeId: string; input: string }[]; removed: number } {
+  const workflow = structuredClone(workflowInput);
+  const bindings = bindingsInput.slice(0, Math.max(count, 0));
+  const keep = new Set(bindings.map((binding) => binding.nodeId));
+  let removed = 0;
+  for (const [id, node] of Object.entries(workflowInput)) {
+    if (String((node as Json)?.class_type ?? '') !== 'LoadImage') continue;
+    if (keep.has(id)) continue;
+    delete workflow[id];
+    removed += 1;
+  }
+  const encoderId = Object.keys(workflow).find((id) => (workflow[id] as Json)?.class_type === 'TextEncodeQwenImage21');
+  if (encoderId) {
+    const inputs = asRecord((workflow[encoderId] as Json).inputs) ?? {};
+    for (const key of Object.keys(inputs)) if (key.startsWith('images.image_')) delete inputs[key];
+    bindings.forEach((binding, index) => { inputs['images.image_' + (index + 1)] = [binding.nodeId, 0]; });
+    (workflow[encoderId] as Json).inputs = inputs;
+  }
+  return { workflow, bindings, removed };
+}
+
 export function expandWorkflowSlots(definition: ComfyUIWorkflowDefinition, capacity: number): ComfyUIWorkflowDefinition {
   const { workflow, bindings, added } = expandImageSlots(definition.config.workflow as Record<string, Json>, definition.config.bindings?.images ?? [], capacity);
   if (!added) return definition;

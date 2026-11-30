@@ -4,7 +4,7 @@ import type { VideoInputSchema } from '@/features/canvas/application/videoInputS
 import type { CustomProviderConfig } from '@/stores/customProvidersStore';
 import { asRecord, cloneWorkflow, historyError, nodeInputs, nonemptyString, outputFile, safeKey, setInput, uploadedImageName, type ComfyOutputFile } from '@/features/channels/adapters/comfyui/workflow';
 import { resolveComfyUIWorkflow } from '@/features/channels/application/comfyWorkflows';
-import { expandImageSlots } from '@/features/channels/application/comfyImageSlots';
+import { expandImageSlots, pruneImageSlots } from '@/features/channels/application/comfyImageSlots';
 
 type JsonRecord = Record<string, unknown>;
 
@@ -333,6 +333,11 @@ export function prepareComfyUIWorkflow(
   const wanted = Math.min(Number((config.bindings as unknown as { maxImages?: number }).maxImages ?? 0), request.reference_images?.length ?? 0);
   const grown = wanted > config.bindings.images.length ? expandImageSlots(config.workflow as Record<string, Record<string, unknown>>, config.bindings.images, wanted) : null;
   if (grown) config = { ...config, workflow: grown.workflow as typeof config.workflow, bindings: { ...config.bindings, images: grown.bindings } as typeof config.bindings };
+  // An unfilled slot would point ComfyUI at the input directory, so drop the surplus.
+  if (uploadedNames.length && config.bindings.images.length > uploadedNames.length) {
+    const pruned = pruneImageSlots(config.workflow as Record<string, Record<string, unknown>>, config.bindings.images, uploadedNames.length);
+    config = { ...config, workflow: pruned.workflow as typeof config.workflow, bindings: { ...config.bindings, images: pruned.bindings } as typeof config.bindings };
+  }
   const workflow = cloneWorkflow(config.workflow);
   const bindings = effectiveBindings(config);
   // Validate every configured input before any upload, including an unused seed/image slot.

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { expandImageSlots, imageSlotCapacity } from './comfyImageSlots';
+import { expandImageSlots, imageSlotCapacity, pruneImageSlots } from './comfyImageSlots';
 
 const objectInfo = { TextEncodeQwenImage21: { input: { required: {
   clip: ['CLIP'], images: ['COMFY_AUTOGROW_V3', { names: ['image_1', 'image_2', 'image_3', 'image_4'] }],
@@ -23,6 +23,20 @@ describe('imageSlotCapacity', () => {
   it('reads the encoder capacity from object_info, not from the graph', () => {
     expect(imageSlotCapacity(objectInfo, workflow)).toBe(4);
     expect(imageSlotCapacity({}, workflow)).toBe(0);
+  });
+});
+
+describe('pruneImageSlots', () => {
+  it('drops unfilled slots and rebuilds the encoder links', () => {
+    const workflow = {
+      '6': { class_type: 'TextEncodeQwenImage21', inputs: { 'images.image_1': ['11', 0], 'images.image_2': ['12', 0] } },
+      '11': { class_type: 'LoadImage', inputs: { image: 'a.png' } },
+      '12': { class_type: 'LoadImage', inputs: { image: '' } },
+    };
+    const result = pruneImageSlots(workflow, [{ nodeId: '11', input: 'image' }, { nodeId: '12', input: 'image' }], 1);
+    expect(result.removed).toBe(1);
+    expect(Object.keys(result.workflow).sort()).toEqual(['11', '6']);
+    expect((result.workflow['6'] as { inputs: Record<string, unknown> }).inputs).toEqual({ 'images.image_1': ['11', 0] });
   });
 });
 
