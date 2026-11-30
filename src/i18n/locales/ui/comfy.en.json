@@ -24,6 +24,8 @@
   "loraKindUnknown": "Unknown kind",
   "loraRefresh": "Sync",
   "loraRebuild": "Rebuild names",
+  "deleteConnection": "Delete connection",
+  "deleteConnectionHint": "Removes this ComfyUI connection and its workflow configuration; existing jobs and results stay.",
   "loraSyncing": "Syncing…",
   "loraEmpty": "Not synced yet. Sync to read the LoRAs installed on this connection.",
   "loraAlias": "Alias",
