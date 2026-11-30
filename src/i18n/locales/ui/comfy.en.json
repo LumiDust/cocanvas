@@ -23,6 +23,7 @@
   "loraVideo": "Video",
   "loraKindUnknown": "Unknown kind",
   "loraRefresh": "Sync",
+  "loraRebuild": "Rebuild names",
   "loraSyncing": "Syncing…",
   "loraEmpty": "Not synced yet. Sync to read the LoRAs installed on this connection.",
   "loraAlias": "Alias",

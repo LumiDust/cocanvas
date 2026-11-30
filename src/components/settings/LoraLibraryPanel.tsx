@@ -14,6 +14,7 @@ export function LoraLibraryPanel({ provider }: { provider: CustomProviderConfig 
   const libraryKey = loraLibraryKey(provider.baseUrl);
   const library = useLoraLibraryStore((state) => state.libraries[libraryKey]);
   const annotate = useLoraLibraryStore((state) => state.annotate);
+  const rebuild = useLoraLibraryStore((state) => state.rebuild);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [drafts, setDrafts] = useState<Record<string, string>>({});
@@ -45,6 +46,8 @@ export function LoraLibraryPanel({ provider }: { provider: CustomProviderConfig 
   return <div className="flex flex-col gap-2 rounded-lg border border-line p-3" data-testid="lora-library">
     <div className="flex items-center justify-between gap-2">
       <p className="text-xs font-medium">{t('ui.comfy.loraLibrary')}{entries.length ? ' · ' + entries.length : ''}</p>
+      <button type="button" className="rounded-md border border-line px-2 py-1 text-xs"
+        onClick={() => rebuild(libraryKey)}>{t('ui.comfy.loraRebuild')}</button>
       <button type="button" onClick={() => setOpen((value) => !value)} className="rounded-md border border-line px-2 py-1 text-xs">
         {open ? t('ui.comfy.loraCollapse') : t('ui.comfy.loraExpand')}
       </button>

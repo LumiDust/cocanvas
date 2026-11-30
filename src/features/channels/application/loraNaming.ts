@@ -3,10 +3,10 @@ const TAG_RULES: { tag: string; pattern: RegExp }[] = [
   { tag: 'camera-angle', pattern: /(qma|camera|angle|multiangle|multi-view|多角|机位)/i },
   { tag: 'character', pattern: /(character|char_|person|denia|wuthering|robertlu|karin|daniya)/i },
   { tag: 'style', pattern: /(style|anime|illustrious|noob|aesthetic|art)/i },
-  { tag: 'lighting', pattern: /(light|lighting|relight|shadow|光影)/i },
+  { tag: 'lighting', pattern: /(\blight\b|lighting|relight|shadow|光影)/i },
   { tag: 'motion', pattern: /(motion|pose|action|fight|walk|动作|姿态)/i },
   { tag: 'upscale', pattern: /(upscale|super.?resolution|hires|4x)/i },
-  { tag: 'speed', pattern: /(turbo|lightning|fast|distill|lightx|加速|蒸馏)/i },
+  { tag: 'speed', pattern: /(turbo|lightning|\bfast\b|distill|lightx|加速|蒸馏)/i },
 ];
 
 /** Base-model families, longest patterns first so specific names win. */
@@ -90,10 +90,24 @@ function stepDetail(stem: string): string | undefined {
  * A useful alias keeps the details that distinguish two LoRAs of the same family:
  * base model, step count and function, not just the category word.
  */
-export function suggestAlias(file: string): string | undefined {
+/** Label for a metadata base model such as `qwen_image_2` or `sdxl_base_v1-0`. */
+export function baseModelLabel(baseModel: string | undefined): string | undefined {
+  if (!baseModel) return undefined;
+  if (/qwen_image_?2/i.test(baseModel)) return 'Qwen2.1';
+  if (/qwen_image/i.test(baseModel)) return 'Qwen';
+  if (/sdxl/i.test(baseModel)) return 'SDXL';
+  if (/illustrious/i.test(baseModel)) return 'Illustrious';
+  if (/noob/i.test(baseModel)) return 'Noob';
+  if (/anima/i.test(baseModel)) return 'Anima';
+  if (/wan|scail/i.test(baseModel)) return 'Wan2.1';
+  if (/h3|minimax/i.test(baseModel)) return 'H3';
+  return baseModel;
+}
+
+export function suggestAlias(file: string, baseModel?: string): string | undefined {
   const stem = file.replace(/\.[^.]+$/, '');
   const parts: string[] = [];
-  const model = suggestBaseModel(stem);
+  const model = baseModelLabel(baseModel) ?? suggestBaseModel(stem);
   if (model) parts.push(model);
   const steps = stepDetail(stem);
   const fn = FUNCTIONS.find((rule) => rule.test.test(stem))?.label;
@@ -102,5 +116,5 @@ export function suggestAlias(file: string): string | undefined {
   else if (fn) parts.push(fn);
   if (parts.length) return parts.join(' · ');
   const words = stem.replace(/[_-]+/g, ' ').trim();
-  return words.length > 0 && words.length <= 24 ? words : undefined;
+  return words.length > 0 ? words.slice(0, 40) : undefined;
 }
