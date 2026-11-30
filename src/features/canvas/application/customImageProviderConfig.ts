@@ -386,8 +386,11 @@ export function createEmptyCustomImageProviderDraft(): CustomImageProviderDraft 
 
 export function customImageProviderConfigToDraft(provider: CustomProviderConfig): CustomImageProviderDraft {
   const extraParams = isPlainRecord(provider.extraParams) ? { ...provider.extraParams } : {};
-  const selectedWorkflow = provider.apiStyle === 'comfyui' && provider.comfyWorkflows
-    ? resolveComfyUIWorkflow(provider) : undefined;
+  // Deleting the last workflow must not break rendering: fall back to a workflow-less draft.
+  let selectedWorkflow: ReturnType<typeof resolveComfyUIWorkflow> | undefined;
+  if (provider.apiStyle === 'comfyui' && provider.comfyWorkflows) {
+    try { selectedWorkflow = resolveComfyUIWorkflow(provider); } catch { selectedWorkflow = undefined; }
+  }
   if (selectedWorkflow) extraParams.comfyui = structuredClone(selectedWorkflow.config);
   const resolvedContract = resolveCustomImageRequestContract(provider);
   const contract = resolvedContract.value;
