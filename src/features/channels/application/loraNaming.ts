@@ -58,6 +58,17 @@ export function baseModelMismatch(workflowModel: string | undefined, loraBaseMod
   return { workflow: left, lora: right };
 }
 
+const VIDEO_FAMILIES = /wan|h3|minimax|scail|ltx|hunyuan.?video/i;
+const IMAGE_FAMILIES = /qwen|sdxl|illustrious|noob|anima|flux|sd15|sd_?1/i;
+
+/** Media kind inferred from the base model; unknown stays undefined rather than guessed. */
+export function mediaKindOf(baseModel: string | undefined): 'image' | 'video' | undefined {
+  if (!baseModel) return undefined;
+  if (VIDEO_FAMILIES.test(baseModel)) return 'video';
+  if (IMAGE_FAMILIES.test(baseModel)) return 'image';
+  return undefined;
+}
+
 export function suggestTags(file: string): string[] {
   return TAG_RULES.filter((rule) => rule.pattern.test(file)).map((rule) => rule.tag);
 }
