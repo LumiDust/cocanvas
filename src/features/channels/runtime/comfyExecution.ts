@@ -216,6 +216,8 @@ export function comfyChannelJobFromRequest(cfg: CustomProviderConfig, model: str
 function dependencies(id: string, snapshot: ComfyExecutionSnapshot, secrets: Secrets): ComfyUIDependencies {
   const network = { ...useSettingsStore.getState().generationNetworkSettings, route: jobs.get(id)?.network_route ?? useSettingsStore.getState().generationNetworkSettings.route };
   const http = createChannelHttpTransport(network);
+  // A fresh name per submission keeps a leftover file from blocking the upload.
+  const uploadStamp = Date.now().toString(36);
   const base = adapterSnapshot(snapshot);
   const wsSupported = network.route === 'system' && !['bearer', 'header'].includes(base.auth.mode)
     && !(snapshot.recoveryRoute?.headerNames ?? snapshot.headerNames).length;
@@ -253,7 +255,7 @@ function dependencies(id: string, snapshot: ComfyExecutionSnapshot, secrets: Sec
       }
       const body = request.body?.mode === 'json' ? { mode: 'json' as const, json: request.body.json as JsonValue }
         : request.body?.mode === 'multipart' ? { mode: 'multipart' as const, fields: request.body.fields, files: request.body.files.map(({ name, file }) => ({ name, path: file.path,
-          filename: `canvas-${file.assetId}.${file.mime.split('/')[1]?.replace('jpeg', 'jpg') ?? 'png'}`, mime: file.mime })) } : { mode: 'none' as const };
+          filename: `canvas-${file.assetId}-${uploadStamp}.${file.mime.split('/')[1]?.replace('jpeg', 'jpg') ?? 'png'}`, mime: file.mime })) } : { mode: 'none' as const };
       const response = await http({ ...request, url: url.href, headers, body });
       let payload: unknown;
       // The channel transport hands back the decoded body as bodyText; any other field reads as empty.
