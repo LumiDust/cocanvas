@@ -9,6 +9,7 @@ import type { ComfyUIBindings } from '../adapters/comfyui/bindings';
 import { applyComfyUIAuth, resolveComfyUIProviderAuth, resolveComfyUIUrls, type ComfyUIAuth } from '../adapters/comfyui/url';
 import { asRecord, nodeInputs, setInput } from '../adapters/comfyui/workflow';
 import { resolveLoraForCapability } from '@/features/channels/application/loraCatalog';
+import { loraLibraryKey } from '@/features/channels/application/loraSync';
 import { useLoraLibraryStore } from '@/features/channels/store/loraLibraryStore';
 import { createChannelHttpTransport } from './transport';
 import type { JobInput, JsonValue, Output } from './types';
@@ -154,7 +155,7 @@ export function comfyChannelJobFromRequest(cfg: CustomProviderConfig, model: str
   // A slot that names a capability resolves to the single tagged LoRA, so tagging once is enough.
   let loraSelections = asRecord(request.extra_params?.loras);
   if (!loraSelections && loraSlots?.length) {
-    const entries = useLoraLibraryStore.getState().libraries[cfg.id]?.entries ?? [];
+    const entries = useLoraLibraryStore.getState().libraries[loraLibraryKey(cfg.baseUrl)]?.entries ?? [];
     const resolved: Record<string, JsonValue> = {};
     for (const slot of loraSlots) {
       if (!slot.capability) continue;

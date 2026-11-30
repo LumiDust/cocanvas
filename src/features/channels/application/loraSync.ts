@@ -2,6 +2,11 @@ import { useLoraLibraryStore } from '../store/loraLibraryStore';
 import { suggestAlias, suggestTags } from './loraNaming';
 
 /** ComfyUI reports installed LoRAs as a JSON array of filenames. Anything else yields no entries. */
+/** LoRAs live on the server, not on one channel: key the library by origin so channels share it. */
+export function loraLibraryKey(baseUrl: string): string {
+  try { return new URL(baseUrl).origin; } catch { return baseUrl; }
+}
+
 export function parseLoraNames(body: unknown): string[] {
   if (!Array.isArray(body)) return [];
   return body.filter((name): name is string => typeof name === 'string' && name.trim().length > 0).map((name) => name.trim());

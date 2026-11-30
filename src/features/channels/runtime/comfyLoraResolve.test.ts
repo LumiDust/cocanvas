@@ -25,7 +25,7 @@ const withSelection = { model: 'custom:comfy-lora:wf', prompt: 'a tree', size: '
   extra_params: { loras: { 'camera-angle': { name: 'explicit.safetensors', strength: 0.5 } } } } as never;
 
 function tag(entries: { id: string; file: string; tags: string[] }[]) {
-  useLoraLibraryStore.setState({ libraries: { 'comfy-lora': { entries: entries.map((entry) => ({ ...entry, updatedAt: 1 })), syncedAt: 1, missing: [] } } });
+  useLoraLibraryStore.setState({ libraries: { 'http://127.0.0.1:8188': { entries: entries.map((entry) => ({ ...entry, updatedAt: 1 })), syncedAt: 1, missing: [] } } });
 }
 
 beforeEach(() => { useLoraLibraryStore.setState({ libraries: {} }); });
