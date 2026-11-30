@@ -11,6 +11,7 @@ import { asRecord, nodeInputs, setInput } from '../adapters/comfyui/workflow';
 import { resolveLoraForCapability } from '@/features/channels/application/loraCatalog';
 import { loraLibraryKey } from '@/features/channels/application/loraSync';
 import { baseModelMismatch } from '@/features/channels/application/loraNaming';
+import { expandImageSlots } from '@/features/channels/application/comfyImageSlots';
 import { useLoraLibraryStore } from '@/features/channels/store/loraLibraryStore';
 import { createChannelHttpTransport } from './transport';
 import type { JobInput, JsonValue, Output } from './types';
@@ -138,6 +139,13 @@ export function comfyChannelJobFromRequest(cfg: CustomProviderConfig, model: str
   const legacyBindings = { ...suggestComfyUIBindings(config.workflow), ...Object.fromEntries(Object.entries(config.bindings).filter(([name, value]) => name !== 'images' && name !== 'loras' && value)) };
   legacyBindings.images = config.bindings.images.length ? config.bindings.images : suggestComfyUIBindings(config.workflow).images;
   const count = request.reference_images?.length ?? 0;
+  // Grow only to what this task needs, bounded by the encoder capacity recorded at import.
+  const capacity = Number((config.bindings as unknown as { maxImages?: number }).maxImages ?? 0);
+  if (count > config.bindings.images.length && capacity > config.bindings.images.length) {
+    const grown = expandImageSlots(config.workflow as Record<string, Record<string, unknown>>, config.bindings.images, Math.min(capacity, count));
+    config.workflow = grown.workflow as typeof config.workflow;
+    config.bindings = { ...config.bindings, images: grown.bindings } as typeof config.bindings;
+  }
   const workflow = prepareComfyUIWorkflow(config, request, Array.from({ length: count }, (_, index) => `reference-${index + 1}.png`));
   // Upload names are not known yet. Keep original server filenames in the snapshot.
   for (const binding of legacyBindings.images) setInput(workflow, binding, nodeInputs(config.workflow, binding.nodeId)[binding.input]);

@@ -14,6 +14,7 @@ export const comfyWorkflowConfigSchema = z.object({
     duration: bindingSchema.optional(), resolution: bindingSchema.optional(), aspectRatio: bindingSchema.optional(),
     images: z.array(bindingSchema).optional(),
     loras: z.array(loraBindingSchema).optional(),
+    maxImages: z.number().int().nonnegative().optional(),
   }).strict().optional(),
   outputNodeIds: z.array(z.string().min(1)).optional(),
   pollIntervalMs: z.number().finite().positive().optional(),

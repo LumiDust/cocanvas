@@ -4,6 +4,7 @@ import type { VideoInputSchema } from '@/features/canvas/application/videoInputS
 import type { CustomProviderConfig } from '@/stores/customProvidersStore';
 import { asRecord, cloneWorkflow, historyError, nodeInputs, nonemptyString, outputFile, safeKey, setInput, uploadedImageName, type ComfyOutputFile } from '@/features/channels/adapters/comfyui/workflow';
 import { resolveComfyUIWorkflow } from '@/features/channels/application/comfyWorkflows';
+import { expandImageSlots } from '@/features/channels/application/comfyImageSlots';
 
 type JsonRecord = Record<string, unknown>;
 
@@ -172,7 +173,11 @@ export function parseComfyUIConfig(cfg: CustomProviderConfig, modelId?: string):
     workflow,
     mediaType: selected.mediaType,
     // LoRA slots are not scalar bindings; keep them alongside the parsed ones.
-    bindings: { ...parseBindings(raw.bindings), ...(raw.bindings?.loras?.length ? { loras: raw.bindings.loras } : {}) } as ComfyUIConfig['bindings'],
+    bindings: {
+      ...parseBindings(raw.bindings),
+      ...(raw.bindings?.loras?.length ? { loras: raw.bindings.loras } : {}),
+      ...(typeof raw.bindings?.maxImages === 'number' ? { maxImages: raw.bindings.maxImages } : {}),
+    } as ComfyUIConfig['bindings'],
     outputNodeIds: outputNodeIds as string[],
     pollIntervalMs: boundedNumber(raw.pollIntervalMs, 1500, 500, 10000),
     pollTimeoutMs: boundedNumber(raw.pollTimeoutMs, 10 * 60 * 1000, 5000, 30 * 60 * 1000),
@@ -321,6 +326,10 @@ export function prepareComfyUIWorkflow(
   request: GenerateRequest,
   uploadedNames: string[] = [],
 ): Record<string, JsonRecord> {
+  // Grow reference slots only to what this request needs, bounded by the encoder capacity.
+  const wanted = Math.min(Number((config.bindings as unknown as { maxImages?: number }).maxImages ?? 0), request.reference_images?.length ?? 0);
+  const grown = wanted > config.bindings.images.length ? expandImageSlots(config.workflow as Record<string, Record<string, unknown>>, config.bindings.images, wanted) : null;
+  if (grown) config = { ...config, workflow: grown.workflow as typeof config.workflow, bindings: { ...config.bindings, images: grown.bindings } as typeof config.bindings };
   const workflow = cloneWorkflow(config.workflow);
   const bindings = effectiveBindings(config);
   // Validate every configured input before any upload, including an unused seed/image slot.
@@ -389,8 +398,9 @@ export function prepareComfyUIWorkflow(
   const referenceCount = request.reference_images?.length ?? 0;
   const requirements = getComfyUIReferenceRequirements(config);
   if (referenceCount < requirements.min) throw new Error(`工作流至少需要 ${requirements.min} 张画布参考图；请连接参考图或在工作流中填写服务器图片文件名。`);
-  if (referenceCount > bindings.images.length) {
-    throw new Error(`工作流只有 ${bindings.images.length} 个参考图输入，画布传入 ${referenceCount} 张；请增加 LoadImage 映射或减少参考图。`);
+  const slotCapacity = Math.max(bindings.images.length, Number((config.bindings as unknown as { maxImages?: number }).maxImages ?? 0));
+  if (referenceCount > slotCapacity) {
+    throw new Error(`工作流只有 ${slotCapacity} 个参考图输入，画布传入 ${referenceCount} 张；请增加 LoadImage 映射或减少参考图。`);
   }
   if (uploadedNames.length !== referenceCount) throw new Error('ComfyUI 参考图上传结果数量不匹配。');
   uploadedNames.forEach((name, index) => setInput(workflow, bindings.images[index], name));
