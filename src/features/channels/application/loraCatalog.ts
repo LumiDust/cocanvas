@@ -11,6 +11,12 @@ export interface LoraEntry {
   updatedAt: number;
 }
 
+/** One chosen LoRA for a slot: the file name as ComfyUI knows it, plus an optional strength. */
+export interface LoraSlotSelection {
+  name: string;
+  strength?: number;
+}
+
 export interface LoraSyncResult {
   entries: LoraEntry[];
   added: string[];

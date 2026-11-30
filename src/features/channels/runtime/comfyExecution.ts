@@ -131,7 +131,7 @@ async function save(id: string, patch: Partial<GenerationJobStatus>, create = fa
 export function comfyChannelJobFromRequest(cfg: CustomProviderConfig, model: string, request: GenerateRequest, id: string): ComfyExecutionSnapshot {
   const config = parseComfyUIConfig(cfg, model);
   if (request.reference_videos?.length || request.reference_audios?.length) throw new Error('ComfyUI 参考素材目前只支持图片');
-  const legacyBindings = { ...suggestComfyUIBindings(config.workflow), ...Object.fromEntries(Object.entries(config.bindings).filter(([name, value]) => name !== 'images' && value)) };
+  const legacyBindings = { ...suggestComfyUIBindings(config.workflow), ...Object.fromEntries(Object.entries(config.bindings).filter(([name, value]) => name !== 'images' && name !== 'loras' && value)) };
   legacyBindings.images = config.bindings.images.length ? config.bindings.images : suggestComfyUIBindings(config.workflow).images;
   const count = request.reference_images?.length ?? 0;
   const workflow = prepareComfyUIWorkflow(config, request, Array.from({ length: count }, (_, index) => `reference-${index + 1}.png`));

@@ -3,12 +3,17 @@ import type { CustomProviderConfig } from '@/stores/customProvidersStore';
 import { cloneWorkflow } from '../adapters/comfyui/workflow';
 
 const bindingSchema = z.object({ nodeId: z.string().min(1), input: z.string().min(1) }).strict();
+/** A LoRA loader slot: which capability it serves, and which inputs carry the file and its strength. */
+export const loraBindingSchema = z.object({
+  nodeId: z.string().min(1), nameInput: z.string().min(1), strengthInput: z.string().min(1).optional(), capability: z.string().trim().min(1).optional(),
+}).strict();
 export const comfyWorkflowConfigSchema = z.object({
   workflow: z.record(z.string(), z.record(z.string(), z.unknown())),
   bindings: z.object({
     prompt: bindingSchema.optional(), seed: bindingSchema.optional(), width: bindingSchema.optional(), height: bindingSchema.optional(),
     duration: bindingSchema.optional(), resolution: bindingSchema.optional(), aspectRatio: bindingSchema.optional(),
     images: z.array(bindingSchema).optional(),
+    loras: z.array(loraBindingSchema).optional(),
   }).strict().optional(),
   outputNodeIds: z.array(z.string().min(1)).optional(),
   pollIntervalMs: z.number().finite().positive().optional(),

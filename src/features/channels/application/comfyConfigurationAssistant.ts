@@ -30,8 +30,10 @@ export function parseComfyConfigurationSuggestion(text: string, rawWorkflow: unk
 export function validateComfyConfigurationSuggestion(input: unknown, rawWorkflow: unknown): ComfyConfigurationSuggestion {
   const workflow = cloneWorkflow(rawWorkflow);
   const result = comfyConfigurationSuggestionSchema.parse(input);
-  for (const value of Object.values(result.bindings)) {
-    for (const binding of Array.isArray(value) ? value : value ? [value] : []) {
+  for (const [name, value] of Object.entries(result.bindings)) {
+    // LoRA slots carry name/strength inputs, not a single scalar input.
+    if (name === 'loras') continue;
+    for (const binding of (Array.isArray(value) ? value : value ? [value] : []) as { nodeId: string; input: string }[]) {
       const inputs = nodeInputs(workflow, binding.nodeId);
       if (!Object.hasOwn(inputs, binding.input) || !['string', 'number', 'boolean'].includes(typeof inputs[binding.input])
         || /api.?key|token|secret|password|authorization|cookie|credential|private.?key/i.test(binding.input)) throw new Error(`无效绑定 ${binding.nodeId}.${binding.input}：只能选择非凭据的可写标量输入，不能选择连线。`);

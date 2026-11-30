@@ -82,7 +82,7 @@ function patchWorkflow(snapshot: ComfyUIJobSnapshot, job: JobInput, uploadedName
   const workflow = cloneWorkflow(snapshot.workflow);
   if (!snapshot.bindings.prompt) throw new Error('请选择 ComfyUI 提示词节点及其输入字段。');
   for (const [parameter, binding] of Object.entries(snapshot.bindings)) {
-    if (!binding) continue;
+    if (!binding || parameter === 'loras') continue;
     if (!safeKey(binding.nodeId) || !Object.prototype.hasOwnProperty.call(workflow, binding.nodeId)) throw new Error(`ComfyUI 绑定节点 ${binding.nodeId} 不存在。`);
     if (parameter === 'output') continue;
     const image = /^image([1-9]\d*)$/.exec(parameter);

@@ -323,7 +323,8 @@ export function prepareComfyUIWorkflow(
   const workflow = cloneWorkflow(config.workflow);
   const bindings = effectiveBindings(config);
   // Validate every configured input before any upload, including an unused seed/image slot.
-  for (const binding of Object.values(bindings)) {
+  for (const [name, binding] of Object.entries(bindings)) {
+    if (name === 'loras') continue;
     if (Array.isArray(binding)) binding.forEach((item) => bindingValue(config, item));
     else if (binding) bindingValue(config, binding);
   }
