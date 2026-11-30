@@ -148,12 +148,17 @@ export function comfyChannelJobFromRequest(cfg: CustomProviderConfig, model: str
   }
   legacyBindings.images.forEach((binding, index) => { bindings[`image${index + 1}`] = binding; });
   if (config.outputNodeIds[0]) bindings.output = { nodeId: config.outputNodeIds[0], input: '$output' };
+  const loraSlots = (config.bindings as unknown as { loras?: { nodeId: string; nameInput: string; strengthInput?: string; capability?: string }[] }).loras;
+  const loraSelections = asRecord(request.extra_params?.loras);
+  if (loraSelections) params.loras = loraSelections as unknown as JsonValue;
   const { config: auth, prefix: authPrefix } = resolveComfyUIProviderAuth(cfg);
   const secrets = readSecrets(cfg, model);
   const job = createComfyUIJob({ jobId: id, channelId: cfg.id, modelId: model, prompt: request.prompt, params,
     operation: config.mediaType === 'video' ? 'video.generate' : count ? 'image.edit' : 'image.generate', refs: (request.reference_images ?? []).map((path, index) => ({
       kind: 'image', assetId: `image-${index}`, path, mime: /^data:([^;,]+)/.exec(path)?.[1] ?? 'image/png',
-    })), count: 1 }, { baseUrl: cfg.baseUrl, workflow, bindings, auth, mediaKind: config.mediaType,
+    })), count: 1 }, { baseUrl: cfg.baseUrl, workflow,
+    bindings: { ...bindings, ...(loraSlots?.length ? { loras: loraSlots } : {}) } as typeof bindings,
+    auth, mediaKind: config.mediaType,
     comfyOrgKeyRequired: Boolean(secrets.comfyOrgKey), outputNodeIds: config.outputNodeIds });
   const snapshot: ComfyExecutionSnapshot = { version: 2, adapter: 'comfyui', input: { ...job, prompt: '', refs: [] }, pollIntervalMs: config.pollIntervalMs, pollTimeoutMs: config.pollTimeoutMs,
     authPrefix, headerNames: Object.keys(cfg.extraHeaders ?? {}), queryNames: Object.keys(cfg.queryParams ?? {}) };
