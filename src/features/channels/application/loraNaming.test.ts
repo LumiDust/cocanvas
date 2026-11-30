@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { suggestAlias, suggestBaseModel, suggestTags } from './loraNaming';
+import { baseModelMismatch, suggestAlias, suggestBaseModel, suggestTags } from './loraNaming';
 
 describe('suggestTags', () => {
   it('recognises the camera-angle LoRA', () => {
@@ -14,6 +14,18 @@ describe('suggestBaseModel', () => {
   it('names the family', () => {
     expect(suggestBaseModel('qwen-image-2.1-qma-camera-angles.safetensors')).toBe('Qwen2.1');
     expect(suggestBaseModel('wan2.1_SCAIL_2_DPO.safetensors')).toBe('Wan2.1');
+  });
+});
+
+describe('baseModelMismatch', () => {
+  it('flags a real family mismatch', () => {
+    expect(baseModelMismatch('minimax_h3_ref2va_pruned_int8.safetensors', 'sdxl_base_v1-0')).toEqual({ workflow: 'h3', lora: 'sdxl' });
+  });
+
+  it('stays quiet when either side is unknown or the families agree', () => {
+    expect(baseModelMismatch('minimax_h3_ref2va.safetensors', 'minimax_h3')).toBeUndefined();
+    expect(baseModelMismatch(undefined, 'sdxl_base_v1-0')).toBeUndefined();
+    expect(baseModelMismatch('mystery.safetensors', 'sdxl_base_v1-0')).toBeUndefined();
   });
 });
 

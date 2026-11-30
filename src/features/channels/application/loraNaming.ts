@@ -33,6 +33,31 @@ const FUNCTIONS: { test: RegExp; label: string }[] = [
   { test: /style|anime|aesthetic/i, label: '画风' },
 ];
 
+const FAMILY_ALIASES: { test: RegExp; family: string }[] = [
+  { test: /qwen/i, family: 'qwen' },
+  { test: /illustrious|noob|sdxl/i, family: 'sdxl' },
+  { test: /anima/i, family: 'anima' },
+  { test: /wan|scail/i, family: 'wan' },
+  { test: /h3|minimax/i, family: 'h3' },
+];
+
+/** Coarse family of a model file, used to compare a LoRA against the workflow base. */
+export function modelFamily(name: string | undefined): string | undefined {
+  if (!name) return undefined;
+  return FAMILY_ALIASES.find((rule) => rule.test.test(name))?.family;
+}
+
+/**
+ * Report a base-model mismatch only when both sides are known and differ;
+ * unknown metadata must never block a run.
+ */
+export function baseModelMismatch(workflowModel: string | undefined, loraBaseModel: string | undefined): { workflow: string; lora: string } | undefined {
+  const left = modelFamily(workflowModel);
+  const right = modelFamily(loraBaseModel);
+  if (!left || !right || left === right) return undefined;
+  return { workflow: left, lora: right };
+}
+
 export function suggestTags(file: string): string[] {
   return TAG_RULES.filter((rule) => rule.pattern.test(file)).map((rule) => rule.tag);
 }

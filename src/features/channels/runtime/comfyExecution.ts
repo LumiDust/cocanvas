@@ -10,6 +10,7 @@ import { applyComfyUIAuth, resolveComfyUIProviderAuth, resolveComfyUIUrls, type 
 import { asRecord, nodeInputs, setInput } from '../adapters/comfyui/workflow';
 import { resolveLoraForCapability } from '@/features/channels/application/loraCatalog';
 import { loraLibraryKey } from '@/features/channels/application/loraSync';
+import { baseModelMismatch } from '@/features/channels/application/loraNaming';
 import { useLoraLibraryStore } from '@/features/channels/store/loraLibraryStore';
 import { createChannelHttpTransport } from './transport';
 import type { JobInput, JsonValue, Output } from './types';
@@ -165,6 +166,20 @@ export function comfyChannelJobFromRequest(cfg: CustomProviderConfig, model: str
     if (Object.keys(resolved).length) loraSelections = resolved;
   }
   if (loraSelections) params.loras = loraSelections as unknown as JsonValue;
+  if (loraSelections) {
+    // A LoRA trained on another family cannot run here; refuse before spending a queue slot.
+    const workflowModel = Object.values(workflow)
+      .map((node) => { const inputs = asRecord(node.inputs); const value = inputs?.unet_name ?? inputs?.ckpt_name; return typeof value === 'string' ? value : undefined; })
+      .find((value): value is string => typeof value === 'string');
+    const entries = useLoraLibraryStore.getState().libraries[loraLibraryKey(cfg.baseUrl)]?.entries ?? [];
+    for (const selection of Object.values(loraSelections)) {
+      const chosen = asRecord(selection);
+      const name = typeof chosen?.name === 'string' ? chosen.name : undefined;
+      const entry = name ? entries.find((item) => item.file === name) : undefined;
+      const mismatch = baseModelMismatch(workflowModel, entry?.baseModel);
+      if (mismatch) throw new Error(`LoRA ${name} 的底模属于 ${mismatch.lora}，当前工作流是 ${mismatch.workflow}，不能混用。`);
+    }
+  }
   const { config: auth, prefix: authPrefix } = resolveComfyUIProviderAuth(cfg);
   const secrets = readSecrets(cfg, model);
   const job = createComfyUIJob({ jobId: id, channelId: cfg.id, modelId: model, prompt: request.prompt, params,
