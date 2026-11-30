@@ -204,7 +204,9 @@ function dependencies(id: string, snapshot: ComfyExecutionSnapshot, secrets: Sec
           filename: `canvas-${file.assetId}.${file.mime.split('/')[1]?.replace('jpeg', 'jpg') ?? 'png'}`, mime: file.mime })) } : { mode: 'none' as const };
       const response = await http({ ...request, url: url.href, headers, body });
       let payload: unknown;
-      try { payload = JSON.parse(response.bodyText ?? ''); } catch { payload = { error: response.bodyText ?? '' }; }
+      // CustomHttpResponse carries the decoded body as `text`; reading any other field silently yields an empty payload.
+      const raw = response.text ?? '';
+      try { payload = JSON.parse(raw); } catch { payload = { error: raw }; }
       return { status: response.status, body: payload };
     } };
 }
