@@ -96,7 +96,9 @@ function patchWorkflow(snapshot: ComfyUIJobSnapshot, job: JobInput, uploadedName
     if (!safeKey(binding.nodeId) || !Object.prototype.hasOwnProperty.call(workflow, binding.nodeId)) throw new Error(`ComfyUI 绑定节点 ${binding.nodeId} 不存在。`);
     if (parameter === 'output') continue;
     const image = /^image([1-9]\d*)$/.exec(parameter);
-    const value = parameter === 'prompt' ? job.prompt : image ? uploadedNames[Number(image[1]) - 1] : job.params[parameter];
+    const triggers = Array.isArray(job.params.loraTriggers) ? job.params.loraTriggers.filter((word): word is string => typeof word === 'string' && !job.prompt.includes(word)) : [];
+    const promptText = triggers.length ? triggers.join(', ') + ', ' + job.prompt : job.prompt;
+    const value = parameter === 'prompt' ? promptText : image ? uploadedNames[Number(image[1]) - 1] : job.params[parameter];
     // Validate all configured bindings before uploads, even if a value is unused.
     const inputs = asRecord(workflow[binding.nodeId].inputs);
     if (!inputs || !safeKey(binding.input) || !Object.prototype.hasOwnProperty.call(inputs, binding.input)) throw new Error(`ComfyUI 节点 ${binding.nodeId} 没有输入字段 ${binding.input}。`);

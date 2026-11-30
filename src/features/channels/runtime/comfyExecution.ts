@@ -182,6 +182,16 @@ export function comfyChannelJobFromRequest(cfg: CustomProviderConfig, model: str
   }
   const { config: auth, prefix: authPrefix } = resolveComfyUIProviderAuth(cfg);
   const secrets = readSecrets(cfg, model);
+  // Trigger words belong to the LoRA, not to the user: prepend the ones the prompt is missing.
+  const chosenNames = new Set(Object.values(loraSelections ?? {})
+    .map((item) => { const record = asRecord(item); return typeof record?.name === 'string' ? record.name : ''; })
+    .filter(Boolean));
+  const triggerWords = (useLoraLibraryStore.getState().libraries[loraLibraryKey(cfg.baseUrl)]?.entries ?? [])
+    .filter((entry) => chosenNames.has(entry.file))
+    .flatMap((entry) => entry.triggerWords ?? [])
+    .filter((word) => word.length > 0 && !request.prompt.includes(word));
+  // The snapshot deliberately blanks the prompt; the adapter writes it at submit time.
+  if (triggerWords.length) params.loraTriggers = triggerWords as unknown as JsonValue;
   const job = createComfyUIJob({ jobId: id, channelId: cfg.id, modelId: model, prompt: request.prompt, params,
     operation: config.mediaType === 'video' ? 'video.generate' : count ? 'image.edit' : 'image.generate', refs: (request.reference_images ?? []).map((path, index) => ({
       kind: 'image', assetId: `image-${index}`, path, mime: /^data:([^;,]+)/.exec(path)?.[1] ?? 'image/png',
