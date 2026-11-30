@@ -3,8 +3,6 @@ import { Plus } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { ComfyWorkflowManager } from './ComfyWorkflowManager';
-import { LoraLibraryPanel } from './LoraLibraryPanel';
-import { loraLibraryKey } from '@/features/channels/application/loraSync';
 import { UiButton } from '@/components/ui';
 import { useCustomProvidersStore } from '@/stores/customProvidersStore';
 import { CustomImageProviderWorkbench } from './CustomImageProviderWorkbench';
@@ -12,8 +10,6 @@ import { CustomImageProviderWorkbench } from './CustomImageProviderWorkbench';
 export function ComfyUISettingsSection() {
   const { t } = useTranslation();
   const providers = useCustomProvidersStore((state) => state.providers).filter((provider) => provider.apiStyle === 'comfyui');
-  // One library per server: several channels can point at the same ComfyUI.
-  const servers = providers.filter((provider, index) => providers.findIndex((other) => loraLibraryKey(other.baseUrl) === loraLibraryKey(provider.baseUrl)) === index);
   const setPendingEditId = useCustomProvidersStore((state) => state.setPendingEditId);
   const [editorKey, setEditorKey] = useState(0);
 
@@ -42,13 +38,6 @@ export function ComfyUISettingsSection() {
 
       <div className="ui-scrollbar flex-1 space-y-4 overflow-y-auto p-6">
         {providers.length > 0 && (
-          <>
-          <section aria-label={t('ui.comfy.loraLibrary')} className="space-y-2">
-            <h3 className="text-[13px] font-semibold text-text-dark">{t('ui.comfy.loraLibrary')}</h3>
-            <div className="grid gap-4">
-              {servers.map((provider) => <LoraLibraryPanel key={loraLibraryKey(provider.baseUrl)} provider={provider} />)}
-            </div>
-          </section>
           <section aria-label={t('settings.comfyui.savedConnections')} className="space-y-2">
             <h3 className="text-[13px] font-semibold text-text-dark">{t('settings.comfyui.savedConnections')}</h3>
             <div className="grid gap-4">
@@ -57,7 +46,6 @@ export function ComfyUISettingsSection() {
               ))}
             </div>
           </section>
-          </>
         )}
         <CustomImageProviderWorkbench key={editorKey} initialRoute="comfyui" />
       </div>
