@@ -1,0 +1,66 @@
+import { useState } from 'react';
+import { AlertTriangle, RefreshCw } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
+import type { CustomProviderConfig } from '@/stores/customProvidersStore';
+import { createComfyProviderTransport } from '@/features/canvas/infrastructure/comfyProviderTransport';
+import { syncProviderLoras } from '@/features/channels/application/loraSync';
+import { loraLabel } from '@/features/channels/application/loraCatalog';
+import { useLoraLibraryStore } from '@/features/channels/store/loraLibraryStore';
+
+/** Installed LoRAs for one connection: alias, capability tags and missing files. */
+export function LoraLibraryPanel({ provider }: { provider: CustomProviderConfig }) {
+  const { t } = useTranslation();
+  const library = useLoraLibraryStore((state) => state.libraries[provider.id]);
+  const annotate = useLoraLibraryStore((state) => state.annotate);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+
+  const refresh = async () => {
+    if (busy) return;
+    setBusy(true); setError('');
+    try {
+      const transport = createComfyProviderTransport(provider);
+      await syncProviderLoras(provider.id, () => transport.json('/models/loras', 'GET'));
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally { setBusy(false); }
+  };
+
+  const entries = library?.entries ?? [];
+  return <div className="flex flex-col gap-2 rounded-lg border border-line p-3" data-testid="lora-library">
+    <div className="flex items-center justify-between gap-2">
+      <p className="text-xs font-medium">{t('ui.comfy.loraLibrary')}{entries.length ? ' · ' + entries.length : ''}</p>
+      <button type="button" disabled={busy} onClick={() => void refresh()}
+        className="flex items-center gap-1 rounded-md border border-line px-2 py-1 text-xs disabled:opacity-50">
+        <RefreshCw size={12} />{busy ? t('ui.comfy.loraSyncing') : t('ui.comfy.loraRefresh')}
+      </button>
+    </div>
+    {!entries.length && <p className="text-xs text-text-subtle">{t('ui.comfy.loraEmpty')}</p>}
+    {entries.map((entry) => <div key={entry.id} className="flex flex-col gap-1 border-t border-line pt-2 text-xs">
+      <div className="flex flex-wrap items-center gap-2">
+        <input defaultValue={entry.alias ?? ''} placeholder={loraLabel(entry)} aria-label={t('ui.comfy.loraAlias')}
+          onBlur={(event) => annotate(provider.id, entry.id, { alias: event.target.value })}
+          className="min-w-40 flex-1 rounded-md border border-line bg-transparent px-2 py-1" />
+        <span className="truncate text-text-subtle" title={entry.file}>{entry.file}</span>
+        {library?.missing.includes(entry.id) && <span className="flex items-center gap-1 text-warning"><AlertTriangle size={12} />{t('ui.comfy.loraMissing')}</span>}
+      </div>
+      <div className="flex flex-wrap items-center gap-1">
+        {entry.tags.map((tag) => <button key={tag} type="button" title={t('ui.comfy.loraRemoveTag')}
+          onClick={() => annotate(provider.id, entry.id, { tags: entry.tags.filter((value) => value !== tag) })}
+          className="rounded-full bg-raised px-2 py-0.5">{tag}</button>)}
+        <input value={drafts[entry.id] ?? ''} placeholder={t('ui.comfy.loraAddTag')} aria-label={t('ui.comfy.loraAddTag')}
+          onChange={(event) => setDrafts((current) => ({ ...current, [entry.id]: event.target.value }))}
+          onKeyDown={(event) => {
+            if (event.key !== 'Enter') return;
+            const value = (drafts[entry.id] ?? '').trim();
+            if (!value) return;
+            annotate(provider.id, entry.id, { tags: [...entry.tags, value] });
+            setDrafts((current) => ({ ...current, [entry.id]: '' }));
+          }}
+          className="w-28 rounded-md border border-line bg-transparent px-2 py-0.5" />
+      </div>
+    </div>)}
+    {error && <p role="alert" className="text-xs text-danger">{error}</p>}
+  </div>;
+}
