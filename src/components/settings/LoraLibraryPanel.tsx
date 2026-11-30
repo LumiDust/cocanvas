@@ -15,6 +15,7 @@ export function LoraLibraryPanel({ provider }: { provider: CustomProviderConfig 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [open, setOpen] = useState(true);
 
   const refresh = async () => {
     if (busy) return;
@@ -31,12 +32,15 @@ export function LoraLibraryPanel({ provider }: { provider: CustomProviderConfig 
   return <div className="flex flex-col gap-2 rounded-lg border border-line p-3" data-testid="lora-library">
     <div className="flex items-center justify-between gap-2">
       <p className="text-xs font-medium">{t('ui.comfy.loraLibrary')}{entries.length ? ' · ' + entries.length : ''}</p>
+      <button type="button" onClick={() => setOpen((value) => !value)} className="rounded-md border border-line px-2 py-1 text-xs">
+        {open ? t('ui.comfy.loraCollapse') : t('ui.comfy.loraExpand')}
+      </button>
       <button type="button" disabled={busy} onClick={() => void refresh()}
         className="flex items-center gap-1 rounded-md border border-line px-2 py-1 text-xs disabled:opacity-50">
         <RefreshCw size={12} />{busy ? t('ui.comfy.loraSyncing') : t('ui.comfy.loraRefresh')}
       </button>
     </div>
-    {!entries.length && <p className="text-xs text-text-subtle">{t('ui.comfy.loraEmpty')}</p>}
+    {open && <>{!entries.length && <p className="text-xs text-text-subtle">{t('ui.comfy.loraEmpty')}</p>}
     {entries.map((entry) => <div key={entry.id} className="flex flex-col gap-1 border-t border-line pt-2 text-xs">
       <div className="flex flex-wrap items-center gap-2">
         <input defaultValue={entry.alias ?? ''} placeholder={loraLabel(entry)} aria-label={t('ui.comfy.loraAlias')}
@@ -61,6 +65,7 @@ export function LoraLibraryPanel({ provider }: { provider: CustomProviderConfig 
           className="w-28 rounded-md border border-line bg-transparent px-2 py-0.5" />
       </div>
     </div>)}
+    </>}
     {error && <p role="alert" className="text-xs text-danger">{error}</p>}
   </div>;
 }

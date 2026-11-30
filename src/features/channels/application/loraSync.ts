@@ -1,4 +1,5 @@
 import { useLoraLibraryStore } from '../store/loraLibraryStore';
+import { suggestAlias, suggestTags } from './loraNaming';
 
 /** ComfyUI reports installed LoRAs as a JSON array of filenames. Anything else yields no entries. */
 export function parseLoraNames(body: unknown): string[] {
@@ -12,6 +13,12 @@ export function parseLoraNames(body: unknown): string[] {
  */
 export async function syncProviderLoras(providerId: string, load: () => Promise<unknown>): Promise<number> {
   const names = parseLoraNames(await load());
-  useLoraLibraryStore.getState().sync(providerId, names);
+  const store = useLoraLibraryStore.getState();
+  store.sync(providerId, names);
+  // First sight of a file gets a readable alias and capability tags; later edits always win.
+  for (const entry of store.libraries[providerId]?.entries ?? []) {
+    if (entry.alias || entry.tags.length) continue;
+    useLoraLibraryStore.getState().annotate(providerId, entry.id, { alias: suggestAlias(entry.file), tags: suggestTags(entry.file) });
+  }
   return names.length;
 }

@@ -12,6 +12,8 @@
   "import": "Add workflow",
   "apiFormat": "Import ComfyUI API format JSON",
   "loraLibrary": "LoRA library",
+  "loraCollapse": "Collapse",
+  "loraExpand": "Expand",
   "loraRefresh": "Sync",
   "loraSyncing": "Syncing…",
   "loraEmpty": "Not synced yet. Sync to read the LoRAs installed on this connection.",
