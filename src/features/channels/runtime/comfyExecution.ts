@@ -8,6 +8,8 @@ import { createComfyUIAdapter, createComfyUIJob, type ComfyUIJobSnapshot, type C
 import type { ComfyUIBindings } from '../adapters/comfyui/bindings';
 import { applyComfyUIAuth, resolveComfyUIProviderAuth, resolveComfyUIUrls, type ComfyUIAuth } from '../adapters/comfyui/url';
 import { asRecord, nodeInputs, setInput } from '../adapters/comfyui/workflow';
+import { resolveLoraForCapability } from '@/features/channels/application/loraCatalog';
+import { useLoraLibraryStore } from '@/features/channels/store/loraLibraryStore';
 import { createChannelHttpTransport } from './transport';
 import type { JobInput, JsonValue, Output } from './types';
 import { comfyAdapterSnapshotSchema, comfyExecutionSnapshotSchema, type ComfyRecoveryRoute } from './comfySnapshot';
@@ -149,7 +151,18 @@ export function comfyChannelJobFromRequest(cfg: CustomProviderConfig, model: str
   legacyBindings.images.forEach((binding, index) => { bindings[`image${index + 1}`] = binding; });
   if (config.outputNodeIds[0]) bindings.output = { nodeId: config.outputNodeIds[0], input: '$output' };
   const loraSlots = (config.bindings as unknown as { loras?: { nodeId: string; nameInput: string; strengthInput?: string; capability?: string }[] }).loras;
-  const loraSelections = asRecord(request.extra_params?.loras);
+  // A slot that names a capability resolves to the single tagged LoRA, so tagging once is enough.
+  let loraSelections = asRecord(request.extra_params?.loras);
+  if (!loraSelections && loraSlots?.length) {
+    const entries = useLoraLibraryStore.getState().libraries[cfg.id]?.entries ?? [];
+    const resolved: Record<string, JsonValue> = {};
+    for (const slot of loraSlots) {
+      if (!slot.capability) continue;
+      const match = resolveLoraForCapability(entries, slot.capability);
+      if (match) resolved[slot.capability] = { name: match.file, strength: 1 };
+    }
+    if (Object.keys(resolved).length) loraSelections = resolved;
+  }
   if (loraSelections) params.loras = loraSelections as unknown as JsonValue;
   const { config: auth, prefix: authPrefix } = resolveComfyUIProviderAuth(cfg);
   const secrets = readSecrets(cfg, model);
