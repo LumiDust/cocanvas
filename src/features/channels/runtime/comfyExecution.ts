@@ -11,7 +11,7 @@ import { asRecord, nodeInputs, setInput } from '../adapters/comfyui/workflow';
 import { resolveLoraForCapability } from '@/features/channels/application/loraCatalog';
 import { loraLibraryKey } from '@/features/channels/application/loraSync';
 import { baseModelMismatch } from '@/features/channels/application/loraNaming';
-import { expandImageSlots } from '@/features/channels/application/comfyImageSlots';
+import { expandImageSlots, pruneImageSlots } from '@/features/channels/application/comfyImageSlots';
 import { useLoraLibraryStore } from '@/features/channels/store/loraLibraryStore';
 import { createChannelHttpTransport } from './transport';
 import type { JobInput, JsonValue, Output } from './types';
@@ -136,6 +136,13 @@ async function save(id: string, patch: Partial<GenerationJobStatus>, create = fa
 export function comfyChannelJobFromRequest(cfg: CustomProviderConfig, model: string, request: GenerateRequest, id: string): ComfyExecutionSnapshot {
   const config = parseComfyUIConfig(cfg, model);
   if (request.reference_videos?.length || request.reference_audios?.length) throw new Error('ComfyUI 参考素材目前只支持图片');
+  // Keep bindings and graph in step: a surplus slot would leave an empty LoadImage behind.
+  const wantedRefs = request.reference_images?.length ?? 0;
+  if (wantedRefs && config.bindings.images.length > wantedRefs) {
+    const pruned = pruneImageSlots(config.workflow as Record<string, Record<string, unknown>>, config.bindings.images, wantedRefs);
+    config.workflow = pruned.workflow as typeof config.workflow;
+    config.bindings = { ...config.bindings, images: pruned.bindings } as typeof config.bindings;
+  }
   const legacyBindings = { ...suggestComfyUIBindings(config.workflow), ...Object.fromEntries(Object.entries(config.bindings).filter(([name, value]) => name !== 'images' && name !== 'loras' && value)) };
   legacyBindings.images = config.bindings.images.length ? config.bindings.images : suggestComfyUIBindings(config.workflow).images;
   const count = request.reference_images?.length ?? 0;
