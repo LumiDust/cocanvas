@@ -222,7 +222,7 @@ function dependencies(id: string, snapshot: ComfyExecutionSnapshot, secrets: Sec
           filename: `canvas-${file.assetId}.${file.mime.split('/')[1]?.replace('jpeg', 'jpg') ?? 'png'}`, mime: file.mime })) } : { mode: 'none' as const };
       const response = await http({ ...request, url: url.href, headers, body });
       let payload: unknown;
-      // CustomHttpResponse carries the decoded body as `text`; reading any other field silently yields an empty payload.
+      // The channel transport hands back the decoded body as bodyText; any other field reads as empty.
       const raw = response.bodyText ?? '';
       try { payload = JSON.parse(raw); } catch { payload = { error: raw }; }
       return { status: response.status, body: payload };
