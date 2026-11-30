@@ -205,7 +205,7 @@ function dependencies(id: string, snapshot: ComfyExecutionSnapshot, secrets: Sec
       const response = await http({ ...request, url: url.href, headers, body });
       let payload: unknown;
       // CustomHttpResponse carries the decoded body as `text`; reading any other field silently yields an empty payload.
-      const raw = response.bodyText ?? response.text ?? '';
+      const raw = response.bodyText ?? '';
       try { payload = JSON.parse(raw); } catch { payload = { error: raw }; }
       return { status: response.status, body: payload };
     } };

@@ -68,7 +68,8 @@ async function settled(id: string) {
   for (let index = 0; index < 100; index += 1) {
     const job = await getCustomProviderJobAsync(id);
     if (['succeeded', 'failed', 'unknown', 'recoverable_wait'].includes(job.status)) return job;
-    await vi.advanceTimersByTimeAsync(1);
+    // ComfyUI polls on its configured interval; advance past a full tick so the next poll can run.
+    await vi.advanceTimersByTimeAsync(600);
   }
   throw new Error('job did not settle');
 }
