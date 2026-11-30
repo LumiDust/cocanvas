@@ -13,7 +13,7 @@ export interface LoraLibrary {
 interface LoraLibraryState {
   libraries: Record<string, LoraLibrary>;
   sync(providerId: string, installed: readonly string[], now?: number): void;
-  annotate(providerId: string, id: string, patch: { alias?: string; tags?: string[]; note?: string }): void;
+  annotate(providerId: string, id: string, patch: { alias?: string; tags?: string[]; note?: string; baseModel?: string; triggerWords?: string[] }): void;
   clear(providerId: string): void;
 }
 

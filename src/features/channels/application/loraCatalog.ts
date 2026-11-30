@@ -7,6 +7,8 @@ export interface LoraEntry {
   file: string;
   alias?: string;
   tags: string[];
+  baseModel?: string;
+  triggerWords?: string[];
   note?: string;
   updatedAt: number;
 }
@@ -69,12 +71,14 @@ export function resolveLoraForCapability(entries: readonly LoraEntry[], capabili
   return matches.length === 1 ? matches[0] : undefined;
 }
 
-export function setLoraMetadata(entries: readonly LoraEntry[], id: string, patch: { alias?: string; tags?: string[]; note?: string }, now = Date.now()): LoraEntry[] {
+export function setLoraMetadata(entries: readonly LoraEntry[], id: string, patch: { alias?: string; tags?: string[]; note?: string; baseModel?: string; triggerWords?: string[] }, now = Date.now()): LoraEntry[] {
   return entries.map((entry) => {
     if (entry.id !== id) return entry;
     const tags = patch.tags ? [...new Set(patch.tags.map((tag) => tag.trim()).filter(Boolean))] : entry.tags;
     const alias = patch.alias !== undefined ? patch.alias.trim() || undefined : entry.alias;
     const note = patch.note !== undefined ? patch.note : entry.note;
-    return { ...entry, alias, tags, note, updatedAt: now };
+    return { ...entry, alias, tags, note,
+      ...(patch.baseModel !== undefined ? { baseModel: patch.baseModel || undefined } : {}),
+      ...(patch.triggerWords !== undefined ? { triggerWords: patch.triggerWords } : {}), updatedAt: now };
   });
 }
