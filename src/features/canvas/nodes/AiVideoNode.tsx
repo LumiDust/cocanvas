@@ -135,7 +135,7 @@ export const AiVideoNode = memo(({ id, data, selected = false, width, height }: 
               }}
             />
             <CameraChip active={data.cameraControl?.enabled === true} onClick={() => setCameraOpen(true)} />
-            <NodeLoraPicker nodeId={id} modelId={modelConfig?.entryId} />
+            <NodeLoraPicker nodeId={id} modelId={modelConfig?.entryId} config={modelConfig as unknown as Record<string, unknown> | undefined} />
           </>
         )}
       />

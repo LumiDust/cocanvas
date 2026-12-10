@@ -24,11 +24,19 @@ function workflowBaseName(workflow: Record<string, Record<string, unknown>> | un
  * declares. The slot's capability is the selection key, which is exactly what the runtime looks
  * up, so a pick can never be written under a name the graph does not have.
  *
+ * `config` is the model config the node is actually running with: a node whose model comes from
+ * the catalog fallback has no stored config, and writing only `extraParams` would drop the
+ * `entryId` the rest of the node reads.
+ *
  * A workflow with no declared slot shows nothing: picking there would be a silent no-op.
  */
-export function NodeLoraPicker({ nodeId, modelId }: { nodeId: string; modelId: string | undefined }) {
+export function NodeLoraPicker({ nodeId, modelId, config: effectiveConfig }: {
+  nodeId: string;
+  modelId: string | undefined;
+  config?: Record<string, unknown> | null;
+}) {
   const { t } = useTranslation();
-  const modelConfig = useCanvasStore((state) => state.nodes.find((node) => node.id === nodeId)?.data.modelConfig as { extraParams?: Record<string, unknown> } | undefined);
+  const storedConfig = useCanvasStore((state) => state.nodes.find((node) => node.id === nodeId)?.data.modelConfig as Record<string, unknown> | undefined);
   const updateNodeData = useCanvasStore((state) => state.updateNodeData);
   const libraries = useLoraLibraryStore((state) => state.libraries);
 
@@ -50,7 +58,8 @@ export function NodeLoraPicker({ nodeId, modelId }: { nodeId: string; modelId: s
   if (!slots.length || !entries.length) return null;
 
   const baseModel = workflowBaseName(config?.workflow);
-  const extraParams = modelConfig?.extraParams;
+  const modelConfig = { ...(storedConfig ?? {}), ...(effectiveConfig ?? {}) };
+  const extraParams = modelConfig.extraParams as Record<string, unknown> | undefined;
   return <div className="flex items-center gap-1" title={t('ui.comfy.loraLibrary')}>
     {slots.map((slot) => {
       const chosen = readLoraChoice(extraParams, slot.key);
@@ -62,7 +71,7 @@ export function NodeLoraPicker({ nodeId, modelId }: { nodeId: string; modelId: s
           capability={slot.capability}
           value={chosen ? { name: chosen.name, strength: chosen.strength ?? 1 } : undefined}
           onChange={(next) => updateNodeData(nodeId, {
-            modelConfig: { ...(modelConfig ?? {}), extraParams: writeLoraChoice(extraParams, slot.key, next) },
+            modelConfig: { ...modelConfig, extraParams: writeLoraChoice(extraParams, slot.key, next) },
           })}
         />
       );

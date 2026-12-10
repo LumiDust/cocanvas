@@ -125,7 +125,7 @@ function ImageEditComposer({ id, data, selected, draft, catalog, modelConfig, fa
           <>
             <ImageModelControls nodeId={id} catalog={catalog} value={modelConfig} onChange={changeModel} />
             <CameraChip active={data.cameraControl?.enabled === true} onClick={() => onCamera()} />
-            <NodeLoraPicker nodeId={id} modelId={modelConfig?.entryId} />
+            <NodeLoraPicker nodeId={id} modelId={modelConfig?.entryId} config={modelConfig as unknown as Record<string, unknown> | null} />
           </>
         )}
       />
