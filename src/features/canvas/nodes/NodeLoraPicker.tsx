@@ -1,29 +1,30 @@
+import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useCanvasStore } from '@/stores/canvasStore';
 import { useCustomProvidersStore } from '@/stores/customProvidersStore';
 import { useLoraLibraryStore } from '@/features/channels/store/loraLibraryStore';
 import { loraLibraryKey } from '@/features/channels/application/loraSync';
 import { readComfyUIWorkflows } from '@/features/channels/application/comfyWorkflows';
-import { LoraPicker, type LoraChoice } from '@/components/settings/LoraPicker';
+import { declaredLoraSlots, readLoraChoice, writeLoraChoice } from '@/features/channels/application/loraBinding';
+import { LoraPicker } from '@/components/settings/LoraPicker';
 
-function workflowBaseName(providerId: string, workflowId: string): string | undefined {
-  const provider = useCustomProvidersStore.getState().providers.find((item) => item.id === providerId);
-  if (!provider) return undefined;
-  try {
-    const workflow = readComfyUIWorkflows(provider).workflows.find((entry) => entry.id === workflowId)?.config.workflow;
-    if (!workflow) return undefined;
-    for (const node of Object.values(workflow)) {
-      const inputs = (node as { inputs?: Record<string, unknown> }).inputs;
-      const value = inputs?.unet_name ?? inputs?.ckpt_name;
-      if (typeof value === 'string') return value;
-    }
-  } catch { return undefined; }
+/** The base model the workflow loads, used to disable LoRAs from another family. */
+function workflowBaseName(workflow: Record<string, Record<string, unknown>> | undefined): string | undefined {
+  if (!workflow) return undefined;
+  for (const node of Object.values(workflow)) {
+    const inputs = (node as { inputs?: Record<string, unknown> }).inputs;
+    const value = inputs?.unet_name ?? inputs?.ckpt_name;
+    if (typeof value === 'string') return value;
+  }
   return undefined;
 }
 
 /**
- * LoRA choice for one canvas node. Reads the provider library itself so callers only pass the ids.
- * Writes to data.extraParams.loras, which the ComfyUI request path forwards unchanged.
+ * LoRA choices for one canvas node: one restricted picker per LoRA slot the selected workflow
+ * declares. The slot's capability is the selection key, which is exactly what the runtime looks
+ * up, so a pick can never be written under a name the graph does not have.
+ *
+ * A workflow with no declared slot shows nothing: picking there would be a silent no-op.
  */
 export function NodeLoraPicker({ nodeId, modelId }: { nodeId: string; modelId: string | undefined }) {
   const { t } = useTranslation();
@@ -32,26 +33,39 @@ export function NodeLoraPicker({ nodeId, modelId }: { nodeId: string; modelId: s
   const libraries = useLoraLibraryStore((state) => state.libraries);
 
   const [, providerId, workflowId] = /^custom:([^:]+):(.+)$/.exec(modelId ?? '') ?? [];
-  if (!providerId || !workflowId) return null;
   const provider = useCustomProvidersStore((state) => state.providers.find((item) => item.id === providerId));
-  if (!provider || provider.apiStyle !== 'comfyui') return null;
-  const entries = libraries[loraLibraryKey(provider.baseUrl)]?.entries ?? [];
-  if (!entries.length) return null;
 
+  // Parsing the collection clones the whole graph, so keep it tied to the provider object.
+  const config = useMemo(() => {
+    if (!provider || provider.apiStyle !== 'comfyui') return undefined;
+    try {
+      return readComfyUIWorkflows(provider).workflows.find((entry) => entry.id === workflowId)?.config;
+    } catch {
+      return undefined;
+    }
+  }, [provider, workflowId]);
+
+  const slots = declaredLoraSlots(config?.bindings?.loras ?? []);
+  const entries = libraries[loraLibraryKey(provider?.baseUrl ?? '')]?.entries ?? [];
+  if (!slots.length || !entries.length) return null;
+
+  const baseModel = workflowBaseName(config?.workflow);
   const extraParams = modelConfig?.extraParams;
-  const current = extraParams?.loras as Record<string, LoraChoice> | undefined;
-  const chosen = current?.['camera-angle'];
-  const capability = 'camera-angle';
-
   return <div className="flex items-center gap-1" title={t('ui.comfy.loraLibrary')}>
-    <LoraPicker
-      entries={entries}
-      workflowModel={workflowBaseName(providerId, workflowId)}
-      capability={capability}
-      value={chosen}
-      onChange={(next) => updateNodeData(nodeId, {
-        modelConfig: { ...(modelConfig ?? {}), extraParams: { ...(extraParams ?? {}), loras: next ? { ...(current ?? {}), [capability]: next } : undefined } },
-      })}
-    />
+    {slots.map((slot) => {
+      const chosen = readLoraChoice(extraParams, slot.key);
+      return (
+        <LoraPicker
+          key={slot.key}
+          entries={entries}
+          workflowModel={baseModel}
+          capability={slot.capability}
+          value={chosen ? { name: chosen.name, strength: chosen.strength ?? 1 } : undefined}
+          onChange={(next) => updateNodeData(nodeId, {
+            modelConfig: { ...(modelConfig ?? {}), extraParams: writeLoraChoice(extraParams, slot.key, next) },
+          })}
+        />
+      );
+    })}
   </div>;
 }

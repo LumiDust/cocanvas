@@ -21,6 +21,7 @@ import { DREAMINA_MULTIFRAME_ENTRY_ID, VideoModelControls, describeVideoDuration
 import { CameraControlPanel } from '@/features/canvas/ui/CameraControlPanel';
 import { GeneratorFace } from '@/features/canvas/ui/GeneratorFace';
 import { NodeFrame, resolveNodeBox } from '@/features/canvas/ui/NodeFrame';
+import { NodeLoraPicker } from './NodeLoraPicker';
 import { useCanvasStore } from '@/stores/canvasStore';
 import { useSettingsStore } from '@/stores/settingsStore';
 
@@ -134,6 +135,7 @@ export const AiVideoNode = memo(({ id, data, selected = false, width, height }: 
               }}
             />
             <CameraChip active={data.cameraControl?.enabled === true} onClick={() => setCameraOpen(true)} />
+            <NodeLoraPicker nodeId={id} modelId={modelConfig?.entryId} />
           </>
         )}
       />

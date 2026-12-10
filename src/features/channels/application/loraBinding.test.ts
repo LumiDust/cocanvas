@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyLoraPatches, clampLoraStrength, planLoraPatches } from './loraBinding';
+import { applyLoraPatches, clampLoraStrength, declaredLoraSlots, planLoraPatches, readLoraChoice, writeLoraChoice } from './loraBinding';
 
 const slots = [
   { nodeId: '5', nameInput: 'lora_name', strengthInput: 'strength_model', capability: 'camera-angle' },
@@ -45,5 +45,56 @@ describe('applyLoraPatches', () => {
   it('reports nodes that the graph does not contain', () => {
     const result = applyLoraPatches({}, [{ nodeId: '404', nameInput: 'lora_name', name: 'x' }]);
     expect(result.missingNodes).toEqual(['404']);
+  });
+});
+
+describe('declaredLoraSlots', () => {
+  it('keys a slot by its capability and falls back to the node id', () => {
+    expect(declaredLoraSlots(slots)).toEqual([
+      { key: 'camera-angle', capability: 'camera-angle', nodeId: '5' },
+      { key: '9', nodeId: '9' },
+    ]);
+  });
+
+  it('collapses slots that share a capability into one choice', () => {
+    const shared = [
+      { nodeId: '5', nameInput: 'lora_name', capability: 'style' },
+      { nodeId: '7', nameInput: 'lora_name', capability: 'style' },
+    ];
+    expect(declaredLoraSlots(shared)).toEqual([{ key: 'style', capability: 'style', nodeId: '5' }]);
+  });
+
+  it('offers nothing when the workflow declares no slot', () => {
+    expect(declaredLoraSlots([])).toEqual([]);
+  });
+});
+
+describe('readLoraChoice', () => {
+  it('reads a stored choice with its strength', () => {
+    expect(readLoraChoice({ loras: { style: { name: 'a.safetensors', strength: 0.4 } } }, 'style'))
+      .toEqual({ name: 'a.safetensors', strength: 0.4 });
+  });
+
+  it('treats malformed or absent entries as nothing chosen', () => {
+    expect(readLoraChoice(undefined, 'style')).toBeUndefined();
+    expect(readLoraChoice({ loras: 'nope' }, 'style')).toBeUndefined();
+    expect(readLoraChoice({ loras: { style: { name: '   ' } } }, 'style')).toBeUndefined();
+    expect(readLoraChoice({ loras: { style: { name: 'a.safetensors', strength: 'hot' } } }, 'style'))
+      .toEqual({ name: 'a.safetensors' });
+  });
+});
+
+describe('writeLoraChoice', () => {
+  it('keeps the other slots and the rest of the params', () => {
+    const before = { seed: 7, loras: { style: { name: 'a.safetensors', strength: 1 } } };
+    const after = writeLoraChoice(before, 'camera-angle', { name: 'qma.safetensors', strength: 0.8 });
+    expect(after).toEqual({ seed: 7, loras: { style: { name: 'a.safetensors', strength: 1 }, 'camera-angle': { name: 'qma.safetensors', strength: 0.8 } } });
+    expect(before).toEqual({ seed: 7, loras: { style: { name: 'a.safetensors', strength: 1 } } });
+  });
+
+  it('drops the key and then the empty bag when a choice is cleared', () => {
+    const cleared = writeLoraChoice({ seed: 7, loras: { style: { name: 'a.safetensors', strength: 1 } } }, 'style', undefined);
+    expect(cleared).toEqual({ seed: 7 });
+    expect(writeLoraChoice({}, 'style', undefined)).toEqual({});
   });
 });
