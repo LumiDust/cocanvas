@@ -36,5 +36,9 @@
   "loraAddTag": "能力标签",
   "loraRemoveTag": "点击移除标签",
   "imported": "工作流已添加，可在模型选择器中选择。",
-  "deleteHint": "只删除此工作流配置，已有任务与结果会保留。"
+  "deleteHint": "只删除此工作流配置，已有任务与结果会保留。",
+  "editJson": "编辑 JSON",
+  "editJsonTitle": "编辑工作流 JSON",
+  "editJsonHint": "直接修改此工作流的节点图、绑定与输出节点；保存前会校验结构。",
+  "editJsonSaved": "工作流 JSON 已更新。"
 }

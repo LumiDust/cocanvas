@@ -36,5 +36,9 @@
   "loraAddTag": "Capability tag",
   "loraRemoveTag": "Click to remove the tag",
   "imported": "Workflow added and available in the model picker.",
-  "deleteHint": "Only this workflow configuration is removed. Existing jobs and results remain."
+  "deleteHint": "Only this workflow configuration is removed. Existing jobs and results remain.",
+  "editJson": "Edit JSON",
+  "editJsonTitle": "Edit workflow JSON",
+  "editJsonHint": "Edit this workflow's node graph, bindings and output nodes directly; the structure is validated before saving.",
+  "editJsonSaved": "Workflow JSON updated."
 }
