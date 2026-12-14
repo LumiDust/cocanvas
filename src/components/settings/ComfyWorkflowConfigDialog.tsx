@@ -14,7 +14,7 @@ import { useLoraLibraryStore } from '@/features/channels/store/loraLibraryStore'
 import { loraLibraryKey } from '@/features/channels/application/loraSync';
 import { baseModelMismatch, modelFamily } from '@/features/channels/application/loraNaming';
 import { loraLabel, type LoraEntry } from '@/features/channels/application/loraCatalog';
-import { imageSlotCapacity } from '@/features/channels/application/comfyImageSlots';
+import { referenceLimits } from '@/features/channels/application/comfyImageSlots';
 import { preflightComfyUIWorkflow } from '@/features/channels/adapters/comfyui/preflight';
 import { createComfyProviderTransport } from '@/features/canvas/infrastructure/comfyProviderTransport';
 import { suggestComfyUIBindings, suggestComfyUIOutputNodes } from '@/features/canvas/infrastructure/comfyuiGateway';
@@ -92,6 +92,7 @@ export function ComfyWorkflowConfigDialog({ provider, workflow, onClose, onSaved
   const [error, setError] = useState('');
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const [checking, setChecking] = useState(false);
+  const [limits, setLimits] = useState(workflow.config.referenceLimits);
   const [detectingCap, setDetectingCap] = useState(false);
   const [saving, setSaving] = useState(false);
 
@@ -221,11 +222,13 @@ export function ComfyWorkflowConfigDialog({ provider, workflow, onClose, onSaved
     try {
       const transport = createComfyProviderTransport(provider);
       const info = await transport.json('/object_info', 'GET');
-      const capacity = imageSlotCapacity(info, snapshot.graph);
+      const detected = referenceLimits(info, snapshot.graph);
+      const capacity = detected?.images.max;
       if (!capacity) {
         setError(t('ui.comfy.expandUnsupported'));
         return;
       }
+      setLimits(detected);
       commit({
         ...snapshot,
         bindings: { ...snapshot.bindings, maxImages: capacity },
@@ -328,7 +331,7 @@ export function ComfyWorkflowConfigDialog({ provider, workflow, onClose, onSaved
         ...workflow,
         name: name.trim() || workflow.name,
         mediaType,
-        config: { ...workflow.config, workflow: snapshot.graph, bindings: snapshot.bindings, outputNodeIds: snapshot.outputIds },
+        config: { ...workflow.config, referenceLimits: limits, workflow: snapshot.graph, bindings: snapshot.bindings, outputNodeIds: snapshot.outputIds },
       });
       if (!parsed.success) throw new Error(parsed.error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`).join('; '));
       await useCustomProvidersStore.getState().updateComfyWorkflow(provider.id, workflow.id, {

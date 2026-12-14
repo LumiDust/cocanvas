@@ -1,3 +1,4 @@
+import { referenceCounts } from '@/features/channels/application/comfyImageSlots';
 import { ComfyDiscoveryDialog } from './ComfyDiscoveryDialog';
 import { useState } from 'react';
 import { CheckCircle2, Copy, Pencil, PlugZap, Plus, SlidersHorizontal, Trash2 } from 'lucide-react';
@@ -80,11 +81,7 @@ export function ComfyWorkflowManager({ provider, onEdit }: { provider: CustomPro
   };
 
   const formatRefsBadge = (workflow: ComfyUIWorkflowDefinition): string => {
-    const images = workflow.config.bindings?.images ?? [];
-    const maxImages = workflow.config.bindings?.maxImages ?? 0;
-    if (maxImages > images.length) return t('ui.comfy.wfRefsMax', { max: maxImages });
-    if (images.length > 0) return t('ui.comfy.wfRefsCount', { count: images.length });
-    return t('ui.comfy.wfNoRefs');
+    return t('ui.comfy.refRanges', referenceCounts(workflow.config));
   };
 
   return (

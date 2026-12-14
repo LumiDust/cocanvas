@@ -5,7 +5,7 @@ import { createGenerationJob, getGenerationJobRecord, updateGenerationJob, norma
 import { prepareNodeImageSourceWithHeaders, persistVideoSource } from '@/commands/image';
 import { useCustomProvidersStore, type CustomProviderConfig } from '@/stores/customProvidersStore';
 import { useSettingsStore } from '@/stores/settingsStore';
-import { parseComfyUIConfig, prepareComfyUIWorkflow, suggestComfyUIBindings } from '@/features/canvas/infrastructure/comfyuiGateway';
+import { parseComfyUIConfig, prepareComfyTask, suggestComfyUIBindings } from '@/features/canvas/infrastructure/comfyuiGateway';
 import { createComfyUIAdapter, createComfyUIJob, type ComfyUIJobSnapshot, type ComfyUIDependencies, type ComfyUIAdapter } from '../adapters/comfyui/adapter';
 import type { ComfyUIBindings } from '../adapters/comfyui/bindings';
 import { applyComfyUIAuth, resolveComfyUIProviderAuth, resolveComfyUIUrls, type ComfyUIAuth } from '../adapters/comfyui/url';
@@ -13,7 +13,6 @@ import { asRecord, nodeInputs, setInput, videoFormat } from '../adapters/comfyui
 import { resolveLoraForCapability } from '@/features/channels/application/loraCatalog';
 import { loraLibraryKey } from '@/features/channels/application/loraSync';
 import { baseModelMismatch } from '@/features/channels/application/loraNaming';
-import { expandImageSlots, pruneImageSlots } from '@/features/channels/application/comfyImageSlots';
 import { useLoraLibraryStore } from '@/features/channels/store/loraLibraryStore';
 import { createChannelHttpTransport } from './transport';
 import type { JobInput, JsonValue, Output } from './types';
@@ -147,25 +146,11 @@ export function comfyRequestRefs(request: GenerateRequest): JobInput['refs'] {
 
 /** Legacy config is detached; legacy geometry/H3 semantics remain authoritative. */
 export function comfyChannelJobFromRequest(cfg: CustomProviderConfig, model: string, request: GenerateRequest, id: string): ComfyExecutionSnapshot {
-  const config = parseComfyUIConfig(cfg, model);
-  // Keep bindings and graph in step: a surplus slot would leave an empty LoadImage behind.
-  const wantedRefs = request.reference_images?.length ?? 0;
-  if (wantedRefs && config.bindings.images.length > wantedRefs) {
-    const pruned = pruneImageSlots(config.workflow as Record<string, Record<string, unknown>>, config.bindings.images, wantedRefs);
-    config.workflow = pruned.workflow as typeof config.workflow;
-    config.bindings = { ...config.bindings, images: pruned.bindings } as typeof config.bindings;
-  }
+  const count = request.reference_images?.length ?? 0;
+  const { config, workflow: prepared } = prepareComfyTask(parseComfyUIConfig(cfg, model), request,
+    Array.from({ length: count }, (_, index) => `reference-${index + 1}.png`));
   const legacyBindings = { ...suggestComfyUIBindings(config.workflow), ...Object.fromEntries(Object.entries(config.bindings).filter(([name, value]) => name !== 'images' && name !== 'loras' && value)) };
   legacyBindings.images = config.bindings.images.length ? config.bindings.images : suggestComfyUIBindings(config.workflow).images;
-  const count = request.reference_images?.length ?? 0;
-  // Grow only to what this task needs, bounded by the encoder capacity recorded at import.
-  const capacity = Number((config.bindings as unknown as { maxImages?: number }).maxImages ?? 0);
-  if (count > config.bindings.images.length && capacity > config.bindings.images.length) {
-    const grown = expandImageSlots(config.workflow as Record<string, Record<string, unknown>>, config.bindings.images, Math.min(capacity, count));
-    config.workflow = grown.workflow as typeof config.workflow;
-    config.bindings = { ...config.bindings, images: grown.bindings } as typeof config.bindings;
-  }
-  const prepared = prepareComfyUIWorkflow(config, request, Array.from({ length: count }, (_, index) => `reference-${index + 1}.png`));
   const { graph: workflow, slots: loraSlots } = prepareNodeControls(prepared,
     (config.bindings as { loras?: LoraSlot[] }).loras, request.extra_params);
   // Upload names are not known yet. Keep original server filenames in the snapshot.

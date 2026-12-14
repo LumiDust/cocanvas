@@ -315,6 +315,32 @@ describe('ComfyUI canvas video references', () => {
   const image = 'data:image/png;base64,QUJD';
   const video = 'data:video/webm;base64,REVG';
 
+  it('uploads only the connected image in a two-image H3 graph with optional video', async () => {
+    const cfg = videoProvider();
+    const config = cfg.comfyWorkflows!.workflows[0].config;
+    config.workflow['3'] = { class_type: 'LoadImage', inputs: { image: '' } };
+    config.workflow['4'] = { class_type: 'GetVideoComponents', inputs: { video: ['1', 0] } };
+    config.workflow['6'] = { class_type: 'MiniMaxH3ReferenceToVideo', inputs: {
+      prompt: '', 'ref_images.ref_image_0': ['2', 0], 'ref_images.ref_image_1': ['3', 0],
+      'ref_videos.ref_video_0': ['4', 0], 'ref_video_audios.ref_video_audio_0': ['4', 1],
+    } };
+    config.workflow['9'] = { class_type: 'SaveVideo', inputs: { video: ['6', 0] } };
+    config.bindings!.prompt!.input = 'prompt';
+    config.bindings!.images!.push({ nodeId: '3', input: 'image' });
+    expect(buildVideoModelCatalog([cfg])[0].inputSchema).toMatchObject({
+      images: { min: 0, max: 9 }, video: { min: 0, max: 3 },
+    });
+    mocks.http.mockResolvedValueOnce({ status: 200, text: '{"name":"face.png"}' })
+      .mockResolvedValueOnce({ status: 400, text: '{"error":"stop after submission"}' });
+    await submitComfyChannelJob(cfg, 'workflow', { ...request, reference_images: [image] });
+    await vi.waitFor(() => expect(mocks.http).toHaveBeenCalledTimes(2));
+    const graph = mocks.http.mock.calls[1][0].body.prompt;
+    expect(Object.keys(graph)).toEqual(['2', '6', '9']);
+    expect(graph['2'].inputs.image).toBe('face.png');
+    expect(graph['6'].inputs).toEqual({ prompt: request.prompt, 'ref_images.ref_image_0': ['2', 0] });
+    expect(config.workflow['1'].class_type).toBe('LoadVideo');
+  });
+
   it('advertises the slot and blocks missing or excess video before upload', async () => {
     const cfg = videoProvider();
     expect(buildVideoModelCatalog([cfg])[0].inputSchema?.video).toMatchObject({ enabled: true, min: 1, max: 1 });

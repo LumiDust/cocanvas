@@ -1,96 +1,156 @@
-import type { ComfyUIWorkflowDefinition } from './comfyWorkflows';
+import { asRecord, videoSlots } from '../adapters/comfyui/workflow';
 
-type Json = Record<string, unknown>;
+type Graph = Record<string, Record<string, unknown>>;
+type Binding = { nodeId: string; input: string };
+type Range = { min: number; max: number };
+export type ReferenceLimits = { images: Range; videos: Range };
+type Source = { workflow: Graph; bindings?: { images?: Binding[]; maxImages?: number }; referenceLimits?: ReferenceLimits };
 
-function asRecord(value: unknown): Json | undefined {
-  return value && typeof value === 'object' && !Array.isArray(value) ? value as Json : undefined;
+function encoder(graph: Graph) {
+  const targets = Object.entries(graph).filter(([, node]) =>
+    node.class_type === 'MiniMaxH3ReferenceToVideo' || node.class_type === 'TextEncodeQwenImage21');
+  if (targets.length !== 1) return;
+  const [id, node] = targets[0];
+  const h3 = node.class_type === 'MiniMaxH3ReferenceToVideo';
+  return { id, h3, type: String(node.class_type), fields: asRecord(node.inputs) ?? {},
+    prefix: h3 ? 'ref_images.ref_image_' : 'images.image_' };
 }
 
-/** Names an auto-grow image input advertises, e.g. image_1 … image_15. */
-function autogrowNames(definition: unknown): string[] {
-  const required = asRecord(asRecord(asRecord(definition)?.input)?.required);
-  const images = required?.images;
-  if (!Array.isArray(images)) return [];
-  const options = asRecord(images[1]);
-  // COMFY_AUTOGROW_V3 advertises its slots inside `template`, not at the top level.
-  const names = options?.names ?? asRecord(options?.template)?.names;
-  return Array.isArray(names) ? names.filter((name): name is string => typeof name === 'string') : [];
-}
-
-/**
- * How many reference images a workflow can carry, taken from the encoder node's
- * own definition rather than from the number of LoadImage nodes that happen to exist.
- */
-export function imageSlotCapacity(objectInfo: unknown, workflow: Record<string, Json>): number {
+// New imports capture the connected server's limits. Older imports use the
+// built-in contracts only for encoders with known port names and numbering.
+export function referenceLimits(objectInfo: unknown, graph: Graph): ReferenceLimits | undefined {
+  const target = encoder(graph);
+  if (!target) return;
   const info = asRecord(objectInfo);
-  if (!info) return 0;
-  for (const node of Object.values(workflow)) {
-    const classType = typeof node?.class_type === 'string' ? node.class_type : '';
-    if (!classType) continue;
-    const names = autogrowNames(info[classType]);
-    if (names.length) return names.length;
+  const schema = asRecord(asRecord(info?.[target.type])?.input);
+  function range(key: string, fallback: number): Range {
+    if (!info) return { min: 0, max: fallback };
+    const spec = asRecord(schema?.optional)?.[key] ?? asRecord(schema?.required)?.[key];
+    if (!Array.isArray(spec) || spec[0] !== 'COMFY_AUTOGROW_V3') return { min: 0, max: 0 };
+    const template = spec[1]?.template ?? spec[1];
+    const max = Array.isArray(template?.names) ? template.names.length : template?.max;
+    const min = template?.min ?? 0;
+    if (!Number.isInteger(max) || !Number.isInteger(min) || min < 0 || max < min) return { min: 0, max: 0 };
+    return { min, max };
   }
-  return 0;
+  return {
+    images: target.h3 ? range('ref_images', 9) : range('images', 16),
+    videos: target.h3 ? range('ref_videos', 3) : { min: 0, max: 0 },
+  };
 }
 
-export interface ExpandedSlots {
-  workflow: Record<string, Json>;
-  bindings: { nodeId: string; input: string }[];
-  added: number;
+export function imageSlotCapacity(info: unknown, graph: Graph): number {
+  return info ? referenceLimits(info, graph)?.images.max ?? 0 : 0;
 }
 
-/**
- * Add LoadImage nodes until the workflow carries \`capacity\` reference slots.
- * Existing slots are kept in order; only the shortfall is appended.
- */
-export function expandImageSlots(workflowInput: Record<string, Json>, bindingsInput: readonly { nodeId: string; input: string }[], capacity: number): ExpandedSlots {
-  const workflow = structuredClone(workflowInput);
-  const bindings = [...bindingsInput];
-  const encoderId = Object.keys(workflow).find((id) => Object.values(workflow[id] as Json).includes('TextEncodeQwenImage21')) ?? null;
-  let added = 0;
-  let nextId = Math.max(0, ...Object.keys(workflow).map(Number).filter(Number.isFinite)) + 1;
-  while (bindings.length < capacity) {
-    const nodeId = String(nextId++);
-    workflow[nodeId] = { class_type: 'LoadImage', inputs: { image: '' } };
-    bindings.push({ nodeId, input: 'image' });
-    added += 1;
-    if (encoderId) {
-      const inputs = asRecord((workflow[encoderId] as Json).inputs) ?? {};
-      inputs['images.image_' + bindings.length] = [nodeId, 0];
-      (workflow[encoderId] as Json).inputs = inputs;
+function links(graph: Graph) {
+  const uses = new Map<string, { id: string; key: string; slot: number }[]>();
+  for (const [id, node] of Object.entries(graph)) {
+    for (const [key, value] of Object.entries(asRecord(node.inputs) ?? {})) {
+      if (!Array.isArray(value) || value.length !== 2) continue;
+      const list = uses.get(value[0]) ?? [];
+      list.push({ id, key, slot: value[1] });
+      uses.set(value[0], list);
     }
   }
-  return { workflow, bindings, added };
+  return (id: string) => uses.get(id) ?? [];
 }
 
-/**
- * Drop reference slots the request does not fill. A LoadImage left with an empty
- * value resolves to the input directory itself, which ComfyUI reports as a
- * permission error rather than a missing file.
- */
-export function pruneImageSlots(workflowInput: Record<string, Json>, bindingsInput: readonly { nodeId: string; input: string }[], count: number): { workflow: Record<string, Json>; bindings: { nodeId: string; input: string }[]; removed: number } {
-  const workflow = structuredClone(workflowInput);
-  const bindings = bindingsInput.slice(0, Math.max(count, 0));
-  const keep = new Set(bindings.map((binding) => binding.nodeId));
-  let removed = 0;
-  for (const [id, node] of Object.entries(workflowInput)) {
-    if (String((node as Json)?.class_type ?? '') !== 'LoadImage') continue;
-    if (keep.has(id)) continue;
-    delete workflow[id];
-    removed += 1;
+export function referencePlan(config: Source) {
+  const graph = config.workflow;
+  const target = encoder(graph);
+  const limits = config.referenceLimits ?? referenceLimits(undefined, graph);
+  const uses = links(graph);
+  const images = config.bindings?.images?.length ? config.bindings.images : Object.entries(graph)
+    .filter(([, n]) => n.class_type === 'LoadImage').map(([nodeId]) => ({ nodeId, input: 'image' }));
+  const videos = videoSlots(graph);
+  const imageKeys = target ? Object.keys(target.fields).filter(k => k.startsWith(target.prefix)) : [];
+  const imageLimit = limits?.images.max ?? 0;
+  // Only direct, exclusively owned LoadImage branches can be rewired. Mixed
+  // layouts (guides, masks, switches) keep their original ordering and links.
+  const flexibleImages = !!target && imageLimit > 0 && imageKeys.length === images.length &&
+    new Set(images.map(b => b.nodeId)).size === images.length &&
+    images.every(({ nodeId, input }) => {
+      const consumers = uses(nodeId);
+      return graph[nodeId]?.class_type === 'LoadImage' && input === 'image' && consumers.length === 1 &&
+        consumers[0].id === target.id && consumers[0].slot === 0 && consumers[0].key.startsWith(target.prefix);
+    });
+  const required = images.reduce((min, { nodeId, input }, index) =>
+    asRecord(graph[nodeId]?.inputs)?.[input] ? min : index + 1, 0);
+  const imageRange = flexibleImages
+    ? { min: limits!.images.min, max: Math.max(limits!.images.min, Math.min(imageLimit, config.bindings?.maxImages || imageLimit)) }
+    : { min: required, max: images.length };
+  const decoderIds = videos.map(({ nodeId }) => {
+    const [link, other] = uses(nodeId);
+    if (!link || other || link.key !== 'video' || graph[link.id]?.class_type !== 'GetVideoComponents') return;
+    const consumers = uses(link.id);
+    if (!consumers.some(c => c.slot === 0)) return;
+    if (consumers.every(c => c.id === target?.id &&
+      ((c.slot === 0 && /^ref_videos\.ref_video_\d+$/.test(c.key)) ||
+       (c.slot === 1 && /^ref_video_audios\.ref_video_audio_\d+$/.test(c.key))))) return link.id;
+  });
+  const videoKeys = target ? Object.keys(target.fields).filter(key => /^ref_video(s|_audios)\./.test(key)) : [];
+  const flexibleVideos = !!target?.h3 && !!limits?.videos.max && decoderIds.every(Boolean) &&
+    videoKeys.every(k => {
+      const link = target.fields[k];
+      return Array.isArray(link) && decoderIds.includes(link[0]);
+    });
+  const videoRange = flexibleVideos ? limits!.videos :
+    { min: videos.filter(slot => slot.required).length, max: videos.length };
+
+  function resize(imageCount: number, videoCount: number) {
+    const workflow = structuredClone(graph);
+    let bindings = [...images];
+    let nextId = Object.keys(graph).reduce((max, key) => /^\d{1,12}$/.test(key) ? Math.max(max, Number(key)) : max, 0);
+    const add = (class_type: string, inputs: Record<string, unknown>) => {
+      const id = String(++nextId);
+      workflow[id] = { class_type, inputs };
+      return id;
+    };
+    if (target) {
+      const fields = asRecord(workflow[target.id].inputs)!;
+      if (flexibleImages && imageCount !== images.length && imageCount <= imageRange.max) {
+        for (const key of imageKeys) delete fields[key];
+        for (const binding of images.slice(imageCount)) delete workflow[binding.nodeId];
+        bindings = images.slice(0, imageCount);
+        while (bindings.length < imageCount) bindings.push({ nodeId: add('LoadImage', { image: '' }), input: 'image' });
+        bindings.forEach(({ nodeId }, i) => { fields[target.prefix + (target.h3 ? i : i + 1)] = [nodeId, 0]; });
+      }
+      if (flexibleVideos && videoCount <= videoRange.max && (videos.length !== videoCount || !videoCount)) {
+        // Preserve explicitly selected server clips when no canvas clip overrides them.
+        const active = videoCount ? videos.slice(0, videoCount) : videos.filter(slot => !slot.required);
+        const audio = !videos.length || videoKeys.some(key => key.startsWith('ref_video_audios.'));
+        for (const key of videoKeys) delete fields[key];
+        videos.forEach((slot, i) => {
+          if (active.includes(slot)) return;
+          delete workflow[slot.nodeId];
+          delete workflow[decoderIds[i]!];
+        });
+        for (let i = 0; i < Math.max(videoCount, active.length); i++) {
+          const decoder = active[i] ? decoderIds[videos.indexOf(active[i])]! :
+            add('GetVideoComponents', { video: [add('LoadVideo', { file: '' }), 0] });
+          fields['ref_videos.ref_video_' + i] = [decoder, 0];
+          if (audio) fields['ref_video_audios.ref_video_audio_' + i] = [decoder, 1];
+        }
+      }
+    }
+    return { workflow, bindings };
   }
-  const encoderId = Object.keys(workflow).find((id) => (workflow[id] as Json)?.class_type === 'TextEncodeQwenImage21');
-  if (encoderId) {
-    const inputs = asRecord((workflow[encoderId] as Json).inputs) ?? {};
-    for (const key of Object.keys(inputs)) if (key.startsWith('images.image_')) delete inputs[key];
-    bindings.forEach((binding, index) => { inputs['images.image_' + (index + 1)] = [binding.nodeId, 0]; });
-    (workflow[encoderId] as Json).inputs = inputs;
-  }
-  return { workflow, bindings, removed };
+  return { images: imageRange, videos: videoRange, resize };
 }
 
-export function expandWorkflowSlots(definition: ComfyUIWorkflowDefinition, capacity: number): ComfyUIWorkflowDefinition {
-  const { workflow, bindings, added } = expandImageSlots(definition.config.workflow as Record<string, Json>, definition.config.bindings?.images ?? [], capacity);
-  if (!added) return definition;
-  return { ...definition, config: { ...definition.config, workflow, bindings: { ...definition.config.bindings, images: bindings } } };
+export function expandImageSlots(workflow: Graph, images: readonly Binding[], capacity: number) {
+  const result = referencePlan({ workflow, bindings: { images: [...images] } }).resize(Math.max(images.length, capacity), videoSlots(workflow).length);
+  return { ...result, added: result.bindings.length - images.length };
+}
+
+export function pruneImageSlots(workflow: Graph, images: readonly Binding[], count: number) {
+  const result = referencePlan({ workflow, bindings: { images: [...images] } }).resize(Math.max(0, Math.min(images.length, count)), videoSlots(workflow).length);
+  return { ...result, removed: images.length - result.bindings.length };
+}
+
+export function referenceCounts(config: Source) {
+  const { images, videos } = referencePlan(config);
+  const format = (range: Range) => range.min === range.max ? String(range.max) : range.min + '–' + range.max;
+  return { images: format(images), videos: format(videos) };
 }

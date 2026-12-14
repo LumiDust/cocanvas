@@ -1,3 +1,4 @@
+import { referenceCounts } from '@/features/channels/application/comfyImageSlots';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { UiButton, UiModal } from '@/components/ui';
@@ -138,7 +139,7 @@ export function ComfyDiscoveryDialog({ provider, onClose, onImported }: {
               <span className={row.reason === 'scanReady' ? 'font-medium text-primary' : 'text-text-muted'}>{t('ui.comfy.' + row.reason)}</span>
             </label>
             {row.workflow && <p className="ml-7 text-text-subtle">{t('ui.comfy.scanInputs', {
-              images: row.workflow.config.bindings?.images?.length ?? 0, loras: row.workflow.config.bindings?.loras?.length ?? 0,
+              ...referenceCounts(row.workflow.config), loras: row.workflow.config.bindings?.loras?.length ?? 0,
             })}</p>}
             {!!row.minImages && <p className="ml-7 text-text-muted">{t('ui.comfy.scanImageReq', { count: row.minImages })}</p>}
             {row.preview && <p className="ml-7 text-primary">{t('ui.comfy.scanPreview')}</p>}

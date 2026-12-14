@@ -1,7 +1,7 @@
 import { readSavedGraph, ScanProblem, verifyGraph } from './comfySavedGraph';
 import { asRecord } from '../adapters/comfyui/workflow';
 import { detectLoraSlots, inferWorkflowMediaType, listBindingCandidates, type BindingCandidate } from './comfyWorkflowGraph';
-import { imageSlotCapacity } from './comfyImageSlots';
+import { referenceLimits, referencePlan } from './comfyImageSlots';
 import { comfyWorkflowDefinitionSchema, type ComfyUIWorkflowDefinition } from './comfyWorkflows';
 import { suggestComfyUIBindings, suggestComfyUIOutputNodes } from '@/features/canvas/infrastructure/comfyuiGateway';
 
@@ -161,26 +161,26 @@ export function inspectSavedWorkflow(path: string, raw: unknown, info: Record<st
           bindings.duration = { nodeId: sec[0], input: 'value' };
       }
     }
-    let minImages = 0;
-    bindings.images.forEach(({ nodeId, input }, index) => {
+
+    bindings.images.forEach(({ nodeId, input }) => {
       const schema = asRecord(asRecord(info[String(graph[nodeId].class_type)])?.input);
       const spec = asRecord(schema?.required)?.[input];
       const choices = Array.isArray(spec) && (Array.isArray(spec[0]) ? spec[0] : spec[1]?.options);
       const file = inputs(nodeId)[input];
       if (!file || (Array.isArray(choices) && !choices.includes(file))) {
         inputs(nodeId)[input] = '';
-        minImages = index + 1;
       }
     });
     const loras = detectLoraSlots(graph);
-    const maxImages = bindings.images.length ? imageSlotCapacity(info, graph) : 0;
+    const limits = referenceLimits(info, graph);
+    const maxImages = limits?.images.max ?? 0;
     const mediaType = inferWorkflowMediaType(graph);
     const workflow = comfyWorkflowDefinitionSchema.parse({
       id: crypto.randomUUID(), name: path.replace(/\.json$/i, ''), mediaType,
-      config: { workflow: graph, outputNodeIds, sourcePath: path, bindings: { ...bindings,
+      config: { workflow: graph, outputNodeIds, sourcePath: path, referenceLimits: limits, bindings: { ...bindings,
         ...(loras.length ? { loras } : {}), ...(maxImages > bindings.images.length ? { maxImages } : {}) } },
     });
-    return { path, category: category ?? (mediaType === 'video' ? 'scanVideoGen' : 'scanImageGen'), preview, minImages, ...video, shared, appended, reason: prompts.length ? 'scanPick' : 'scanReady', workflow, prompts };
+    return { path, category: category ?? (mediaType === 'video' ? 'scanVideoGen' : 'scanImageGen'), preview, minImages: referencePlan(workflow.config).images.min, ...video, shared, appended, reason: prompts.length ? 'scanPick' : 'scanReady', workflow, prompts };
   } catch (error) {
     if (error instanceof ScanProblem && error.reason === 'scanOutput' && category)
       return { path, category, reason: category === 'scanCompare' ? 'scanCompareOnly' : 'scanToolOutput' };

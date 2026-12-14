@@ -6,7 +6,7 @@ import { useCustomProvidersStore, type CustomProviderConfig } from '@/stores/cus
 import { readComfyUIWorkflows, type ComfyUIWorkflowDefinition } from '@/features/channels/application/comfyWorkflows';
 import { cloneWorkflow } from '@/features/channels/adapters/comfyui/workflow';
 import { detectLoraSlots, inferWorkflowMediaType } from '@/features/channels/application/comfyWorkflowGraph';
-import { imageSlotCapacity } from '@/features/channels/application/comfyImageSlots';
+import { referenceLimits, referenceCounts, type ReferenceLimits } from '@/features/channels/application/comfyImageSlots';
 import { preflightComfyUIWorkflow } from '@/features/channels/adapters/comfyui/preflight';
 import { createComfyProviderTransport } from '@/features/canvas/infrastructure/comfyProviderTransport';
 import {
@@ -39,7 +39,9 @@ export function ComfyAddWorkflowDialog({ provider, onClose, onCreated }: {
   const [importedGraph, setImportedGraph] = useState<Record<string, Record<string, unknown>> | null>(null);
   const [pasteOpen, setPasteOpen] = useState(false);
   const [pasteText, setPasteText] = useState('');
-  const [detectedCapacity, setDetectedCapacity] = useState<number>(0);
+  const [limits, setLimits] = useState<ReferenceLimits>();
+  const detectedCapacity = limits?.images.max ?? 0;
+  const inspection = useRef(0);
   const [preflightNote, setPreflightNote] = useState<{ ok: boolean; text: string } | null>(null);
   const [checking, setChecking] = useState(false);
 
@@ -56,12 +58,13 @@ export function ComfyAddWorkflowDialog({ provider, onClose, onCreated }: {
   const inspectImportedGraph = async (graph: Record<string, Record<string, unknown>>) => {
     setChecking(true);
     setPreflightNote(null);
-    setDetectedCapacity(0);
+    const revision = ++inspection.current;
+    setLimits(undefined);
     try {
       const transport = createComfyProviderTransport(provider);
       const info = await transport.json('/object_info', 'GET');
-      const capacity = imageSlotCapacity(info, graph);
-      if (capacity > 0) setDetectedCapacity(capacity);
+      if (inspection.current !== revision) return;
+      setLimits(referenceLimits(info, graph));
       const preflight = preflightComfyUIWorkflow(info, graph);
       setPreflightNote({
         ok: preflight.ok,
@@ -75,7 +78,7 @@ export function ComfyAddWorkflowDialog({ provider, onClose, onCreated }: {
     } catch {
       // Server may be offline while importing; stay quiet and let user add anyway.
     } finally {
-      setChecking(false);
+      if (inspection.current === revision) setChecking(false);
     }
   };
 
@@ -103,6 +106,7 @@ export function ComfyAddWorkflowDialog({ provider, onClose, onCreated }: {
       mediaType,
       config: {
         workflow: importedGraph,
+        referenceLimits: limits,
         bindings: {
           ...suggested,
           ...(detectedCapacity > suggested.images.length ? { maxImages: detectedCapacity } : {}),
@@ -174,9 +178,7 @@ export function ComfyAddWorkflowDialog({ provider, onClose, onCreated }: {
       nodes: Object.keys(importedGraph).length,
       prompt: suggested.prompt ? `#${suggested.prompt.nodeId}` : t('ui.comfy.cfgUnbound'),
       seed: suggested.seed ? `#${suggested.seed.nodeId}` : t('ui.comfy.cfgUnbound'),
-      images: detectedCapacity > suggested.images.length
-        ? t('ui.comfy.wfRefsMax', { max: detectedCapacity })
-        : suggested.images.length > 0 ? t('ui.comfy.wfRefsCount', { count: suggested.images.length }) : t('ui.comfy.wfNoRefs'),
+      images: t('ui.comfy.refRanges', referenceCounts({ workflow: importedGraph, bindings: suggested, referenceLimits: limits })),
       loras: loras.length,
       outputs: outputs.length ? outputs.map((id) => `#${id}`).join(', ') : t('ui.comfy.cfgUnbound'),
     };

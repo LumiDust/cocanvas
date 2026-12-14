@@ -4,7 +4,7 @@ import type { VideoInputSchema } from '@/features/canvas/application/videoInputS
 import type { CustomProviderConfig } from '@/stores/customProvidersStore';
 import { asRecord, cloneWorkflow, historyError, nodeInputs, nonemptyString, outputFile, safeKey, setInput, uploadedImageName, videoSlots, videoFormat, type ComfyOutputFile } from '@/features/channels/adapters/comfyui/workflow';
 import { resolveComfyUIWorkflow } from '@/features/channels/application/comfyWorkflows';
-import { expandImageSlots, pruneImageSlots } from '@/features/channels/application/comfyImageSlots';
+import { referencePlan, type ReferenceLimits } from '@/features/channels/application/comfyImageSlots';
 
 type JsonRecord = Record<string, unknown>;
 
@@ -25,6 +25,7 @@ export interface ComfyUIBindings {
 }
 
 export interface ComfyUIConfig {
+  referenceLimits?: ReferenceLimits;
   workflow: Record<string, JsonRecord>;
   bindings: ComfyUIBindings;
   outputNodeIds: string[];
@@ -172,6 +173,7 @@ export function parseComfyUIConfig(cfg: CustomProviderConfig, modelId?: string):
   return {
     workflow,
     mediaType: selected.mediaType,
+    referenceLimits: raw.referenceLimits,
     // LoRA slots are not scalar bindings; keep them alongside the parsed ones.
     bindings: {
       ...parseBindings(raw.bindings),
@@ -291,13 +293,7 @@ function bindingValue(config: ComfyUIConfig, binding: ComfyUIInputBinding | unde
 }
 
 export function getComfyUIReferenceRequirements(config: ComfyUIConfig): { min: number; max: number } {
-  const images = effectiveBindings(config).images;
-  // A server-side filename is usable without a canvas replacement. Empty slots must be supplied in binding order.
-  const required = images.reduce((count, binding, index) => nonemptyString(bindingValue(config, binding)) ? count : index + 1, 0);
-  // An auto-grow encoder accepts any count up to its capacity, so only one reference is mandatory.
-  const capacity = Number((config.bindings as unknown as { maxImages?: number }).maxImages ?? 0);
-  const min = capacity > images.length ? Math.min(1, images.length) : required;
-  return { min, max: Math.max(images.length, capacity) };
+  return referencePlan({ ...config, bindings: { ...config.bindings, images: effectiveBindings(config).images } }).images;
 }
 
 export function getComfyUIVideoCapabilities(config: ComfyUIConfig): {
@@ -309,14 +305,14 @@ export function getComfyUIVideoCapabilities(config: ComfyUIConfig): {
   const bindings = effectiveBindings(config);
   const h3 = isLocalH3Workflow(config.workflow);
   const refs = getComfyUIReferenceRequirements(config);
-  const videos = videoSlots(config.workflow);
+  const videos = referencePlan(config).videos;
   const value = (binding: ComfyUIInputBinding | undefined) => bindingValue(config, binding);
   const dimension = `${value(bindings.width)}x${value(bindings.height)}`;
   return {
     inputSchema: {
       imageModes: ['reference'],
       images: { enabled: refs.max > 0, ...refs, roles: ['reference'], requireImageHost: false },
-      video: { enabled: !!videos.length, min: videos.filter(slot => slot.required).length, max: videos.length, field: videos.length ? 'reference_videos' : '' },
+      video: { enabled: videos.max > 0, ...videos, field: videos.max ? 'reference_videos' : '' },
       audio: { enabled: false, min: 0, max: 0, field: '' },
     },
     supportedDurations: h3 && bindings.duration ? Array.from({ length: 11 }, (_, i) => String(i + 5))
@@ -342,15 +338,19 @@ export function prepareComfyUIWorkflow(
   uploadedNames: string[] = [],
   uploadedVideos?: string[],
 ): Record<string, JsonRecord> {
-  // Grow reference slots only to what this request needs, bounded by the encoder capacity.
-  const wanted = Math.min(Number((config.bindings as unknown as { maxImages?: number }).maxImages ?? 0), request.reference_images?.length ?? 0);
-  const grown = wanted > config.bindings.images.length ? expandImageSlots(config.workflow as Record<string, Record<string, unknown>>, config.bindings.images, wanted) : null;
-  if (grown) config = { ...config, workflow: grown.workflow as typeof config.workflow, bindings: { ...config.bindings, images: grown.bindings } as typeof config.bindings };
-  // An unfilled slot would point ComfyUI at the input directory, so drop the surplus.
-  if (uploadedNames.length && config.bindings.images.length > uploadedNames.length) {
-    const pruned = pruneImageSlots(config.workflow as Record<string, Record<string, unknown>>, config.bindings.images, uploadedNames.length);
-    config = { ...config, workflow: pruned.workflow as typeof config.workflow, bindings: { ...config.bindings, images: pruned.bindings } as typeof config.bindings };
-  }
+  return prepareComfyTask(config, request, uploadedNames, uploadedVideos).workflow;
+}
+
+export function prepareComfyTask(config: ComfyUIConfig, request: GenerateRequest, uploadedNames: string[], uploadedVideos?: string[]) {
+  const imageCount = request.reference_images?.length ?? 0;
+  const count = request.reference_videos?.length ?? 0;
+  const plan = referencePlan({ ...config, bindings: { ...config.bindings, images: effectiveBindings(config).images } });
+  if (imageCount < plan.images.min) throw new Error(`工作流至少需要 ${plan.images.min} 张画布参考图。`);
+  if (imageCount > plan.images.max) throw new Error(`工作流只有 ${plan.images.max} 个参考图输入，画布传入 ${imageCount} 张。`);
+  if (count > plan.videos.max && plan.videos.max) throw new Error(`当前工作流最多支持 ${plan.videos.max} 个参考视频。`);
+  if (count < plan.videos.min) throw new Error(`请在画布连接至少 ${plan.videos.min} 个参考视频。`);
+  const adapted = plan.resize(imageCount, count);
+  config = { ...config, workflow: adapted.workflow, bindings: { ...config.bindings, images: adapted.bindings } };
   const workflow = cloneWorkflow(config.workflow);
   const bindings = effectiveBindings(config);
   // Validate every configured input before any upload, including an unused seed/image slot.
@@ -425,15 +425,9 @@ export function prepareComfyUIWorkflow(
   if (bindings.aspectRatio && request.aspect_ratio && request.aspect_ratio !== 'auto') setInput(workflow, bindings.aspectRatio, request.aspect_ratio);
 
   const referenceCount = request.reference_images?.length ?? 0;
-  const requirements = getComfyUIReferenceRequirements(config);
-  if (referenceCount < requirements.min) throw new Error(`工作流至少需要 ${requirements.min} 张画布参考图；请连接参考图或在工作流中填写服务器图片文件名。`);
-  const slotCapacity = Math.max(bindings.images.length, Number((config.bindings as unknown as { maxImages?: number }).maxImages ?? 0));
-  if (referenceCount > slotCapacity) {
-    throw new Error(`工作流只有 ${slotCapacity} 个参考图输入，画布传入 ${referenceCount} 张；请增加 LoadImage 映射或减少参考图。`);
-  }
   if (uploadedNames.length !== referenceCount) throw new Error('ComfyUI 参考图上传结果数量不匹配。');
   uploadedNames.forEach((name, index) => setInput(workflow, bindings.images[index], name));
-  return workflow;
+  return { config, workflow };
 }
 
 export function validateComfyUIRequest(config: ComfyUIConfig, request: GenerateRequest): void {

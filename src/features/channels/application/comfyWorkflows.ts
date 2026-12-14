@@ -7,7 +7,10 @@ const bindingSchema = z.object({ nodeId: z.string().min(1), input: z.string().mi
 export const loraBindingSchema = z.object({
   nodeId: z.string().min(1), nameInput: z.string().min(1), strengthInput: z.string().min(1).optional(), capability: z.string().trim().min(1).optional(),
 }).strict();
+const rangeSchema = z.object({ min: z.number().int().nonnegative(), max: z.number().int().nonnegative() })
+  .refine(range => range.min <= range.max);
 export const comfyWorkflowConfigSchema = z.object({
+  referenceLimits: z.object({ images: rangeSchema, videos: rangeSchema }).optional(),
   workflow: z.record(z.string(), z.record(z.string(), z.unknown())),
   bindings: z.object({
     prompt: bindingSchema.optional(), seed: bindingSchema.optional(), width: bindingSchema.optional(), height: bindingSchema.optional(),
