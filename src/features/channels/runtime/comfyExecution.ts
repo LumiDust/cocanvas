@@ -1,3 +1,5 @@
+import type { LoraSlot } from '../application/loraBinding';
+import { prepareNodeControls } from '../application/comfyNodeControls';
 import { isTauri } from '@tauri-apps/api/core';
 import { createGenerationJob, getGenerationJobRecord, updateGenerationJob, normalizeGenerationJobResults, type GenerateRequest, type GenerationJobStatus, type GenerationJobResult } from '@/commands/ai';
 import { prepareNodeImageSourceWithHeaders, persistVideoSource } from '@/commands/image';
@@ -153,7 +155,9 @@ export function comfyChannelJobFromRequest(cfg: CustomProviderConfig, model: str
     config.workflow = grown.workflow as typeof config.workflow;
     config.bindings = { ...config.bindings, images: grown.bindings } as typeof config.bindings;
   }
-  const workflow = prepareComfyUIWorkflow(config, request, Array.from({ length: count }, (_, index) => `reference-${index + 1}.png`));
+  const prepared = prepareComfyUIWorkflow(config, request, Array.from({ length: count }, (_, index) => `reference-${index + 1}.png`));
+  const { graph: workflow, slots: loraSlots } = prepareNodeControls(prepared,
+    (config.bindings as { loras?: LoraSlot[] }).loras, request.extra_params);
   // Upload names are not known yet. Keep original server filenames in the snapshot.
   for (const binding of legacyBindings.images) setInput(workflow, binding, nodeInputs(config.workflow, binding.nodeId)[binding.input]);
   if (legacyBindings.prompt) setInput(workflow, legacyBindings.prompt, nodeInputs(config.workflow, legacyBindings.prompt.nodeId)[legacyBindings.prompt.input]);
@@ -167,7 +171,7 @@ export function comfyChannelJobFromRequest(cfg: CustomProviderConfig, model: str
   }
   legacyBindings.images.forEach((binding, index) => { bindings[`image${index + 1}`] = binding; });
   if (config.outputNodeIds[0]) bindings.output = { nodeId: config.outputNodeIds[0], input: '$output' };
-  const loraSlots = (config.bindings as unknown as { loras?: { nodeId: string; nameInput: string; strengthInput?: string; capability?: string }[] }).loras;
+
   // A slot that names a capability resolves to the single tagged LoRA, so tagging once is enough.
   let loraSelections = asRecord(request.extra_params?.loras);
   if (!loraSelections && loraSlots?.length) {

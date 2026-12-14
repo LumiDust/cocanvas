@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { createComfyUIAdapter } from '../adapters/comfyui/adapter';
+import { describe, expect, it, vi } from 'vitest';
 import { comfyChannelJobFromRequest } from './comfyExecution';
 import type { CustomProviderConfig } from '@/stores/customProvidersStore';
 
@@ -40,4 +41,31 @@ describe('comfy lora request path', () => {
     const snapshot = comfyChannelJobFromRequest(config, 'wf', withoutSelection, 'job-2');
     expect(snapshot.input.params.loras).toBeUndefined();
   });
+});
+
+it.each(['image', 'video'] as const)('adds a temporary LoRA and steps to a slotless %s graph only when selected', async mediaType => {
+  const provider = structuredClone(config);
+  const wf = provider.comfyWorkflows!.workflows[0];
+  wf.mediaType = mediaType;
+  delete wf.config.bindings!.loras;
+  delete wf.config.workflow['5'];
+  wf.config.workflow['1'] = { class_type: 'UNETLoader', inputs: { unet_name: 'model.safetensors' } };
+  wf.config.workflow['2'] = { class_type: 'BasicScheduler', inputs: { model: ['1', 0], steps: 20 } };
+  wf.config.workflow['3'] = { class_type: 'BasicGuider', inputs: { model: ['1', 0] } };
+  const request = { model: 'custom:comfy-lora:wf', prompt: 'test', size: '', extra_params: {
+    comfySteps: 8, loras: { studio_auto: { name: 'motion.safetensors', strength: 0.65 } },
+  } };
+  const http = vi.fn().mockResolvedValue({ status: 200, body: { prompt_id: 'task' } });
+  const adapter = createComfyUIAdapter({ http, getSecrets: vi.fn().mockResolvedValue({}) });
+  for (const params of [request.extra_params, {}]) {
+    const { input } = comfyChannelJobFromRequest(provider, 'wf', { ...request, extra_params: params } as never, 'local');
+    await adapter.submit({ ...input, prompt: 'test' });
+  }
+  const [active, reset] = http.mock.calls.map(([call]) => call.body.json.prompt);
+  expect(active['10']).toMatchObject({ class_type: 'LoraLoaderModelOnly', inputs: { model: ['1', 0], lora_name: 'motion.safetensors', strength_model: 0.65 } });
+  expect(active['2'].inputs).toMatchObject({ model: ['10', 0], steps: 8 });
+  expect(active['3'].inputs.model).toEqual(['10', 0]);
+  expect(reset['10']).toBeUndefined();
+  expect(reset['2'].inputs).toEqual({ model: ['1', 0], steps: 20 });
+  expect(wf.config.workflow['10']).toBeUndefined();
 });

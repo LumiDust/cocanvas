@@ -1,4 +1,11 @@
 {
+  "nodeSettings": "LoRA 与采样设置",
+  "nodeSteps": "采样步数 · 默认",
+  "keepSlot": "使用工作流配置",
+  "manualSlot": "未找到唯一可接入的底模。请在设置 → ComfyUI → 工作流配置中绑定 LoRA。",
+  "syncHint": "点击同步，从当前 ComfyUI 读取已安装的 LoRA。",
+  "autoSlot": "选择后仅在本节点的任务中加载 LoRA，不修改工作流模板。强度范围 0–2。",
+  "savedSlots": "可覆盖下方工作流槽位。清除选择后沿用工作流配置。",
   "check": "检查连接与依赖",
   "connected": "连接正常",
   "unreachable": "无法连接",
