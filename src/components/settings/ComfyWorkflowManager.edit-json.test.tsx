@@ -3,8 +3,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 
 // UiModal renders through a portal on document.body, which RTL cleanup does not remove.
-afterEach(() => { document.body.innerHTML = ''; });
+afterEach(() => { vi.unstubAllGlobals(); document.body.innerHTML = ''; });
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { ComfyConnectionDialog } from './ComfyConnectionDialog';
 import { ComfyWorkflowManager } from './ComfyWorkflowManager';
 import { useCustomProvidersStore } from '@/stores/customProvidersStore';
 import type { CustomProviderConfig } from '@/stores/customProvidersStore';
@@ -24,6 +25,7 @@ const workflow = {
       images: [],
     },
     outputNodeIds: ['9'],
+    pollTimeoutMs: 120000,
   },
 };
 
@@ -37,17 +39,40 @@ function provider(): CustomProviderConfig {
   } as unknown as CustomProviderConfig;
 }
 
+
+async function openEditor() {
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  useCustomProvidersStore.setState({ providers: [provider()] });
+  render(<ComfyWorkflowManager provider={provider()} onEdit={() => {}} />);
+  fireEvent.click(screen.getByRole('button', { name: workflow.name + ' · ui.comfy.wfConfigure' }));
+  fireEvent.click(await screen.findByText('ui.comfy.cfgAdvanced'));
+  return {
+    graph: screen.getByLabelText('settings.customProviders.workbench.fields.comfyWorkflow'),
+    bindings: screen.getByLabelText('settings.customProviders.workbench.fields.comfyBindings'),
+  };
+}
+
+describe('ComfyConnectionDialog', () => {
+  it.each([
+    ['none', 'None', ''],
+    ['bearer', 'Bearer', ''],
+    ['header', 'Header', 'X-Custom'],
+    ['query', 'Query', 'custom_key'],
+  ])('restores %s authentication', (mode, label, name) => {
+    const connection = { ...provider(), extraParams: { auth: { mode, name } } };
+    render(<ComfyConnectionDialog provider={connection} onClose={() => {}} />);
+    expect(screen.getAllByText('ui.comfy.connAuth' + label).some(el => el.closest('button'))).toBe(true);
+    if (name) expect(screen.getByDisplayValue(name)).toBeTruthy();
+    else expect(screen.queryByText('ui.comfy.connAuthName')).toBeNull();
+  });
+});
+
 describe('ComfyWorkflowManager workflow JSON editor', () => {
   it('saves a validated bindings edit back to the stored workflow', async () => {
-    useCustomProvidersStore.setState({ providers: [provider()] });
-    render(<ComfyWorkflowManager provider={provider()} onEdit={() => {}} />);
-
-    fireEvent.click(screen.getByTitle('ui.comfy.editJson'));
-    const textareas = await screen.findAllByRole('textbox');
-    expect(textareas).toHaveLength(3);
-    const bindings = JSON.parse((textareas[1] as HTMLTextAreaElement).value);
+    const fields = await openEditor();
+    const bindings = JSON.parse((fields.bindings as HTMLTextAreaElement).value);
     bindings.loras = [{ nodeId: '200', nameInput: 'lora_name', strengthInput: 'strength_model' }];
-    fireEvent.change(textareas[1], { target: { value: JSON.stringify(bindings, null, 2) } });
+    fireEvent.change(fields.bindings, { target: { value: JSON.stringify(bindings, null, 2) } });
 
     fireEvent.click(screen.getByRole('button', { name: 'common.save' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
@@ -56,16 +81,21 @@ describe('ComfyWorkflowManager workflow JSON editor', () => {
     expect(stored.comfyWorkflows!.workflows[0]!.config.bindings?.loras).toEqual([
       { nodeId: '200', nameInput: 'lora_name', strengthInput: 'strength_model' },
     ]);
+    expect(stored.comfyWorkflows!.workflows[0]!.config.pollTimeoutMs).toBe(120000);
     expect(stored.comfyWorkflows!.workflows[0]!.config.workflow['1']).toEqual(workflow.config.workflow['1']);
   });
 
-  it('rejects malformed JSON without touching the store', async () => {
-    useCustomProvidersStore.setState({ providers: [provider()] });
-    render(<ComfyWorkflowManager provider={provider()} onEdit={() => {}} />);
+  it('keeps invalid image slots out of the live editor and store', async () => {
+    const fields = await openEditor();
+    fireEvent.change(fields.bindings, { target: { value: '{"images":true}' } });
+    fireEvent.click(screen.getByRole('button', { name: 'common.save' }));
+    expect(await screen.findByRole('alert')).toBeTruthy();
+    expect(useCustomProvidersStore.getState().providers[0]!.comfyWorkflows!.workflows[0]!.config).toEqual(workflow.config);
+  });
 
-    fireEvent.click(screen.getByTitle('ui.comfy.editJson'));
-    const textareas = await screen.findAllByRole('textbox');
-    fireEvent.change(textareas[0], { target: { value: '{ not json' } });
+  it('rejects malformed JSON without touching the store', async () => {
+    const fields = await openEditor();
+    fireEvent.change(fields.graph, { target: { value: '{ not json' } });
     fireEvent.click(screen.getByRole('button', { name: 'common.save' }));
 
     await waitFor(() => expect(screen.getByRole('alert')).toBeTruthy());
@@ -73,12 +103,8 @@ describe('ComfyWorkflowManager workflow JSON editor', () => {
   });
 
   it('rejects bindings that violate the schema and keeps the stored value', async () => {
-    useCustomProvidersStore.setState({ providers: [provider()] });
-    render(<ComfyWorkflowManager provider={provider()} onEdit={() => {}} />);
-
-    fireEvent.click(screen.getByTitle('ui.comfy.editJson'));
-    const textareas = await screen.findAllByRole('textbox');
-    fireEvent.change(textareas[1], { target: { value: JSON.stringify({ inventedKey: { nodeId: '1', input: 'x' } }) } });
+    const fields = await openEditor();
+    fireEvent.change(fields.bindings, { target: { value: JSON.stringify({ inventedKey: { nodeId: '1', input: 'x' } }) } });
     fireEvent.click(screen.getByRole('button', { name: 'common.save' }));
 
     await waitFor(() => expect(screen.getByRole('alert')).toBeTruthy());
