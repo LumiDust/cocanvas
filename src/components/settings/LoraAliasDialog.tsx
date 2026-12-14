@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { UiButton, UiModal, UiSelect } from '@/components/ui';
 import { useChatModelCatalog } from '@/features/canvas/application/chatModelCatalog';
 import { resolveNativeChannelModel } from '@/features/channels/application/channelService';
-import { isManualAlias, proposeAliases, type AliasChange } from '@/features/channels/application/loraAliases';
+import { AliasResponseError, isManualAlias, proposeAliases, type AliasChange } from '@/features/channels/application/loraAliases';
 import type { LoraEntry } from '@/features/channels/application/loraCatalog';
 import { useLoraLibraryStore } from '@/features/channels/store/loraLibraryStore';
 
@@ -22,6 +22,7 @@ export function LoraAliasDialog({ entries, libraryKey, onClose, onApplied }: {
   const [model, setModel] = useState(models.length ? '' : 'rules');
   const [includeManual, setIncludeManual] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [missed, setMissed] = useState(0);
   const [error, setError] = useState('');
   const [changes, setChanges] = useState<AliasChange[] | null>(null);
   const [skip, setSkip] = useState<Set<string>>(new Set());
@@ -30,7 +31,7 @@ export function LoraAliasDialog({ entries, libraryKey, onClose, onApplied }: {
   const eligible = entries.filter(entry => includeManual || !isManualAlias(entry));
   const selected = changes?.filter(change => !skip.has(change.id)) ?? [];
   const ready = model === 'rules' || models.some(item => item.id === model);
-  function reset() { setChanges(null); setSkip(new Set()); setError(''); }
+  function reset() { setMissed(0); setChanges(null); setSkip(new Set()); setError(''); }
   async function generate() {
     if (controller.current || !ready || !eligible.length) return;
     const current = new AbortController();
@@ -38,10 +39,24 @@ export function LoraAliasDialog({ entries, libraryKey, onClose, onApplied }: {
     reset();
     setBusy(true);
     try {
-      const result = await proposeAliases(eligible, model === 'rules' ? '' : model, i18n.language, current.signal);
-      if (!current.signal.aborted) setChanges(result);
-    } catch {
-      if (!current.signal.aborted) setError(t('ui.comfy.aliasFailed'));
+      let skipped = 0;
+      const result = await proposeAliases(eligible, model === 'rules' ? '' : model, i18n.language, current.signal,
+        count => { skipped += count; });
+      if (!current.signal.aborted) {
+        setMissed(skipped);
+        setChanges(result);
+      }
+    } catch (cause) {
+      if (current.signal.aborted) return;
+      if (cause instanceof AliasResponseError) {
+        setError(t('ui.comfy.' + cause.code));
+      } else {
+        const failure = cause as { category?: string; status?: number } | null;
+        const category = failure?.category ?? '';
+        const status = typeof failure?.status === 'number' ? 'HTTP ' + failure.status : '';
+        const kind = ['auth', 'credential', 'balance', 'not_found', 'rate_limit', 'timeout', 'network', 'upstream', 'moderation', 'parse'].includes(category) ? category : '';
+        setError(t('ui.comfy.aliasFailed', { detail: [status, kind].filter(Boolean).join(' · ') }));
+      }
     } finally {
       controller.current = null;
       if (!current.signal.aborted) setBusy(false);
@@ -74,7 +89,8 @@ export function LoraAliasDialog({ entries, libraryKey, onClose, onApplied }: {
         {t('ui.comfy.aliasManual')}
       </label>}
       {error && <p role="alert" className="text-danger">{error}</p>}
-      {changes?.length === 0 && <p role="status">{t('ui.comfy.aliasSame')}</p>}
+      {missed > 0 && <p role="status" className="text-warning">{t('ui.comfy.aliasPartial', { count: missed })}</p>}
+      {!missed && changes?.length === 0 && <p role="status">{t('ui.comfy.aliasSame')}</p>}
       {!!changes?.length && <div className="ui-scrollbar max-h-[44vh] overflow-y-auto">
         {changes.map(change => <label key={change.id} className="grid grid-cols-[16px_1fr_1fr] items-center gap-3 border-t border-line py-2">
           <input type="checkbox" checked={!skip.has(change.id)} onChange={() => {

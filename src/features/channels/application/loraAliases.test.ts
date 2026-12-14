@@ -67,3 +67,20 @@ it('does not dispatch another batch after cancellation', async () => {
   await expect(proposeAliases(Array(33).fill(entry), 'chosen', 'zh', controller.signal)).rejects.toThrow();
   expect(chat).toHaveBeenCalledTimes(1);
 });
+
+it('accepts a wrapped response with numeric strings and punctuation in display labels', async () => {
+  chat.mockResolvedValueOnce({ raw: null, text: '<think>reason</think>\nHere is the JSON:\n{"aliases":[{"id":"0","alias":"H3 · 镜头推/拉"}]}' });
+  const changes = await proposeAliases([entry], 'chosen', 'zh', signal);
+  expect(changes[0].next).toBe('H3 · 镜头推/拉');
+});
+
+it('keeps valid rows in a 19-item response without guessing missing or duplicate ids', async () => {
+  const batch = Array.from({ length: 19 }, (_, id) => ({ ...entry, id: String(id) }));
+  const aliases = batch.slice(0, 18).map((item, id) => ({ id, alias: 'name ' + item.id }));
+  aliases.push({ id: 2, alias: 'ambiguous' });
+  aliases[5].alias = '';
+  chat.mockResolvedValueOnce({ raw: null, text: JSON.stringify({ aliases }) });
+  const changes = await proposeAliases(batch, 'chosen', 'zh', signal);
+  expect(changes).toHaveLength(16);
+  expect(changes.map(change => change.id)).toEqual(batch.filter((_, i) => ![2,5,18].includes(i)).map(item => item.id));
+});
