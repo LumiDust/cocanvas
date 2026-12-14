@@ -84,3 +84,37 @@ it('keeps valid rows in a 19-item response without guessing missing or duplicate
   expect(changes).toHaveLength(16);
   expect(changes.map(change => change.id)).toEqual(batch.filter((_, i) => ![2,5,18].includes(i)).map(item => item.id));
 });
+
+it('turns filename echoes into useful descriptions and keeps online search opt-in', async () => {
+  const files = ['H3_VBVR_Pro_attn_only', 'Denia v0.9 illustrious-000028', 'chatrlabs-omni-turbo-8step-fp32'];
+  const items = files.map((file, i) => ({ ...entry, id: String(i), file: 'private/' + file + '.safetensors' }));
+  chat.mockClear().mockResolvedValueOnce({ raw: null, text: JSON.stringify({
+    aliases: files.map((alias, id) => ({ id, alias: alias.replace(/_/g, ' ') })),
+  }) });
+  const results = await proposeAliases(items, 'chosen', 'zh-CN', signal);
+  expect(results.map(item => item.next)).toEqual([
+    expect.stringContaining('运动逻辑'), expect.stringContaining('鸣潮达妮娅'), expect.stringContaining('八步加速'),
+  ]);
+  const payload = chat.mock.calls[0][1] as { messages: {content: string}[] };
+  expect(payload).not.toHaveProperty('web_search');
+  expect(payload.messages[1].content).toContain('视频推理');
+  expect(payload.messages[1].content).not.toContain('private');
+});
+
+it('requests web search when explicitly enabled and keeps a useful AI suggestion', async () => {
+  chat.mockClear().mockResolvedValueOnce({ raw: null, text: '{"aliases":[{"id":0,"alias":"参考图转换拍摄角度 · Qwen 2.1"}]}' });
+  const result = await proposeAliases([{ ...entry, file: 'qwen-image-2.1-qma-camera-angles.safetensors' }],
+    'chosen', 'zh', signal, undefined, true);
+  expect(chat.mock.calls[0][1]).toMatchObject({ web_search: true });
+  expect(result[0].next).toBe('参考图转换拍摄角度 · Qwen 2.1');
+});
+
+it('uses local references without a chat request and distinguishes versions', async () => {
+  chat.mockClear();
+  const items = ['h3_character_swap_v1.5', 'minimax_h3_character_swap_v1.0_ref2va_r64_gl'].map(
+    file => ({ ...entry, id: file, file: file + '.safetensors' }));
+  const result = await proposeAliases(items, '', 'zh', signal);
+  expect(result[0].next).toContain('角色替换');
+  expect(result[0].next).not.toBe(result[1].next);
+  expect(chat).not.toHaveBeenCalled();
+});

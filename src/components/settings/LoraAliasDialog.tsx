@@ -1,3 +1,5 @@
+import { lookupLoraReference } from '@/features/channels/application/loraReference';
+import { resolveModelMode } from '@/features/channels/application/modelModes';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { UiButton, UiModal, UiSelect } from '@/components/ui';
@@ -20,6 +22,14 @@ export function LoraAliasDialog({ entries, libraryKey, onClose, onApplied }: {
     return channel && (channel.model.modes ? channel.model.modes.some(mode => mode.operation === 'chat') : channel.model.operations.includes('chat'));
   });
   const [model, setModel] = useState(models.length ? '' : 'rules');
+  const [search, setSearch] = useState(false);
+  const channel = model && model !== 'rules' ? resolveNativeChannelModel(model) : null;
+  const chatMode = channel?.model.modes?.find(mode => mode.operation === 'chat');
+  const resolved = channel && chatMode ? resolveModelMode(channel.model, chatMode.id) : undefined;
+  const template = (resolved?.operationSpec ?? channel?.profile?.operations.chat)?.template;
+  const field = template && typeof template === 'object' && !Array.isArray(template) ? template.web_search : undefined;
+  const canSearch = field === '{{chatPayload.web_search}}' || (field === '{{param.web_search}}'
+    && (resolved?.params ?? channel?.model.params)?.some(param => param.key === 'web_search' && param.type === 'boolean'));
   const [includeManual, setIncludeManual] = useState(false);
   const [busy, setBusy] = useState(false);
   const [missed, setMissed] = useState(0);
@@ -41,7 +51,7 @@ export function LoraAliasDialog({ entries, libraryKey, onClose, onApplied }: {
     try {
       let skipped = 0;
       const result = await proposeAliases(eligible, model === 'rules' ? '' : model, i18n.language, current.signal,
-        count => { skipped += count; });
+        count => { skipped += count; }, !!canSearch && search);
       if (!current.signal.aborted) {
         setMissed(skipped);
         setChanges(result);
@@ -74,7 +84,7 @@ export function LoraAliasDialog({ entries, libraryKey, onClose, onApplied }: {
       <div className="flex items-center gap-2">
         <div className="min-w-0 flex-1">
           <UiSelect aria-label={t('ui.comfy.aliasModel')} disabled={busy} value={model}
-            onChange={event => { reset(); setModel(event.target.value); }}>
+            onChange={event => { reset(); setSearch(false); setModel(event.target.value); }}>
             <option value="" disabled>{t('ui.comfy.aliasModel')}</option>
             {models.map(item => <option key={item.id} value={item.id}>{item.providerLabel} · {item.modelId}</option>)}
             <option value="rules">{t('ui.comfy.aliasRules')}</option>
@@ -84,6 +94,11 @@ export function LoraAliasDialog({ entries, libraryKey, onClose, onApplied }: {
           onClick={() => void generate()}>{t('ui.comfy.aliasPreview', { count: eligible.length })}</UiButton>
       </div>
       <p className="text-text-muted">{t(!models.length ? 'ui.comfy.aliasNoModel' : model === 'rules' ? 'ui.comfy.aliasLocal' : 'ui.comfy.aliasPrivacy')}</p>
+      <p className="text-text-muted">{t('ui.comfy.aliasRefs', { count: eligible.filter(item => lookupLoraReference(item.file)).length, total: eligible.length })}</p>
+      {model && model !== 'rules' && (canSearch ? <label className="flex items-center gap-2">
+        <input type="checkbox" checked={search} disabled={busy} onChange={event => { reset(); setSearch(event.target.checked); }} />
+        {t('ui.comfy.aliasSearch')}
+      </label> : <p className="text-text-muted">{t('ui.comfy.aliasNoSearch')}</p>)}
       {entries.some(isManualAlias) && <label className="flex items-center gap-2">
         <input type="checkbox" disabled={busy} checked={includeManual} onChange={event => { reset(); setIncludeManual(event.target.checked); }} />
         {t('ui.comfy.aliasManual')}
@@ -99,7 +114,9 @@ export function LoraAliasDialog({ entries, libraryKey, onClose, onApplied }: {
             setSkip(next);
           }} />
           <span className="min-w-0 break-all">{change.alias}<span className="block truncate text-text-muted" title={change.file}>{change.file}</span></span>
-          <strong className="break-words">{change.next}</strong>
+          <span className="min-w-0 break-words"><strong>{change.next}</strong>
+            <span className="block text-text-muted">{lookupLoraReference(change.file)?.description}</span>
+          </span>
         </label>)}
       </div>}
     </div>
