@@ -1,3 +1,4 @@
+import { publishComfyProgress } from './comfyLiveProgress';
 import type { LoraSlot } from '../application/loraBinding';
 import { prepareNodeControls } from '../application/comfyNodeControls';
 import { isTauri } from '@tauri-apps/api/core';
@@ -130,6 +131,12 @@ async function save(id: string, patch: Partial<GenerationJobStatus>, create = fa
       localStorage.setItem(browserJobsKey, JSON.stringify(records));
     }
   } catch (cause) { throw new ComfyPersistenceError(cause); }
+  // An event can arrive during the asynchronous database write.
+  const live = jobs.get(id);
+  if (live && next.status === 'running' && live !== next && live.progress_transport) {
+    Object.assign(next, { progress_transport: live.progress_transport, current_node: live.current_node,
+      step: live.step, total_steps: live.total_steps, progress: live.progress });
+  }
   jobs.set(id, next);
 }
 
@@ -223,7 +230,9 @@ function dependencies(id: string, snapshot: ComfyExecutionSnapshot, secrets: Sec
   // A fresh name per submission keeps a leftover file from blocking the upload.
   const uploadStamp = Date.now().toString(36);
   const base = adapterSnapshot(snapshot);
-  const wsSupported = network.route === 'system' && !['bearer', 'header'].includes(base.auth.mode)
+  const localDirect = network.route === 'direct' && isTauri() &&
+    ['127.0.0.1', 'localhost', '[::1]'].includes(new URL(base.urls.ws).hostname);
+  const wsSupported = (network.route === 'system' || localDirect) && !['bearer', 'header'].includes(base.auth.mode)
     && !(snapshot.recoveryRoute?.headerNames ?? snapshot.headerNames).length;
   return { getSecrets: async () => ({ apiKey: keyWithPrefix(snapshot, secrets), comfyOrgKey: secrets.comfyOrgKey }),
     ...(wsSupported ? { ws: (async (source, callbacks, headers) => {
@@ -237,8 +246,14 @@ function dependencies(id: string, snapshot: ComfyExecutionSnapshot, secrets: Sec
       return openComfyProgressSocket(url.href, callbacks, headers);
     }) satisfies NonNullable<ComfyUIDependencies['ws']> } : {}),
     onProgress: (jobId, progress) => {
+      if (!progress) publishComfyProgress(jobId, null);
       const current = jobs.get(jobId);
       if (!current || terminal(current.status) || current.status === 'materializing') return;
+      if (progress) {
+        const node = progress.currentNode ? base.workflow[progress.currentNode] : undefined;
+        const nodeName = typeof node?.class_type === 'string' ? node.class_type : undefined;
+        publishComfyProgress(jobId, { ...progress, nodeName });
+      }
       jobs.set(jobId, { ...current, progress_transport: progress ? 'websocket' : 'polling',
         progress: progress?.progress, current_node: progress?.currentNode ?? undefined,
         step: progress?.step, total_steps: progress?.totalSteps });
@@ -367,11 +382,13 @@ async function poll(id: string, snapshot: ComfyExecutionSnapshot, secrets: Secre
         return;
       }
       if (lastCheck) break;
+      const activity = adapter.lastActivity(id);
+      if (activity !== undefined) deadline = Math.max(deadline, activity + snapshot.pollTimeoutMs);
       if (Date.now() >= deadline) {
         const queued = await adapter.isQueued(executionInput(snapshot), jobs.get(id)!.external_task_id!, signal)
           .catch(() => false);
         signal?.throwIfAborted();
-        if (!queued) {
+        if (!queued && (adapter.lastActivity(id) ?? 0) <= deadline - snapshot.pollTimeoutMs) {
           // A job may finish between the history check and the queue check.
           lastCheck = true;
           continue;
@@ -388,7 +405,7 @@ async function poll(id: string, snapshot: ComfyExecutionSnapshot, secrets: Secre
       await promise;
     }
     await save(id, { status: 'recoverable_wait', phase: 'poll', error: '已提交，暂时查不到结果。可安全恢复查询，不会重新生成。', error_category: 'timeout', resumable: true });
-  } finally { adapter.dispose(id); }
+  } finally { adapter.dispose(id); publishComfyProgress(id, null); }
 }
 async function failure(id: string, cause: unknown, secrets?: Secrets): Promise<void> {
   const record = jobs.get(id);

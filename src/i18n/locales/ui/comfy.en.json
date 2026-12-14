@@ -1,6 +1,8 @@
 {
   "scanAppend": "Canvas text will be appended to the original positive prompt.",
   "scanShared": "Matching motion-transfer branches share the canvas prompt.",
+  "nodeProgress": "Node progress",
+  "collectingResult": "Retrieving output…",
   "scan": "Scan workflows",
   "scanHint": "Ranges starting at 0 are optional. Reference inputs adapt to canvas connections. Separate keyframes are preserved. Only checked copies are imported.",
   "scanExisting": "Already added or same name",

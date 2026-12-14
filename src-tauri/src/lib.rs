@@ -219,6 +219,8 @@ pub fn run() {
             external_agent::install::external_agent_install_status,
             external_agent::install::external_agent_install_preview,
             commands::custom_http_request,
+            commands::comfy_progress::open_comfy_progress,
+            commands::comfy_progress::close_comfy_progress,
             commands::custom_http_stream_request,
             image::split_image,
             image::split_image_source,

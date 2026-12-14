@@ -1,3 +1,4 @@
+import { useComfyProgress } from './comfyLiveProgress';
 import { buildVideoModelCatalog } from '@/features/canvas/application/videoModelCatalog';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as Tauri from '@tauri-apps/api/core';
@@ -85,6 +86,40 @@ describe('ComfyUI original-task recovery routing', () => {
     } finally { clock.mockRestore(); }
   });
 
+  it('defers the idle timeout when a matching step arrives near the deadline', async () => {
+    let emit!: (data: unknown) => void;
+    class Socket {
+      onopen?: () => void;
+      onmessage?: (event: { data: string }) => void;
+      close() {}
+      constructor() {
+        emit = data => this.onmessage?.({ data: JSON.stringify(data) });
+        queueMicrotask(() => this.onopen?.());
+      }
+    }
+    vi.stubGlobal('WebSocket', Socket);
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    let queried = false;
+    mocks.http.mockImplementation(async (call: CustomHttpRequest) => {
+      if (call.method === 'POST') return { status: 200, text: '{"prompt_id":"live-idle"}' };
+      if (!queried) {
+        queried = true;
+        clock.mockReturnValue(now + 4900);
+        emit({ type: 'progress', data: { prompt_id: 'live-idle', node: '6', value: 1, max: 4 } });
+        clock.mockReturnValue(now + 5100);
+        setTimeout(() => emit({ type: 'execution_success', data: { prompt_id: 'live-idle' } }), 10);
+        return { status: 200, text: '{}' };
+      }
+      return { status: 200, text: JSON.stringify(history('live-idle')) };
+    });
+    try {
+      const id = await submitComfyChannelJob(provider('live-idle'), 'workflow', request);
+      expect(await recoverComfyChannelJob(id)).toMatchObject({ status: 'succeeded' });
+      expect(mocks.http.mock.calls.some(([call]) => call.url.endsWith('/queue'))).toBe(false);
+    } finally { clock.mockRestore(); }
+  });
+
   it('shares the live socket across submit and poll and exposes real node/step progress', async () => {
     class Socket {
       static instances: Socket[] = [];
@@ -111,9 +146,11 @@ describe('ComfyUI original-task recovery routing', () => {
     expect(getComfyChannelJob(id)).toMatchObject({ progress: 0.25, current_node: '6', step: 3, total_steps: 12, progress_transport: 'websocket' });
     socket.onmessage?.({ data: JSON.stringify({ type: 'progress', data: { prompt_id: 'another-task', value: 12, max: 12 } }) });
     expect(getComfyChannelJob(id).progress).toBe(0.25);
+    expect(useComfyProgress.getState()[id]).toMatchObject({ nodeName: 'CLIPTextEncode', step: 3, totalSteps: 12 });
     response.resolve({ status: 200, text: JSON.stringify(history('live-task')) });
     expect(await recoverComfyChannelJob(id)).toMatchObject({ status: 'succeeded' });
     expect(socket.close).toHaveBeenCalledOnce();
+    expect(useComfyProgress.getState()[id]).toBeUndefined();
     expect(mocks.http.mock.calls.filter(([call]) => call.method === 'POST')).toHaveLength(1);
     expect(JSON.stringify(records.get(id)?.poll_descriptor)).not.toContain('progress_transport');
   });

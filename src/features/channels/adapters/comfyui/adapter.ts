@@ -46,6 +46,7 @@ export interface ComfyUIDependencies {
 export interface ComfyUIAdapter extends ChannelAdapter {
   dispose(jobId: string): void;
   poll(job: JobInput, taskId: string, signal?: AbortSignal, forceHistory?: boolean): Promise<PollResult>;
+  lastActivity(jobId: string): number | undefined;
   isQueued(job: JobInput, taskId: string, signal?: AbortSignal): Promise<boolean>;
 }
 
@@ -169,10 +170,17 @@ export function createComfyUIAdapter(dependencies: ComfyUIDependencies): ComfyUI
         message(data) {
           const session = sessions.get(job.jobId);
           const progress = parseComfyUIProgress(data);
-          if (session?.token !== token || !session.taskId || !progress || (progress.promptId && progress.promptId !== session.taskId)) return;
-          // A new executing node starts a new sampler; never carry the old node's percentage.
-          session.progress = progress.type === 'executing' ? progress : { ...session.progress, ...progress };
-          session.updatedAt = Date.now();
+          if (session?.token !== token || !session.taskId || !progress || progress.type === 'status'
+              || progress.promptId !== session.taskId) return;
+          const previous = session.progress;
+          const changed = progress.currentNode !== undefined && previous?.currentNode !== progress.currentNode;
+          const next = changed || !previous ? progress : { ...previous, ...progress };
+          if (previous && !changed && previous.type === next.type && previous.step === next.step &&
+              previous.totalSteps === next.totalSteps && previous.completed === next.completed && previous.error === next.error) return;
+          session.progress = next;
+          // Only activity on this prompt can extend its idle deadline.
+          if (changed || !previous || next.type === 'executed' || (next.step ?? 0) > (previous.step ?? 0))
+            session.updatedAt = Date.now();
           dependencies.onProgress?.(job.jobId, session.progress);
         },
         close() { if (sessions.get(job.jobId)?.token === token || pendingSockets.get(job.jobId) === token) stop(job.jobId); },
@@ -186,6 +194,7 @@ export function createComfyUIAdapter(dependencies: ComfyUIDependencies): ComfyUI
   };
   return {
     dispose(jobId) { stop(jobId); attempted.delete(jobId); },
+    lastActivity(jobId) { return sessions.get(jobId)?.updatedAt; },
     async isQueued(job, taskId, signal) {
       const snapshot = readSnapshot(job);
       const { auth } = await credentials(job, snapshot);

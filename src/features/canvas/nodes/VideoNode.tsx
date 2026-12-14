@@ -198,7 +198,7 @@ export const VideoNode = memo(({ id, data, selected = false, type, width, height
             {isGenerating || isUploading ? <Loader2 className="animate-spin" /> : <Upload />}
             <span>
               {isUploading ? t('node.videoNode.uploading') : isGenerating ? (
-                <WaitingLabel
+                <WaitingLabel jobId={data.generationJobId}
                   startedAt={startedAt}
                   render={(minutes) => (minutes === null
                     ? t('node.videoNode.waitingResult')
@@ -216,7 +216,7 @@ export const VideoNode = memo(({ id, data, selected = false, type, width, height
         )}
       </div>
       {isGenerating ? (
-        <GenerationProgress
+        <GenerationProgress jobId={data.generationJobId}
           startedAt={startedAt}
           expectedDurationMs={typeof data.generationDurationMs === 'number' ? data.generationDurationMs : DEFAULT_VIDEO_GENERATION_DURATION_MS}
         />

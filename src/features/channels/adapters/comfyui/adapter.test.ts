@@ -117,6 +117,39 @@ describe('snapshot-based ComfyUI adapter', () => {
     }
   });
 
+  it('renews activity only on matching, advancing events and polls history on completion', async () => {
+    const deps = dependencies();
+    deps.http.mockResolvedValueOnce({ status: 200, body: { prompt_id: 'live' } })
+      .mockResolvedValueOnce({ status: 200, body: history });
+    let callbacks!: Parameters<NonNullable<ComfyUIDependencies['ws']>>[1];
+    const adapter = createComfyUIAdapter({ ...deps, ws: (_url, handlers) => {
+      callbacks = handlers;
+      return { close: vi.fn() };
+    } });
+    const job = createComfyUIJob(input, config);
+    await adapter.submit(job);
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(100);
+    const event = { type: 'progress_state', data: { prompt_id: 'live', nodes: {
+      '1': { state: 'finished', value: 10, max: 10 },
+      '2': { state: 'running', node_id: '2', value: 3, max: 12 },
+    } } };
+    try {
+      callbacks.message(event);
+      expect(adapter.lastActivity(job.jobId)).toBe(100);
+      expect(await adapter.poll(job, 'live')).toMatchObject({ state: 'pending', progress: 0.25 });
+      clock.mockReturnValue(500);
+      callbacks.message(event);
+      callbacks.message({ type: 'status', data: { status: { exec_info: { queue_remaining: 2 } } } });
+      callbacks.message({ type: 'progress', data: { prompt_id: 'other', value: 9, max: 12 } });
+      expect(adapter.lastActivity(job.jobId)).toBe(100);
+      callbacks.message({ type: 'progress', data: { prompt_id: 'live', value: 4, max: 12 } });
+      expect(adapter.lastActivity(job.jobId)).toBe(500);
+      callbacks.message({ type: 'execution_success', data: { prompt_id: 'live' } });
+      await adapter.poll(job, 'live');
+      expect(deps.http.mock.calls[1][0].url).toContain('/history/live');
+    } finally { clock.mockRestore(); adapter.dispose(job.jobId); }
+  });
+
   it('uses websocket progress then falls back to history on disconnect', async () => {
     const deps = dependencies();
     deps.http.mockResolvedValueOnce({ status: 200, body: { prompt_id: 'task' } }).mockResolvedValueOnce({ status: 200, body: history });
