@@ -30,7 +30,7 @@
   "loraVideo": "视频",
   "loraKindUnknown": "类型未知",
   "loraRefresh": "同步",
-  "loraRebuild": "重建别名",
+  "loraRebuild": "AI 重建别名",
   "aliasModel": "选择命名用的聊天模型",
   "aliasRules": "本地规则（离线）",
   "aliasNoModel": "还没有可用的聊天模型。可先使用本地规则，或在渠道设置中配置文本模型。",

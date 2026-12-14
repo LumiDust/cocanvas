@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { UiButton, UiModal } from '@/components/ui';
+import { UiButton, UiModal, UiSelect } from '@/components/ui';
+import { useChatModelCatalog } from '@/features/canvas/application/chatModelCatalog';
+import { resolveNativeChannelModel } from '@/features/channels/application/channelService';
 import { isManualAlias, proposeAliases, type AliasChange } from '@/features/channels/application/loraAliases';
 import type { LoraEntry } from '@/features/channels/application/loraCatalog';
 import { useLoraLibraryStore } from '@/features/channels/store/loraLibraryStore';
@@ -12,6 +14,12 @@ export function LoraAliasDialog({ entries, libraryKey, onClose, onApplied }: {
   onApplied(count: number, total: number): void;
 }) {
   const { t, i18n } = useTranslation();
+  const models = useChatModelCatalog().filter(item => {
+    if (!item.usable) return false;
+    const channel = resolveNativeChannelModel(item.id);
+    return channel && (channel.model.modes ? channel.model.modes.some(mode => mode.operation === 'chat') : channel.model.operations.includes('chat'));
+  });
+  const [model, setModel] = useState(models.length ? '' : 'rules');
   const [includeManual, setIncludeManual] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -21,15 +29,16 @@ export function LoraAliasDialog({ entries, libraryKey, onClose, onApplied }: {
   useEffect(() => () => controller.current?.abort(), []);
   const eligible = entries.filter(entry => includeManual || !isManualAlias(entry));
   const selected = changes?.filter(change => !skip.has(change.id)) ?? [];
+  const ready = model === 'rules' || models.some(item => item.id === model);
   function reset() { setChanges(null); setSkip(new Set()); setError(''); }
   async function generate() {
-    if (controller.current || !eligible.length) return;
+    if (controller.current || !ready || !eligible.length) return;
     const current = new AbortController();
     controller.current = current;
     reset();
     setBusy(true);
     try {
-      const result = await proposeAliases(eligible, '', i18n.language, current.signal);
+      const result = await proposeAliases(eligible, model === 'rules' ? '' : model, i18n.language, current.signal);
       if (!current.signal.aborted) setChanges(result);
     } catch {
       if (!current.signal.aborted) setError(t('ui.comfy.aliasFailed'));
@@ -48,10 +57,18 @@ export function LoraAliasDialog({ entries, libraryKey, onClose, onApplied }: {
     </>}>
     <div className="space-y-3 text-xs">
       <div className="flex items-center gap-2">
-        <p className="text-text-muted">{t('ui.comfy.aliasLocal')}</p>
-        <UiButton size="sm" variant="secondary" loading={busy} disabled={busy || !eligible.length}
+        <div className="min-w-0 flex-1">
+          <UiSelect aria-label={t('ui.comfy.aliasModel')} disabled={busy} value={model}
+            onChange={event => { reset(); setModel(event.target.value); }}>
+            <option value="" disabled>{t('ui.comfy.aliasModel')}</option>
+            {models.map(item => <option key={item.id} value={item.id}>{item.providerLabel} · {item.modelId}</option>)}
+            <option value="rules">{t('ui.comfy.aliasRules')}</option>
+          </UiSelect>
+        </div>
+        <UiButton size="sm" variant="secondary" loading={busy} disabled={busy || !ready || !eligible.length}
           onClick={() => void generate()}>{t('ui.comfy.aliasPreview', { count: eligible.length })}</UiButton>
       </div>
+      <p className="text-text-muted">{t(!models.length ? 'ui.comfy.aliasNoModel' : model === 'rules' ? 'ui.comfy.aliasLocal' : 'ui.comfy.aliasPrivacy')}</p>
       {entries.some(isManualAlias) && <label className="flex items-center gap-2">
         <input type="checkbox" disabled={busy} checked={includeManual} onChange={event => { reset(); setIncludeManual(event.target.checked); }} />
         {t('ui.comfy.aliasManual')}

@@ -30,7 +30,7 @@
   "loraVideo": "Video",
   "loraKindUnknown": "Unknown kind",
   "loraRefresh": "Sync",
-  "loraRebuild": "Rebuild names",
+  "loraRebuild": "AI rename",
   "aliasModel": "Choose a chat model",
   "aliasRules": "Local rules (offline)",
   "aliasNoModel": "No chat model available. Use local rules or configure a text channel.",

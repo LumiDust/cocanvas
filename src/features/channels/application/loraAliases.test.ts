@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { submitCustomChatCompletion } from '../runtime/channelChat';
+import { describe, expect, it, vi } from 'vitest';
 import { isManualAlias, proposeAliases } from './loraAliases';
 import { useLoraLibraryStore } from '../store/loraLibraryStore';
 import { suggestAlias } from './loraNaming';
@@ -34,4 +35,35 @@ describe('LoRA aliases', () => {
     expect(state.applyAliases('server', changes)).toBe(0);
     expect(useLoraLibraryStore.getState().libraries.server.entries[0].alias).toBe('keep');
   });
+});
+
+vi.mock('../runtime/channelChat', () => ({ submitCustomChatCompletion: vi.fn() }));
+const chat = vi.mocked(submitCustomChatCompletion);
+it('sends only allowed metadata to the selected model and maps reordered aliases', async () => {
+  const items = [entry, { ...entry, id: 'two', file: 'local\\other.safetensors', baseModel: 'path/to/H3', alias: 'old' }];
+  chat.mockResolvedValueOnce({ raw: null, text: '\x60\x60\x60json\n{"aliases":[{"id":1,"alias":"H3 · 旋转"},{"id":0,"alias":"H3 · 移动"}]}\n\x60\x60\x60' });
+  const changes = await proposeAliases(items, 'chosen', 'zh', signal);
+  expect(chat).toHaveBeenCalledTimes(1);
+  const [model, payload] = chat.mock.calls[0];
+  expect(model).toBe('chosen');
+  const messages = (payload as {messages: {content:string}[]}).messages;
+  expect(JSON.parse(messages[1].content)).toEqual([
+    { id: 0, file: 'motion.safetensors', base: 'minimax_h3', tags: ['motion'] },
+    { id: 1, file: 'other.safetensors', base: 'H3', tags: ['motion'] },
+  ]);
+  expect(changes.map(c => [c.id, c.next, c.source])).toEqual([['motion','H3 · 移动','ai'],['two','H3 · 旋转','ai']]);
+});
+it.each(['no json', '{"aliases":[]}', '{"aliases":[{"id":0,"alias":"a"},{"id":0,"alias":"b"}]}',
+  '{"aliases":[{"id":2,"alias":"bad"}]}'])('rejects invalid responses %s', async text => {
+  chat.mockResolvedValueOnce({ raw: null, text });
+  await expect(proposeAliases([entry], 'chosen', 'zh', signal)).rejects.toThrow();
+});
+it('does not dispatch another batch after cancellation', async () => {
+  const controller = new AbortController();
+  chat.mockClear().mockImplementationOnce(async () => {
+    controller.abort();
+    return { raw: null, text: '{}' };
+  });
+  await expect(proposeAliases(Array(33).fill(entry), 'chosen', 'zh', controller.signal)).rejects.toThrow();
+  expect(chat).toHaveBeenCalledTimes(1);
 });
