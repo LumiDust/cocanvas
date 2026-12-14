@@ -53,6 +53,38 @@ beforeEach(async () => {
 afterEach(async () => { await useCustomProvidersStore.getState().replaceAll([]); vi.unstubAllGlobals(); });
 
 describe('ComfyUI original-task recovery routing', () => {
+  it('returns a completed job to a stale canvas after reload without submitting again', async () => {
+    const id = 'custom-local-comfy-v2-late-success';
+    records.set(id, { job_id: id, status: 'succeeded', result: 'local.mp4', media_type: 'video', resumable: false });
+    const { retryCustomProviderJob } = await import('@/features/canvas/infrastructure/providerGateway');
+    expect(await retryCustomProviderJob(id)).toBe(true);
+    expect(getComfyChannelJob(id)).toMatchObject({ status: 'succeeded', result: 'local.mp4' });
+    expect(mocks.http).not.toHaveBeenCalled();
+  });
+
+  it.each(['queue_running', 'queue_pending', 'finished', 'gone'])('checks %s for the original task at timeout', async queue => {
+    vi.stubGlobal('WebSocket', undefined);
+    const cfg = provider('timeout-' + queue);
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now');
+    let queries = 0;
+    mocks.http.mockImplementation(async (call: CustomHttpRequest) => {
+      if (call.method === 'POST') return { status: 200, text: '{"prompt_id":"slow"}' };
+      if (call.url.endsWith('/queue')) {
+        return { status: 200, text: JSON.stringify({ [queue]: [[1, 'slow']], queue_other: [] }) };
+      }
+      if (++queries === 1) clock.mockReturnValue(now + 6000);
+      return { status: 200, text: JSON.stringify(queries > 1 && queue !== 'gone' ? history('slow') : {}) };
+    });
+    try {
+      const id = await submitComfyChannelJob(cfg, 'workflow', request);
+      const result = await recoverComfyChannelJob(id);
+      expect(result.status).toBe(queue === 'gone' ? 'recoverable_wait' : 'succeeded');
+      expect(mocks.http.mock.calls.some(([call]) => call.url.endsWith('/queue'))).toBe(true);
+      expect(mocks.http.mock.calls.filter(([call]) => call.method === 'POST')).toHaveLength(1);
+    } finally { clock.mockRestore(); }
+  });
+
   it('shares the live socket across submit and poll and exposes real node/step progress', async () => {
     class Socket {
       static instances: Socket[] = [];

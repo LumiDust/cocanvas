@@ -351,12 +351,13 @@ async function materialize(id: string, snapshot: ComfyExecutionSnapshot, secrets
 async function poll(id: string, snapshot: ComfyExecutionSnapshot, secrets: Secrets, signal?: AbortSignal, submittedAdapter?: ComfyUIAdapter): Promise<void> {
   const adapter = submittedAdapter ?? createComfyUIAdapter(dependencies(id, snapshot, secrets));
   try {
-    const deadline = Date.now() + snapshot.pollTimeoutMs;
+    let deadline = Date.now() + snapshot.pollTimeoutMs;
+    let lastCheck = false;
     await save(id, { status: 'running', phase: 'poll', error: null, resumable: true,
       progress_transport: jobs.get(id)?.progress_transport ?? 'polling' });
-    while (Date.now() < deadline) {
+    while (true) {
       signal?.throwIfAborted();
-      const result = await adapter.poll!(executionInput(snapshot), jobs.get(id)!.external_task_id!, signal);
+      const result = await adapter.poll(executionInput(snapshot), jobs.get(id)!.external_task_id!, signal, lastCheck);
       signal?.throwIfAborted();
       if (result.state === 'done') { await materialize(id, snapshot, secrets, result.outputs, signal); return; }
       if (result.state === 'failed') {
@@ -364,6 +365,18 @@ async function poll(id: string, snapshot: ComfyExecutionSnapshot, secrets: Secre
         await save(id, { status: recoverable ? 'recoverable_wait' : 'failed', phase: 'poll', error: redact(result.error.message, secrets),
           error_category: result.error.category, resumable: recoverable });
         return;
+      }
+      if (lastCheck) break;
+      if (Date.now() >= deadline) {
+        const queued = await adapter.isQueued(executionInput(snapshot), jobs.get(id)!.external_task_id!, signal)
+          .catch(() => false);
+        signal?.throwIfAborted();
+        if (!queued) {
+          // A job may finish between the history check and the queue check.
+          lastCheck = true;
+          continue;
+        }
+        deadline = Date.now() + snapshot.pollTimeoutMs;
       }
       await save(id, { last_poll_at: Date.now() });
       const { promise, resolve, reject } = Promise.withResolvers<void>();
@@ -374,7 +387,7 @@ async function poll(id: string, snapshot: ComfyExecutionSnapshot, secrets: Secre
       if (signal?.aborted) abort();
       await promise;
     }
-    await save(id, { status: 'unknown', phase: 'poll', error: '查询超时；已保留上游任务 ID，不会自动重新提交', error_category: 'timeout', resumable: true });
+    await save(id, { status: 'recoverable_wait', phase: 'poll', error: '已提交，暂时查不到结果。可安全恢复查询，不会重新生成。', error_category: 'timeout', resumable: true });
   } finally { adapter.dispose(id); }
 }
 async function failure(id: string, cause: unknown, secrets?: Secrets): Promise<void> {
@@ -475,6 +488,9 @@ export async function getComfyChannelJobAsync(id: string): Promise<GenerationJob
   if (record && !active.has(id) && ['running', 'materializing'].includes(record.status) && record.external_task_id) {
     void recoverComfyChannelJob(id).catch((cause: unknown) => failure(id, cause));
   }
+  // The first persistent status update can still be in flight after a manual resume.
+  if (record && active.has(id) && record.external_task_id && ['unknown', 'recoverable_wait'].includes(record.status))
+    return { ...getComfyChannelJob(id), status: 'running', phase: 'poll', error: null };
   return getComfyChannelJob(id);
 }
 /** Recovery is GET/download only, including unknown submissions. */

@@ -43,7 +43,11 @@ export interface ComfyUIDependencies {
   onProgress?(jobId: string, progress: ComfyUIProgress | null): void;
 }
 
-export interface ComfyUIAdapter extends ChannelAdapter { dispose(jobId: string): void }
+export interface ComfyUIAdapter extends ChannelAdapter {
+  dispose(jobId: string): void;
+  poll(job: JobInput, taskId: string, signal?: AbortSignal, forceHistory?: boolean): Promise<PollResult>;
+  isQueued(job: JobInput, taskId: string, signal?: AbortSignal): Promise<boolean>;
+}
 
 /** Call before persisting the job. No credential values enter the snapshot. */
 export function createComfyUIJob(job: JobInput, config: ComfyUIConfig): JobInput {
@@ -182,6 +186,19 @@ export function createComfyUIAdapter(dependencies: ComfyUIDependencies): ComfyUI
   };
   return {
     dispose(jobId) { stop(jobId); attempted.delete(jobId); },
+    async isQueued(job, taskId, signal) {
+      const snapshot = readSnapshot(job);
+      const { auth } = await credentials(job, snapshot);
+      const response = await dependencies.http({
+        method: 'GET', ...applyComfyUIAuth(snapshot.urls.base + '/queue', auth), signal,
+      });
+      if (response.status !== 200) return false;
+      const queue = asRecord(response.body);
+      return ['queue_running', 'queue_pending'].some(key => {
+        const entries = queue?.[key];
+        return Array.isArray(entries) && entries.some(row => Array.isArray(row) && row[1] === taskId);
+      });
+    },
     async submit(job, signal): Promise<SubmitResult> {
       let promptSent = false;
       let networkStarted = false;
@@ -227,7 +244,7 @@ export function createComfyUIAdapter(dependencies: ComfyUIDependencies): ComfyUI
         return { state: promptSent ? 'unknown' : 'failed', error };
       }
     },
-    async poll(job, taskId, signal): Promise<PollResult> {
+    async poll(job, taskId, signal, forceHistory = false): Promise<PollResult> {
       try {
         signal?.throwIfAborted();
         const snapshot = readSnapshot(job);
@@ -240,7 +257,7 @@ export function createComfyUIAdapter(dependencies: ComfyUIDependencies): ComfyUI
           stop(job.jobId);
           return { state: 'failed', error: { category: 'upstream', message: progress.error, retryable: false } };
         }
-        if (progress && session?.updatedAt && Date.now() - session.updatedAt < 15_000 && !progress.completed && progress.type !== 'executed') {
+        if (!forceHistory && progress && progress.type !== 'status' && session?.updatedAt && Date.now() - session.updatedAt < 15_000 && !progress.completed && progress.type !== 'executed') {
           return { state: 'pending', ...(progress.progress === undefined ? {} : { progress: progress.progress }), ...(progress.currentNode ? { message: `正在执行节点 ${progress.currentNode}` } : {}) };
         }
         const response = await dependencies.http({ method: 'GET', ...applyComfyUIAuth(comfyUIHistoryUrl(snapshot.urls, taskId), auth), signal });
