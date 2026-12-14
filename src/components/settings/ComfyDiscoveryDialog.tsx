@@ -17,6 +17,7 @@ export function ComfyDiscoveryDialog({ provider, onClose, onImported }: {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [revision, setRevision] = useState(0);
+  const [category, setCategory] = useState('');
   const [query, setQuery] = useState('');
 
   useEffect(() => {
@@ -59,10 +60,20 @@ export function ComfyDiscoveryDialog({ provider, onClose, onImported }: {
       }
       setRows([...additions, ...rows.filter(row => !additions.some(item => row.path === item.path))]);
       setQuery('');
+      setCategory('');
     } catch { setError('scanFailed'); } finally { setBusy(false); }
   }
 
-  const visible = rows.filter(row => row.path.toLowerCase().includes(query.trim().toLowerCase()));
+  function changeVideo(row: Candidate, id: string, file: string) {
+    const next = row.chooseVideo?.(id, file);
+    if (!next) return;
+    setRows(rows.map(item => item === row ? {
+      ...next, preview: row.preview, category: row.category, skippedVideo: row.skippedVideo || !file,
+      restore: row.restore ?? row,
+    } : item));
+    toggle([row.path], false);
+  }
+  const visible = rows.filter(row => (!category || category === row.category) && row.path.toLowerCase().includes(query.trim().toLowerCase()));
   const ready = visible.filter(row => row.reason === 'scanReady');
   const all = ready.length > 0 && ready.every(row => selected.has(row.path));
   function toggle(paths: string[], checked: boolean) {
@@ -99,6 +110,11 @@ export function ComfyDiscoveryDialog({ provider, onClose, onImported }: {
     <div className="space-y-3 text-xs">
       <div className="flex flex-wrap items-center gap-2">
         <input className="ui-input min-w-0 flex-1" placeholder={t('ui.comfy.scanFilter')} value={query} onChange={e => setQuery(e.target.value)} />
+        <select className="ui-input max-w-[130px]" aria-label={t('ui.comfy.scanCategory')} value={category} onChange={e => setCategory(e.target.value)}>
+          <option value="">{t('ui.comfy.scanCategory')}</option>
+          {['scanImageGen','scanVideoGen','scanMotion','scanProcess','scanCompare'].map(key =>
+            <option key={key} value={key}>{t('ui.comfy.' + key)}</option>)}
+        </select>
         <UiButton size="sm" variant="secondary" disabled={busy || saving} onClick={() => setRevision(revision + 1)}>{t('ui.comfy.scanAgain')}</UiButton>
         <label className="cursor-pointer rounded-md border border-line px-3 py-2">{t('ui.comfy.scanFiles')}
           <input className="sr-only" type="file" multiple accept=".json" disabled={busy || saving}
@@ -112,17 +128,38 @@ export function ComfyDiscoveryDialog({ provider, onClose, onImported }: {
           {t('ui.comfy.scanAll', { count: ready.length, total: visible.length })}
         </label>
         <div className="ui-scrollbar max-h-[48vh] divide-y divide-line overflow-y-auto">
+          {!visible.length && <p className="py-4 text-text-muted">{t('ui.comfy.scanEmpty')}</p>}
           {visible.map(row => <div className="py-2.5" key={row.path}>
             <label className="flex items-center gap-3">
               <input type="checkbox" checked={selected.has(row.path)} disabled={saving || row.reason !== 'scanReady'}
                 onChange={e => toggle([row.path], e.target.checked)} />
               <span className="min-w-0 flex-1 break-all">{row.path}</span>
-              {row.workflow && <span className="text-text-muted">{t(row.workflow.mediaType === 'video' ? 'ui.comfy.loraVideo' : 'ui.comfy.loraImage')}</span>}
+              {row.category && <span className="text-text-muted">{t('ui.comfy.' + row.category)}</span>}
               <span className={row.reason === 'scanReady' ? 'font-medium text-primary' : 'text-text-muted'}>{t('ui.comfy.' + row.reason)}</span>
             </label>
+            {row.workflow && <p className="ml-7 text-text-subtle">{t('ui.comfy.scanInputs', {
+              images: row.workflow.config.bindings?.images?.length ?? 0, loras: row.workflow.config.bindings?.loras?.length ?? 0,
+            })}</p>}
+            {!!row.minImages && <p className="ml-7 text-text-muted">{t('ui.comfy.scanImageReq', { count: row.minImages })}</p>}
+            {row.preview && <p className="ml-7 text-primary">{t('ui.comfy.scanPreview')}</p>}
+            {row.shared && <p className="ml-7 text-text-subtle">{t('ui.comfy.scanShared')}</p>}
             {row.appended && <p className="ml-7 text-text-subtle">{t('ui.comfy.scanAppend')}</p>}
+            {row.skippedVideo && <p className="ml-7">{t('ui.comfy.scanSkipped')}</p>}
+            {row.videos?.map(video => <label key={video.id} className="mt-2 ml-7 flex items-center gap-2">
+              {t('ui.comfy.scanVideoLabel', { id: video.id })}
+              <select className="ui-input min-w-0 flex-1" disabled={saving} value={video.files.includes(video.current) ? video.current : ''}
+                onChange={e => changeVideo(row, video.id, e.target.value === ':skip' ? '' : e.target.value)}>
+                <option disabled value="">{t('ui.comfy.scanVideoInput')}</option>
+                {video.optional && <option value=":skip">{t('ui.comfy.scanSkipVideo')}</option>}
+                {video.files.map(file => <option key={file} value={file}>{file}</option>)}
+              </select>
+            </label>)}
+            {row.restore && <button type="button" className="ml-7 text-primary" disabled={saving} onClick={() => {
+              setRows(rows.map(item => item === row ? row.restore! : item));
+              toggle([row.path], false);
+            }}>{t('ui.comfy.scanReset')}</button>}
             {row.detail && <p className="ml-7 break-all text-text-subtle">{row.detail}</p>}
-            {!!row.prompts?.length && <select className="ui-input mt-2 ml-7 max-w-[85%]" disabled={saving} defaultValue="" onChange={e => bind(row, e.target.value)}>
+            {!!row.prompts?.length && <select className="ui-input mt-2 ml-7 max-w-[85%]" disabled={saving} value={row.workflow?.config.bindings?.prompt ? String(row.prompts.findIndex(p => p.nodeId === row.workflow?.config.bindings?.prompt?.nodeId && p.input === row.workflow.config.bindings.prompt.input)) : ''} onChange={e => bind(row, e.target.value)}>
               <option value="" disabled>{t('ui.comfy.scanPick')}</option>
               {row.prompts.map((option, i) => <option key={i} value={i}>{option.label}</option>)}
             </select>}
