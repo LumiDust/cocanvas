@@ -17,6 +17,7 @@ function schemaOf(info: Record<string, unknown>, type: string) {
 }
 
 function checkValue(node: string, key: string, value: unknown, schema: Schema) {
+  if (node === 'LoadVideo' && key === 'file' && value === '') return; // Filled from a canvas video before submission.
   const [type, opts] = schema[key] ?? [];
   const list = Array.isArray(type) ? type : type === 'COMBO' ? opts?.options : null;
   if (Array.isArray(list) && list.length && !list.includes(value) && key !== 'image') {

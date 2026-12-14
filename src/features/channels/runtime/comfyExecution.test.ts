@@ -1,3 +1,4 @@
+import { buildVideoModelCatalog } from '@/features/canvas/application/videoModelCatalog';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as Tauri from '@tauri-apps/api/core';
 import type * as AI from '@/commands/ai';
@@ -290,5 +291,56 @@ describe('ComfyUI original-task recovery routing', () => {
     expect(mocks.http.mock.calls.map(([call]) => [call.method, call.url])).toEqual([['GET', 'http://127.0.0.1:8488/history/original-prompt']]);
     expect(await reloaded.getComfyChannelRecoveryConnection(id)).toMatchObject({ selectedBaseUrl: 'http://127.0.0.1:8488', externalTaskId: 'original-prompt' });
     await reloadedStore.getState().replaceAll([]);
+  });
+});
+
+describe('ComfyUI canvas video references', () => {
+  function videoProvider(file = '') {
+    const cfg = provider('motion');
+    cfg.mediaType = 'video';
+    cfg.comfyWorkflows = { version: 1, selectedWorkflowId: 'workflow', workflows: [{
+      id: 'workflow', name: 'Motion', mediaType: 'video', config: {
+        workflow: {
+          '1': { class_type: 'LoadVideo', inputs: { file } },
+          '2': { class_type: 'LoadImage', inputs: { image: '' } },
+          '6': { class_type: 'CLIPTextEncode', inputs: { text: '' } },
+          '9': { class_type: 'SaveVideo', inputs: { video: ['1', 0] } },
+        },
+        bindings: { prompt: { nodeId: '6', input: 'text' }, images: [{ nodeId: '2', input: 'image' }] },
+        outputNodeIds: ['9'],
+      },
+    }] };
+    return cfg;
+  }
+  const image = 'data:image/png;base64,QUJD';
+  const video = 'data:video/webm;base64,REVG';
+
+  it('advertises the slot and blocks missing or excess video before upload', async () => {
+    const cfg = videoProvider();
+    expect(buildVideoModelCatalog([cfg])[0].inputSchema?.video).toMatchObject({ enabled: true, min: 1, max: 1 });
+    expect(buildVideoModelCatalog([videoProvider('default.mp4')])[0].inputSchema?.video.min).toBe(0);
+    const base = { ...request, reference_images: [image] };
+    await expect(submitComfyChannelJob(cfg, 'workflow', base)).rejects.toThrow('连接至少 1 个参考视频');
+    await expect(submitComfyChannelJob(cfg, 'workflow', { ...base, reference_videos: [video, video] })).rejects.toThrow('最多支持 1 个参考视频');
+    expect(mocks.http).not.toHaveBeenCalled();
+    expect(mocks.create).not.toHaveBeenCalled();
+  });
+
+  it.each(['', 'default.mp4'])('routes mixed uploads to their own nodes over the saved file "%s"', async file => {
+    const cfg = videoProvider(file);
+    mocks.http.mockImplementation(async (call: CustomHttpRequest) => {
+      if (call.bodyMode === 'multipart') return { status: 200, text: JSON.stringify({
+        name: call.multipart?.files?.[0]?.mimeType === 'video/webm' ? 'clip.webm' : 'face.png', subfolder: 'incoming',
+      }) };
+      return { status: 400, text: '{"error":"stop after submission"}' };
+    });
+    const id = await submitComfyChannelJob(cfg, 'workflow', { ...request, reference_images: [image], reference_videos: [video] });
+    await vi.waitFor(() => expect(mocks.http).toHaveBeenCalledTimes(3));
+    const calls = mocks.http.mock.calls.map(([call]) => call);
+    expect(calls[1].multipart.files[0]).toMatchObject({ name: 'image', fileName: expect.stringMatching(/\.webm$/), dataUrl: video });
+    expect(calls[2].body.prompt['1'].inputs.file).toBe('incoming/clip.webm');
+    expect(calls[2].body.prompt['2'].inputs.image).toBe('incoming/face.png');
+    expect(cfg.comfyWorkflows!.workflows[0].config.workflow['1'].inputs).toEqual({ file });
+    expect(JSON.stringify(records.get(id)?.poll_descriptor)).not.toContain('base64');
   });
 });

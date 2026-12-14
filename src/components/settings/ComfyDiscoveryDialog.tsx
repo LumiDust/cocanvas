@@ -68,7 +68,7 @@ export function ComfyDiscoveryDialog({ provider, onClose, onImported }: {
     const next = row.chooseVideo?.(id, file);
     if (!next) return;
     setRows(rows.map(item => item === row ? {
-      ...next, preview: row.preview, category: row.category, skippedVideo: row.skippedVideo || !file,
+      ...next, preview: row.preview, category: row.category, skippedVideo: row.skippedVideo || file === ':skip',
       restore: row.restore ?? row,
     } : item));
     toggle([row.path], false);
@@ -148,12 +148,13 @@ export function ComfyDiscoveryDialog({ provider, onClose, onImported }: {
             {row.videos?.map(video => <label key={video.id} className="mt-2 ml-7 flex items-center gap-2">
               {t('ui.comfy.scanVideoLabel', { id: video.id })}
               <select className="ui-input min-w-0 flex-1" disabled={saving} value={video.files.includes(video.current) ? video.current : ''}
-                onChange={e => changeVideo(row, video.id, e.target.value === ':skip' ? '' : e.target.value)}>
-                <option disabled value="">{t('ui.comfy.scanVideoInput')}</option>
+                onChange={e => changeVideo(row, video.id, e.target.value)}>
+                <option value="">{t('ui.comfy.scanVideoInput')}</option>
                 {video.optional && <option value=":skip">{t('ui.comfy.scanSkipVideo')}</option>}
                 {video.files.map(file => <option key={file} value={file}>{file}</option>)}
               </select>
             </label>)}
+            {!!row.videos?.length && <p className="ml-7 text-text-subtle">{t('ui.comfy.scanCanvasVideoHint')}</p>}
             {row.restore && <button type="button" className="ml-7 text-primary" disabled={saving} onClick={() => {
               setRows(rows.map(item => item === row ? row.restore! : item));
               toggle([row.path], false);

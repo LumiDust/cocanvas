@@ -48,6 +48,27 @@ export function setInput(workflow: ComfyUIWorkflow, binding: ComfyUIInputBinding
   inputs[binding.input] = value;
 }
 
+/** Empty slots must be connected. A canvas reference overrides a saved server file. */
+export function videoSlots(workflow: ComfyUIWorkflow) {
+  return Object.entries(workflow).flatMap(([nodeId, node]) => {
+    const file = asRecord(node.inputs)?.file;
+    return node.class_type === 'LoadVideo' && typeof file === 'string'
+      ? [{ nodeId, input: 'file', required: !file.trim() }] : [];
+  }).sort((a, b) => Number(b.required) - Number(a.required));
+}
+
+export function videoFormat(path: string) {
+  const ext = /^data:video\/([^;,]+)/i.exec(path)?.[1] ?? path.split(/[?#]/)[0].split('.').pop();
+  switch (ext?.toLowerCase()) {
+    case 'webm': return { mime: 'video/webm', extension: 'webm' };
+    case 'quicktime': case 'mov': return { mime: 'video/quicktime', extension: 'mov' };
+    case 'x-matroska': case 'mkv': return { mime: 'video/x-matroska', extension: 'mkv' };
+    case 'x-msvideo': case 'avi': return { mime: 'video/x-msvideo', extension: 'avi' };
+    case 'm4v': case 'x-m4v': return { mime: 'video/x-m4v', extension: 'm4v' };
+    default: return { mime: 'video/mp4', extension: 'mp4' };
+  }
+}
+
 export function uploadedImageName(payload: unknown): string {
   const record = asRecord(payload);
   const name = nonemptyString(record?.name);

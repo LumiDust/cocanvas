@@ -13,7 +13,7 @@ function videoInputs(graph: Graph, info: Record<string, unknown>): VideoInput[] 
   const options = Array.isArray(field) ? Array.isArray(field[0]) ? field[0] : asRecord(field[1])?.options : [];
   const files = Array.isArray(options) ? options.filter((v): v is string => typeof v === 'string' && !!v) : [];
   return Object.entries(graph).flatMap(([id, node]) => {
-    if (node.class_type !== 'LoadVideo') return [];
+    if (node.class_type !== 'LoadVideo' || typeof asRecord(node.inputs)?.file !== 'string') return [];
     const current = String(asRecord(node.inputs)?.file ?? '');
     return [{ id, files, current, optional: removable(graph, id, info) !== undefined }];
   });
@@ -49,15 +49,15 @@ function videoOptions(graph: Graph, info: Record<string, unknown>, path: string)
     chooseVideo(id: string, file: string): Candidate {
       const copy = structuredClone(original);
       const video = videos.find(v => v.id === id);
-      if (video && file && video.files.includes(file)) {
+      if (video && (file === '' || video.files.includes(file))) {
         (copy[id].inputs as Record<string, unknown>).file = file;
-      } else if (video?.optional && !file) {
+      } else if (video?.optional && file === ':skip') {
         const branch = removable(copy, id, info)!;
         for (const { key, input } of branch.refs) delete (copy[key].inputs as Record<string, unknown>)[input];
         delete copy[branch.decoder];
         delete copy[id];
       }
-      return inspectSavedWorkflow(path, copy, info);
+      return inspectSavedWorkflow(path, copy, info, true);
     },
   };
 }
@@ -82,15 +82,20 @@ export type Candidate = {
   workflow?: ComfyUIWorkflowDefinition;
 };
 
-export function inspectSavedWorkflow(path: string, raw: unknown, info: Record<string, unknown>): Candidate {
+export function inspectSavedWorkflow(path: string, raw: unknown, info: Record<string, unknown>, keepVideoSelection = false): Candidate {
   const category = classify(raw, path);
   try {
     const graph = readSavedGraph(raw, info);
     const outputNodeIds = suggestComfyUIOutputNodes(graph);
     if (!outputNodeIds.length) throw new ScanProblem('scanOutput');
+    // A newly discovered video workflow describes inputs, not a particular server clip.
+    if (!keepVideoSelection && inferWorkflowMediaType(graph) === 'video') {
+      for (const node of Object.values(graph)) {
+        const inputs = asRecord(node.inputs);
+        if (node.class_type === 'LoadVideo' && inputs && typeof inputs.file === 'string') inputs.file = '';
+      }
+    }
     const video = videoOptions(graph, info, path);
-    const missing = video.videos?.find(v => !v.current || !v.files.includes(v.current));
-    if (missing) return { path, category: category ?? 'scanVideoGen', ...video, reason: 'scanVideoInput' };
     const root = asRecord(raw);
     const preview = outputNodeIds.some(id => {
       const old = Array.isArray(root?.nodes) ? root.nodes.find(n => String(n.id) === id)?.type : asRecord(root?.[id])?.class_type;

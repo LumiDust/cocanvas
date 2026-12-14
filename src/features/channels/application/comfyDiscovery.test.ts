@@ -107,12 +107,12 @@ it('selects a server video or skips only a fully optional branch', () => {
     MiniMaxH3ReferenceToVideo: { input: { required: { ref_videos: ['COMFY_AUTOGROW_V3', { template: { min } }] } } },
   });
   const row = inspectSavedWorkflow('video.json', graph, metadata(0));
-  expect(row.reason).toBe('scanVideoInput');
+  expect(row.reason).toBe('scanReady');
   expect(row.chooseVideo!('1', 'a.mp4').workflow?.config.workflow['1'].inputs).toEqual({ file: 'a.mp4' });
-  expect(row.chooseVideo!('1', '').workflow?.config.workflow).toEqual({
+  expect(row.chooseVideo!('1', ':skip').workflow?.config.workflow).toEqual({
     '3': { class_type: 'MiniMaxH3ReferenceToVideo', inputs: { prompt: '' } }, '4': graph['4'],
   });
-  expect(inspectSavedWorkflow('required.json', graph, metadata(1)).chooseVideo!('1', '').workflow).toBeUndefined();
+  expect(inspectSavedWorkflow('required.json', graph, metadata(1)).chooseVideo!('1', ':skip').workflow?.config.workflow['1'].inputs).toEqual({ file: '' });
   expect(graph['1'].inputs.file).toBe('');
 });
 
@@ -138,6 +138,7 @@ it('synchronizes matching SCAIL branches even after changing the video', () => {
     ...info, LoadVideo: { input: { required: { file: [['a.mp4','b.mp4']] } } },
     WanSCAILToVideo: { input: {} }, SaveVideo: { input: {} }, PrimitiveStringMultiline: { input: {} },
   });
+  expect(row.workflow?.config.workflow['6'].inputs).toEqual({ file: '' });
   const changed = row.chooseVideo!('6', 'b.mp4');
   expect(changed.shared).toBe(true);
   const config = changed.workflow!.config;

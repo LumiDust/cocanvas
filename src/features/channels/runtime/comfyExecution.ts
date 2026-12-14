@@ -9,7 +9,7 @@ import { parseComfyUIConfig, prepareComfyUIWorkflow, suggestComfyUIBindings } fr
 import { createComfyUIAdapter, createComfyUIJob, type ComfyUIJobSnapshot, type ComfyUIDependencies, type ComfyUIAdapter } from '../adapters/comfyui/adapter';
 import type { ComfyUIBindings } from '../adapters/comfyui/bindings';
 import { applyComfyUIAuth, resolveComfyUIProviderAuth, resolveComfyUIUrls, type ComfyUIAuth } from '../adapters/comfyui/url';
-import { asRecord, nodeInputs, setInput } from '../adapters/comfyui/workflow';
+import { asRecord, nodeInputs, setInput, videoFormat } from '../adapters/comfyui/workflow';
 import { resolveLoraForCapability } from '@/features/channels/application/loraCatalog';
 import { loraLibraryKey } from '@/features/channels/application/loraSync';
 import { baseModelMismatch } from '@/features/channels/application/loraNaming';
@@ -134,10 +134,20 @@ async function save(id: string, patch: Partial<GenerationJobStatus>, create = fa
   jobs.set(id, next);
 }
 
+export function comfyRequestRefs(request: GenerateRequest): JobInput['refs'] {
+  return [
+    ...(request.reference_images ?? []).map((path, index) => ({
+      kind: 'image' as const, assetId: `image-${index}`, path, mime: /^data:([^;,]+)/.exec(path)?.[1] ?? 'image/png',
+    })),
+    ...(request.reference_videos ?? []).map((path, index) => ({
+      kind: 'video' as const, assetId: `video-${index}`, path, mime: videoFormat(path).mime,
+    })),
+  ];
+}
+
 /** Legacy config is detached; legacy geometry/H3 semantics remain authoritative. */
 export function comfyChannelJobFromRequest(cfg: CustomProviderConfig, model: string, request: GenerateRequest, id: string): ComfyExecutionSnapshot {
   const config = parseComfyUIConfig(cfg, model);
-  if (request.reference_videos?.length || request.reference_audios?.length) throw new Error('ComfyUI 参考素材目前只支持图片');
   // Keep bindings and graph in step: a surplus slot would leave an empty LoadImage behind.
   const wantedRefs = request.reference_images?.length ?? 0;
   if (wantedRefs && config.bindings.images.length > wantedRefs) {
@@ -212,9 +222,7 @@ export function comfyChannelJobFromRequest(cfg: CustomProviderConfig, model: str
   // The snapshot deliberately blanks the prompt; the adapter writes it at submit time.
   if (triggerWords.length) params.loraTriggers = triggerWords as unknown as JsonValue;
   const job = createComfyUIJob({ jobId: id, channelId: cfg.id, modelId: model, prompt: request.prompt, params,
-    operation: config.mediaType === 'video' ? 'video.generate' : count ? 'image.edit' : 'image.generate', refs: (request.reference_images ?? []).map((path, index) => ({
-      kind: 'image', assetId: `image-${index}`, path, mime: /^data:([^;,]+)/.exec(path)?.[1] ?? 'image/png',
-    })), count: 1 }, { baseUrl: cfg.baseUrl, workflow,
+    operation: config.mediaType === 'video' ? 'video.generate' : count ? 'image.edit' : 'image.generate', refs: comfyRequestRefs(request), count: 1 }, { baseUrl: cfg.baseUrl, workflow,
     bindings: { ...bindings, ...(loraSlots?.length ? { loras: loraSlots } : {}) } as typeof bindings,
     auth, mediaKind: config.mediaType,
     comfyOrgKeyRequired: Boolean(secrets.comfyOrgKey), outputNodeIds: config.outputNodeIds });
@@ -266,7 +274,7 @@ function dependencies(id: string, snapshot: ComfyExecutionSnapshot, secrets: Sec
       }
       const body = request.body?.mode === 'json' ? { mode: 'json' as const, json: request.body.json as JsonValue }
         : request.body?.mode === 'multipart' ? { mode: 'multipart' as const, fields: request.body.fields, files: request.body.files.map(({ name, file }) => ({ name, path: file.path,
-          filename: `canvas-${file.assetId}-${uploadStamp}.${file.mime.split('/')[1]?.replace('jpeg', 'jpg') ?? 'png'}`, mime: file.mime })) } : { mode: 'none' as const };
+          filename: `canvas-${file.assetId}-${uploadStamp}.${file.kind === 'video' ? videoFormat(file.path).extension : file.mime.split('/')[1]?.replace('jpeg', 'jpg') ?? 'png'}`, mime: file.mime })) } : { mode: 'none' as const };
       const response = await http({ ...request, url: url.href, headers, body });
       let payload: unknown;
       // The channel transport hands back the decoded body as bodyText; any other field reads as empty.
@@ -408,7 +416,7 @@ export async function submitComfyChannelJob(cfg: CustomProviderConfig, model: st
   const id = `custom-local-comfy-v2-${crypto.randomUUID()}`;
   const snapshot = comfyChannelJobFromRequest(cfg, model, request, id);
   const secrets = readSecrets(cfg, model);
-  const refs = (request.reference_images ?? []).map((path, index) => ({ kind: 'image' as const, assetId: `image-${index}`, path, mime: /^data:([^;,]+)/.exec(path)?.[1] ?? 'image/png' }));
+  const refs = comfyRequestRefs(request);
   // The adapter preview validates all bindings before durable creation or upload.
   createComfyUIAdapter(dependencies(id, snapshot, secrets)).preview!({ ...snapshot.input, prompt: request.prompt, refs });
   await save(id, { status: 'queued', phase: 'prepare', provider_id: cfg.id, model_id: model, media_type: adapterSnapshot(snapshot).mediaKind,

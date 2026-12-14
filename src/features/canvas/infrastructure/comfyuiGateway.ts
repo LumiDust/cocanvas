@@ -2,7 +2,7 @@ import type { CustomHttpMultipartBody, GenerateRequest } from '@/commands/ai';
 import { resolveImageOutputGeometry } from '@/features/canvas/application/imageOutputGeometry';
 import type { VideoInputSchema } from '@/features/canvas/application/videoInputSchema';
 import type { CustomProviderConfig } from '@/stores/customProvidersStore';
-import { asRecord, cloneWorkflow, historyError, nodeInputs, nonemptyString, outputFile, safeKey, setInput, uploadedImageName, type ComfyOutputFile } from '@/features/channels/adapters/comfyui/workflow';
+import { asRecord, cloneWorkflow, historyError, nodeInputs, nonemptyString, outputFile, safeKey, setInput, uploadedImageName, videoSlots, videoFormat, type ComfyOutputFile } from '@/features/channels/adapters/comfyui/workflow';
 import { resolveComfyUIWorkflow } from '@/features/channels/application/comfyWorkflows';
 import { expandImageSlots, pruneImageSlots } from '@/features/channels/application/comfyImageSlots';
 
@@ -309,13 +309,14 @@ export function getComfyUIVideoCapabilities(config: ComfyUIConfig): {
   const bindings = effectiveBindings(config);
   const h3 = isLocalH3Workflow(config.workflow);
   const refs = getComfyUIReferenceRequirements(config);
+  const videos = videoSlots(config.workflow);
   const value = (binding: ComfyUIInputBinding | undefined) => bindingValue(config, binding);
   const dimension = `${value(bindings.width)}x${value(bindings.height)}`;
   return {
     inputSchema: {
       imageModes: ['reference'],
       images: { enabled: refs.max > 0, ...refs, roles: ['reference'], requireImageHost: false },
-      video: { enabled: false, min: 0, max: 0, field: '' },
+      video: { enabled: !!videos.length, min: videos.filter(slot => slot.required).length, max: videos.length, field: videos.length ? 'reference_videos' : '' },
       audio: { enabled: false, min: 0, max: 0, field: '' },
     },
     supportedDurations: h3 && bindings.duration ? Array.from({ length: 11 }, (_, i) => String(i + 5))
@@ -339,6 +340,7 @@ export function prepareComfyUIWorkflow(
   config: ComfyUIConfig,
   request: GenerateRequest,
   uploadedNames: string[] = [],
+  uploadedVideos?: string[],
 ): Record<string, JsonRecord> {
   // Grow reference slots only to what this request needs, bounded by the encoder capacity.
   const wanted = Math.min(Number((config.bindings as unknown as { maxImages?: number }).maxImages ?? 0), request.reference_images?.length ?? 0);
@@ -366,9 +368,16 @@ export function prepareComfyUIWorkflow(
   }
   const h3 = isLocalH3Workflow(workflow);
   const video = config.mediaType === 'video' || h3;
-  if (video && ((request.reference_videos?.length ?? 0) > 0 || (request.reference_audios?.length ?? 0) > 0)) {
-    throw new Error('ComfyUI 当前只支持画布参考图上传；视频和音频输入请在服务器工作流中配置。');
+  const videos = video ? videoSlots(workflow) : [];
+  const videoCount = request.reference_videos?.length ?? 0;
+  if (request.reference_audios?.length || (videoCount && !videos.length)) {
+    throw new Error('当前工作流不接受此素材，请检查视频和音频输入。');
   }
+  if (videoCount > videos.length) throw new Error(`当前工作流最多支持 ${videos.length} 个参考视频。`);
+  const required = videos.filter(slot => slot.required).length;
+  if (videoCount < required) throw new Error(`请在画布连接至少 ${required} 个参考视频。`);
+  if (uploadedVideos && uploadedVideos.length !== videoCount) throw new Error('ComfyUI 参考视频上传结果数量不匹配。');
+  uploadedVideos?.forEach((name, index) => setInput(workflow, videos[index], name));
   if (h3 && bindings.width && bindings.height) {
     const size = nonemptyString(request.size);
     const explicit = /^(\d+)x(\d+)$/i.exec(size);
@@ -452,7 +461,18 @@ export async function submitComfyUIWorkflow(
     });
     uploadedNames.push(uploadedImageName(response));
   }
-  const workflow = prepareComfyUIWorkflow(config, request, uploadedNames);
+  const uploadedVideos: string[] = [];
+  for (const [index, source] of (request.reference_videos ?? []).entries()) {
+    if (!/^data:video\/[a-z0-9.+-]+;base64,[A-Za-z0-9+/=]+$/i.test(source))
+      throw new Error('请先将 ComfyUI 参考视频转换为本地 data URL。');
+    const { mime, extension } = videoFormat(source);
+    const response = await transport.multipart('/upload/image', {
+      fields: [{ name: 'type', value: 'input' }],
+      files: [{ name: 'image', fileName: `canvas-video-${index + 1}.${extension}`, mimeType: mime, dataUrl: source }],
+    });
+    uploadedVideos.push(uploadedImageName(response));
+  }
+  const workflow = prepareComfyUIWorkflow(config, request, uploadedNames, uploadedVideos);
   const parsed = asRecord(await transport.json('/prompt', 'POST', { prompt: workflow }));
   const promptId = nonemptyString(parsed?.prompt_id);
   if (!promptId) {
