@@ -268,6 +268,15 @@ describe('ComfyUI video workflow contracts', () => {
     expect(config.workflow['1'].inputs).toMatchObject({ width: 1344, height: 768 });
   });
 
+  it.each([['384P', 672, 384], ['576P', 1024, 576], ['640P', 1120, 640]] as const)(
+    'maps %s to aligned H3 dimensions', (size, width, height) => {
+      const graph = prepareComfyUIWorkflow(parseComfyUIConfig(h3Provider()), {
+        ...request, size, aspect_ratio: '16:9', reference_images: [],
+      });
+      expect(graph['1'].inputs).toMatchObject({ width, height });
+    },
+  );
+
   it.each([[5, 124], [8, 192], [15, 362]])('maps %s seconds to %s H3 frames and uses a video canvas', (seconds, frames) => {
     const patched = prepareComfyUIWorkflow(parseComfyUIConfig(h3Provider()), {
       ...request, size: '768P', aspect_ratio: '9:16', reference_images: [], extra_params: { seconds, seed: 42 },
@@ -314,7 +323,7 @@ describe('ComfyUI video workflow contracts', () => {
     expect(entries[0].inputSchema.images.max).toBe(1);
     expect(entries[1].supportedDurations).toEqual(['5', '6', '7', '8', '9', '10', '11', '12', '13', '14', '15']);
     expect(entries[1].inputSchema.images.enabled).toBe(false);
-    expect(entries[1].supportedResolutions).toEqual(['768P', '480P']);
+    expect(entries[1].supportedResolutions).toEqual(['768P', '384P', '480P', '576P', '640P']);
   });
 
   it('accepts the real SaveVideo history images array containing an mp4', () => {

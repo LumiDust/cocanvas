@@ -206,9 +206,12 @@ const H3_SIZES: Record<string, [number, number]> = {
   '4:3': [1024, 768], '3:4': [768, 1024],
 };
 
-// Fit the requested aspect ratio to H3's 32-pixel grid and cap the long side on 12 GB GPUs.
-function fitH3Preview(width: number, height: number): [number, number] {
-  const scale = Math.min(480 / Math.min(width, height), 832 / Math.max(width, height));
+// Aligned dimensions for the short and long sides of a local H3 widescreen clip.
+const H3_TIERS: Record<string, [number, number]> = {
+  '384P': [384, 672], '480P': [480, 832], '576P': [576, 1024], '640P': [640, 1120],
+};
+function fitH3Preview(width: number, height: number, [short, long]: [number, number]): [number, number] {
+  const scale = Math.min(short / Math.min(width, height), long / Math.max(width, height));
   const align = (side: number) => Math.max(32, Math.round(side * scale / 32) * 32);
   return [align(width), align(height)];
 }
@@ -316,7 +319,7 @@ export function getComfyUIVideoCapabilities(config: ComfyUIConfig): {
     },
     supportedDurations: h3 && bindings.duration ? Array.from({ length: 11 }, (_, i) => String(i + 5))
       : bindings.duration ? [String(value(bindings.duration))] : ['workflow'],
-    supportedResolutions: h3 && bindings.width && bindings.height ? ['768P', '480P']
+    supportedResolutions: h3 && bindings.width && bindings.height ? ['768P', ...Object.keys(H3_TIERS)]
       : bindings.resolution ? [String(value(bindings.resolution))]
         : /^\d+x\d+$/.test(dimension) ? [dimension] : ['workflow'],
     supportedAspectRatios: h3 && bindings.width && bindings.height ? Object.keys(H3_SIZES)
@@ -373,14 +376,14 @@ export function prepareComfyUIWorkflow(
     }
     const dimensions = explicit ? [Number(explicit[1]), Number(explicit[2])]
       : H3_SIZES[request.aspect_ratio ?? ''] ?? [Number(bindingValue(config, bindings.width)), Number(bindingValue(config, bindings.height))];
-    const [width, height] = size === '480P' && dimensions.every((side) => side > 0 && Number.isFinite(side))
-      ? fitH3Preview(dimensions[0], dimensions[1]) : dimensions;
+    const [width, height] = Object.prototype.hasOwnProperty.call(H3_TIERS, size) && dimensions.every((side) => side > 0 && Number.isFinite(side))
+      ? fitH3Preview(dimensions[0], dimensions[1], H3_TIERS[size]) : dimensions;
     if (!Number.isInteger(width) || !Number.isInteger(height) || width < 32 || height < 32
       || width % 32 !== 0 || height % 32 !== 0 || width * height > 768 * 1344) {
       throw new Error('本地 MiniMax H3 画幅需为 32 的倍数，且总像素不超过 768×1344。');
     }
-    if (!explicit && size && !['768P', '480P', 'workflow'].includes(size)) {
-      throw new Error('本地 MiniMax H3 支持 480P 或 768P 画幅，不支持图片 1K/2K 档位。');
+    if (!explicit && size && !['768P', ...Object.keys(H3_TIERS), 'workflow'].includes(size)) {
+      throw new Error('本地 MiniMax H3 支持 384P、480P、576P、640P 或 768P 画幅，不支持图片 1K/2K 档位。');
     }
     setInput(workflow, bindings.width, width);
     setInput(workflow, bindings.height, height);
