@@ -256,6 +256,18 @@ describe('ComfyUI video workflow contracts', () => {
       .toEqual({ nodeId: '2', input: 'noise_seed' });
   });
 
+  it.each([
+    ['16:9', 832, 480], ['9:16', 480, 832], ['1:1', 480, 480],
+    ['4:3', 640, 480], ['3:4', 480, 640], ['auto', 832, 480],
+  ] as const)('uses the 480P H3 canvas for %s without changing the template', (ratio, width, height) => {
+    const config = parseComfyUIConfig(h3Provider());
+    const patched = prepareComfyUIWorkflow(config, {
+      ...request, size: '480P', aspect_ratio: ratio, reference_images: [], extra_params: { seconds: 5 },
+    });
+    expect(patched['1'].inputs).toMatchObject({ width, height, length: 124 });
+    expect(config.workflow['1'].inputs).toMatchObject({ width: 1344, height: 768 });
+  });
+
   it.each([[5, 124], [8, 192], [15, 362]])('maps %s seconds to %s H3 frames and uses a video canvas', (seconds, frames) => {
     const patched = prepareComfyUIWorkflow(parseComfyUIConfig(h3Provider()), {
       ...request, size: '768P', aspect_ratio: '9:16', reference_images: [], extra_params: { seconds, seed: 42 },
@@ -302,7 +314,7 @@ describe('ComfyUI video workflow contracts', () => {
     expect(entries[0].inputSchema.images.max).toBe(1);
     expect(entries[1].supportedDurations).toEqual(['5', '6', '7', '8', '9', '10', '11', '12', '13', '14', '15']);
     expect(entries[1].inputSchema.images.enabled).toBe(false);
-    expect(entries[1].supportedResolutions).toEqual(['768P']);
+    expect(entries[1].supportedResolutions).toEqual(['768P', '480P']);
   });
 
   it('accepts the real SaveVideo history images array containing an mp4', () => {
