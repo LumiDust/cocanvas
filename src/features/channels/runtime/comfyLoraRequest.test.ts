@@ -68,4 +68,12 @@ it.each(['image', 'video'] as const)('adds a temporary LoRA and steps to a slotl
   expect(reset['10']).toBeUndefined();
   expect(reset['2'].inputs).toEqual({ model: ['1', 0], steps: 20 });
   expect(wf.config.workflow['10']).toBeUndefined();
+  const stacked = { studio_auto_1: { name: 'style.safetensors', strength: 0.4 }, ...request.extra_params.loras };
+  const { input } = comfyChannelJobFromRequest(provider, 'wf', { ...request, extra_params: { loras: stacked } } as never, 'stack');
+  await adapter.submit({ ...input, prompt: 'test' });
+  const output = http.mock.calls[2][0].body.json.prompt;
+  expect(output['10'].inputs).toMatchObject({ model: ['1', 0], strength_model: 0.65 });
+  expect(output['11'].inputs).toMatchObject({ model: ['10', 0], strength_model: 0.4, lora_name: 'style.safetensors' });
+  expect(output['2'].inputs.model).toEqual(['11', 0]);
+  expect(output['3'].inputs.model).toEqual(['11', 0]);
 });

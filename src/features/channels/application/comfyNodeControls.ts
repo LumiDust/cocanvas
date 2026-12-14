@@ -4,6 +4,13 @@ import type { LoraSlot } from './loraBinding';
 type Graph = Record<string, Record<string, unknown>>;
 export const AUTO_LORA = 'studio_auto';
 
+export function autoLoraKeys(extra?: Record<string, unknown> | null) {
+  const picks = extra?.loras;
+  return picks && typeof picks === 'object' ? Object.keys(picks)
+    .filter(key => /^studio_auto(?:_[1-9]\d*)?$/.test(key))
+    .sort((a, b) => a.localeCompare(b, 'en', { numeric: true })) : [];
+}
+
 export function nodeControls(graph: Graph, declared: LoraSlot[] = []) {
   const slots: LoraSlot[] = declared.length ? declared : detectLoraSlots(graph);
   const steps = Object.entries(graph).filter(([, node]) =>
@@ -13,7 +20,7 @@ export function nodeControls(graph: Graph, declared: LoraSlot[] = []) {
   const base = findBaseModelNode(graph);
   const loaders = Object.values(graph).filter(node => findBaseModelNode({ node }));
   let automatic = false;
-  if (base && loaders.length === 1 && !slots.length) {
+  if (base && loaders.length === 1) {
     automatic = Object.values(graph).some(node => Object.entries(node.inputs ?? {}).some(([key, link]) =>
       /^(model|unet)$/i.test(key) && Array.isArray(link) && link[0] === base.nodeId && link[1] === 0));
   }
@@ -29,12 +36,22 @@ export function prepareNodeControls(graph: Graph, declared: LoraSlot[] | undefin
     (graph[scheduler].inputs as Record<string, unknown>).steps = steps;
   }
   const picks = params?.loras as Record<string, unknown> | undefined;
-  if (!picks?.[AUTO_LORA] || slots.some(slot => slot.capability === AUTO_LORA)) return { graph, slots };
+  const keys = autoLoraKeys(params).filter(key => !slots.some(slot => slot.capability === key));
+  if (!keys.length) return { graph, slots };
   if (!automatic) throw new Error('当前工作流无法自动接入 LoRA，请在工作流配置中指定槽位。');
-  const selection = picks[AUTO_LORA] as { name?: string };
-  if (!selection.name?.trim()) throw new Error('请选择 LoRA 文件。');
-  const inserted = insertLoraLoaderNode(graph, { defaultLoraFile: selection.name });
-  return { graph: inserted.workflow, slots: [{
-    nodeId: inserted.nodeId, nameInput: 'lora_name', strengthInput: 'strength_model', capability: AUTO_LORA,
-  }] };
+  const combined = [...slots];
+  let chain = graph;
+  let baseNodeId: string | undefined;
+  const files = new Set<string>();
+  for (const capability of keys) {
+    const selection = picks?.[capability] as { name?: string } | undefined;
+    const file = selection?.name?.trim();
+    if (!file || files.has(file)) throw new Error('请选择不同的 LoRA 文件。');
+    files.add(file);
+    const inserted = insertLoraLoaderNode(chain, { defaultLoraFile: file, baseNodeId });
+    chain = inserted.workflow;
+    baseNodeId = inserted.nodeId;
+    combined.push({ nodeId: baseNodeId, nameInput: 'lora_name', strengthInput: 'strength_model', capability });
+  }
+  return { graph: chain, slots: combined };
 }

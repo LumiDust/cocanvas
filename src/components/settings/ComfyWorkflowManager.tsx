@@ -1,3 +1,4 @@
+import { ComfyDiscoveryDialog } from './ComfyDiscoveryDialog';
 import { useState } from 'react';
 import { CheckCircle2, Copy, Pencil, PlugZap, Plus, SlidersHorizontal, Trash2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -29,6 +30,7 @@ export function ComfyWorkflowManager({ provider, onEdit }: { provider: CustomPro
   const [deleting, setDeleting] = useState<string | null>(null);
   const [deletingProvider, setDeletingProvider] = useState(false);
   const [configuring, setConfiguring] = useState<ComfyUIWorkflowDefinition | null>(null);
+  const [scanning, setScanning] = useState(false);
   const [adding, setAdding] = useState(false);
 
   let workflows: ComfyUIWorkflowDefinition[] = [];
@@ -216,12 +218,15 @@ export function ComfyWorkflowManager({ provider, onEdit }: { provider: CustomPro
       </div>
 
       <footer className="flex flex-wrap items-center gap-2 border-t border-line pt-3">
+        <UiButton size="sm" disabled={busy} onClick={() => setScanning(true)}>{t('ui.comfy.scan')}</UiButton>
         <UiButton size="sm" variant="secondary" icon={<Plus />} disabled={busy} onClick={() => setAdding(true)}>
           {t('ui.comfy.import')}
         </UiButton>
         <span className="text-xs text-text-subtle">{t('ui.comfy.addHint')}</span>
       </footer>
 
+      {scanning && <ComfyDiscoveryDialog provider={provider} onClose={() => setScanning(false)}
+        onImported={count => { setScanning(false); setNotice(t('ui.comfy.scanImported', { count })); }} />}
       {configuring && (
         <ComfyWorkflowConfigDialog
           provider={provider}

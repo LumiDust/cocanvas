@@ -106,6 +106,7 @@ interface CustomProvidersState {
   removeProvider: (id: string) => void;
   replaceAll: (providers: CustomProviderConfig[]) => Promise<void>;
   setPendingEditId: (id: string | null) => void;
+  importComfyWorkflows: (providerId: string, workflows: ComfyUIWorkflowDefinition[]) => Promise<void>;
   addComfyWorkflow: (providerId: string, workflow: Omit<ComfyUIWorkflowDefinition, 'id'> & { id?: string }) => Promise<string>;
   updateComfyWorkflow: (providerId: string, workflowId: string, patch: Partial<Omit<ComfyUIWorkflowDefinition, 'id'>>) => Promise<void>;
   removeComfyWorkflow: (providerId: string, workflowId: string) => Promise<void>;
@@ -155,6 +156,21 @@ export const useCustomProvidersStore = create<CustomProvidersState>()(
         set({ providers: safe });
       },
       setPendingEditId: (id) => set({ pendingEditId: id }),
+      importComfyWorkflows: async (providerId, workflows) => {
+        const incoming = structuredClone(workflows);
+        await changeComfyWorkflows(providerId, collection => {
+          const names = new Set(collection.workflows.map(item => item.name.toLowerCase()));
+          const paths = new Set(collection.workflows.map(item => item.config.sourcePath).filter(Boolean));
+          for (const item of incoming) {
+            const source = item.config.sourcePath;
+            if (names.has(item.name.toLowerCase()) || (source && paths.has(source))) throw new Error('Duplicate workflow');
+            names.add(item.name.toLowerCase());
+            if (source) paths.add(source);
+            collection.workflows.push(item);
+            collection.selectedWorkflowId ??= item.id;
+          }
+        });
+      },
       addComfyWorkflow: async (providerId, workflow) => {
         const id = workflow.id ?? crypto.randomUUID();
         const detached = structuredClone({ ...workflow, id });
