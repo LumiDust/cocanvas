@@ -341,6 +341,23 @@ describe('ComfyUI canvas video references', () => {
     expect(config.workflow['1'].class_type).toBe('LoadVideo');
   });
 
+  it('submits video with LoRA slots separate from scalar task bindings', async () => {
+    const cfg = videoProvider('server.mp4');
+    const config = cfg.comfyWorkflows!.workflows[0].config;
+    config.workflow['3'] = { class_type: 'LoraLoaderModelOnly', inputs: { lora_name: 'saved.safetensors', strength_model: 1 } };
+    const slot = { nodeId: '3', nameInput: 'lora_name', strengthInput: 'strength_model', capability: 'motion' };
+    config.bindings!.loras = [slot];
+    mocks.http.mockResolvedValueOnce({ status: 200, text: '{"name":"face.png"}' })
+      .mockResolvedValueOnce({ status: 400, text: '{"error":"stop after submission"}' });
+    const id = await submitComfyChannelJob(cfg, 'workflow', { ...request, reference_images: [image],
+      extra_params: { loras: { motion: { name: 'selected.safetensors', strength: 0.7 } } } });
+    await vi.waitFor(() => expect(mocks.http).toHaveBeenCalledTimes(2));
+    const snapshot = comfyExecutionSnapshotSchema.parse(records.get(id)?.poll_descriptor);
+    expect(snapshot.input.params.comfyuiSnapshot).toMatchObject({ loras: [slot] });
+    expect(snapshot.input.params.comfyuiSnapshot).not.toHaveProperty('bindings.loras');
+    expect(mocks.http.mock.calls[1][0].body.prompt['3'].inputs).toEqual({ lora_name: 'selected.safetensors', strength_model: 0.7 });
+  });
+
   it('advertises the slot and blocks missing or excess video before upload', async () => {
     const cfg = videoProvider();
     expect(buildVideoModelCatalog([cfg])[0].inputSchema?.video).toMatchObject({ enabled: true, min: 1, max: 1 });

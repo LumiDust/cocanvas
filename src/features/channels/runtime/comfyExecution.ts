@@ -208,7 +208,7 @@ export function comfyChannelJobFromRequest(cfg: CustomProviderConfig, model: str
   if (triggerWords.length) params.loraTriggers = triggerWords as unknown as JsonValue;
   const job = createComfyUIJob({ jobId: id, channelId: cfg.id, modelId: model, prompt: request.prompt, params,
     operation: config.mediaType === 'video' ? 'video.generate' : count ? 'image.edit' : 'image.generate', refs: comfyRequestRefs(request), count: 1 }, { baseUrl: cfg.baseUrl, workflow,
-    bindings: { ...bindings, ...(loraSlots?.length ? { loras: loraSlots } : {}) } as typeof bindings,
+    bindings: { ...bindings, loras: loraSlots },
     auth, mediaKind: config.mediaType,
     comfyOrgKeyRequired: Boolean(secrets.comfyOrgKey), outputNodeIds: config.outputNodeIds });
   const snapshot: ComfyExecutionSnapshot = { version: 2, adapter: 'comfyui', input: { ...job, prompt: '', refs: [] }, pollIntervalMs: config.pollIntervalMs, pollTimeoutMs: config.pollTimeoutMs,

@@ -7,7 +7,7 @@ import { asRecord, cloneWorkflow, historyError, nonemptyString, outputFile, safe
 export interface ComfyUIConfig {
   baseUrl: string;
   workflow: unknown;
-  bindings?: ComfyUIBindings;
+  bindings?: ComfyUIBindings & { loras?: ComfyUILoraSlot[] };
   outputNodeIds?: string[];
   auth?: ComfyUIAuthConfig;
   comfyOrgKeyRequired?: boolean;
@@ -56,11 +56,11 @@ export function createComfyUIJob(job: JobInput, config: ComfyUIConfig): JobInput
   if (job.operation === 'video.generate') {
     videoSlots(workflow).forEach(({ nodeId, input }, i) => { bindings[`video${i + 1}`] = { nodeId, input }; });
   }
-  Object.assign(bindings, config.bindings);
+  // Snapshot bindings contain only scalar input mappings. LoRA slots have their own array.
+  const { loras: loraSlots, ...inputBindings } = config.bindings ?? {};
+  Object.assign(bindings, inputBindings);
   const auth: ComfyUIAuthConfig = config.auth?.mode === 'header' || config.auth?.mode === 'query'
     ? { mode: config.auth.mode, name: config.auth.name } : { mode: config.auth?.mode ?? 'none' };
-  // LoRA slots travel with the snapshot so recovery never re-reads edited settings.
-  const loraSlots = (config.bindings as unknown as { loras?: ComfyUILoraSlot[] } | undefined)?.loras;
   const snapshot: ComfyUIJobSnapshot = {
     workflow, bindings, urls: resolveComfyUIUrls(config.baseUrl), auth,
     ...(loraSlots?.length ? { loras: loraSlots.map((slot) => ({ ...slot })) } : {}),

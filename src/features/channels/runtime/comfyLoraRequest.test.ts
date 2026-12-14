@@ -1,3 +1,4 @@
+import { comfyAdapterSnapshotSchema } from './comfySnapshot';
 import { createComfyUIAdapter } from '../adapters/comfyui/adapter';
 import { describe, expect, it, vi } from 'vitest';
 import { comfyChannelJobFromRequest } from './comfyExecution';
@@ -70,6 +71,9 @@ it.each(['image', 'video'] as const)('adds a temporary LoRA and steps to a slotl
   expect(wf.config.workflow['10']).toBeUndefined();
   const stacked = { studio_auto_1: { name: 'style.safetensors', strength: 0.4 }, ...request.extra_params.loras };
   const { input } = comfyChannelJobFromRequest(provider, 'wf', { ...request, extra_params: { loras: stacked } } as never, 'stack');
+  const snapshot = comfyAdapterSnapshotSchema.parse(input.params.comfyuiSnapshot);
+  expect(snapshot.loras).toHaveLength(2);
+  expect(snapshot.bindings).not.toHaveProperty('loras');
   await adapter.submit({ ...input, prompt: 'test' });
   const output = http.mock.calls[2][0].body.json.prompt;
   expect(output['10'].inputs).toMatchObject({ model: ['1', 0], strength_model: 0.65 });
