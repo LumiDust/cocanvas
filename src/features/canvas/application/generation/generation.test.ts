@@ -187,6 +187,24 @@ describe('render-independent canvas generation', () => {
     expect(useCanvasStore.getState().nodes).toHaveLength(1);
   });
 
+  it('uses a single connected source clip and no invented prompt for the fixed ComfyUI upscale entry', async () => {
+    const model = { entryId: 'custom:test:video', resolution: 'workflow', duration: 'workflow', aspectRatio: 'auto' };
+    mocks.videoCatalog.mockReturnValue([{
+      id: model.entryId, providerId: 'test', modelId: 'video', usable: true, stockVideoUpscale: true,
+      inputSchema: { images: { enabled: false, min: 0, max: 0 }, video: { enabled: true, min: 1, max: 1 }, audio: { enabled: false, min: 0, max: 0 } },
+    }]);
+    const id = source(CANVAS_NODE_TYPES.aiVideo, { prompt: '', modelConfig: model });
+    expect(await submitNodeGeneration(id)).toMatchObject({ ok: false, reason: 'invalid-input' });
+    expect(mocks.video).not.toHaveBeenCalled();
+    const clip = source(CANVAS_NODE_TYPES.video, { videoUrl: '/source.mp4' });
+    useCanvasStore.getState().addEdge(clip, id);
+    const preview = await previewNodeGenerationRequest(id);
+    expect(await submitNodeGeneration(id)).toMatchObject({ ok: true });
+    expect(mocks.video).toHaveBeenCalledTimes(1);
+    expect(mocks.video.mock.calls[0][0]).toMatchObject({ prompt: '', referenceImages: [], referenceVideos: ['/source.mp4'], referenceAudios: [] });
+    expect(preview).toMatchObject({ gatewayRequest: mocks.video.mock.calls[0][0] });
+  });
+
   it('creates a video result carrying the submitted job and identical preview payload', async () => {
     const id = source(CANVAS_NODE_TYPES.aiVideo, {prompt: 'Slow dolly', modelConfig: {entryId: 'custom:test:video', resolution: '1280x720', duration: '5', aspectRatio: '16:9', extraParams: {seed: 7}}});
     const preview = await previewNodeGenerationRequest(id);

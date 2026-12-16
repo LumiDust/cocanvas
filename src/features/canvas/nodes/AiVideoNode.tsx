@@ -109,7 +109,7 @@ export const AiVideoNode = memo(({ id, data, selected = false, width, height }: 
         nodeId={id}
         open={selected}
         draft={draft}
-        placeholder={t('node.aiVideo.promptPlaceholder')}
+        placeholder={t(entry?.stockVideoUpscale ? 'node.aiVideo.stockUpscaleClip' : 'node.aiVideo.promptPlaceholder')}
         slashCommands={[{ id: 'camera', label: t('cameraControl.title'), focusEditor: false, run: () => setCameraOpen(true) }]}
         acceptsReference={acceptsReference}
         onPasteImage={schema?.images.enabled === false ? undefined : (file) => pasteImageAsReference(id, file)}

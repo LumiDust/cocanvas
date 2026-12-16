@@ -1,4 +1,9 @@
 import { useComfyProgress } from './comfyLiveProgress';
+import stockUpscaleApi from '../adapters/comfyui/__fixtures__/stock-video-upscale-api.json';
+import { createComfyUIAdapter, type ComfyUIDependencies } from '../adapters/comfyui/adapter';
+import { comfyRequestRefs } from './comfyExecution';
+import { inspectSavedWorkflow } from '../application/comfyDiscovery';
+import { cloneWorkflow } from '../adapters/comfyui/workflow';
 import { buildVideoModelCatalog } from '@/features/canvas/application/videoModelCatalog';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as Tauri from '@tauri-apps/api/core';
@@ -52,6 +57,57 @@ beforeEach(async () => {
   mocks.http.mockReset(); mocks.image.mockReset().mockResolvedValue({ imagePath: '/isolated/result.png' });
 });
 afterEach(async () => { await useCustomProvidersStore.getState().replaceAll([]); vi.unstubAllGlobals(); });
+
+describe('fixed stock ComfyUI video upscale', () => {
+  it('accepts the same graph from API file import or workflow discovery and submits only the connected video', async () => {
+    const graph = cloneWorkflow(stockUpscaleApi); // Same validation as the existing manual Add Workflow file action.
+    const schema = {
+      LoadVideo: { input: { required: { file: ['COMBO', { options: ['already.mp4'] }] } } },
+      GetVideoComponents: { input: { required: { video: ['VIDEO'] } } },
+      UpscaleModelLoader: { input: { required: { model_name: [['4xUltrasharp_4xUltrasharpV10.pt']] } } },
+      ImageUpscaleWithModel: { input: { required: { image: ['IMAGE'], upscale_model: ['UPSCALE_MODEL'] } } },
+      CreateVideo: { input: { required: { images: ['IMAGE'], fps: ['FLOAT'] }, optional: { audio: ['AUDIO'] } } },
+      SaveVideo: { input: { required: { video: ['VIDEO'], filename_prefix: ['STRING'], format: ['COMFY_DYNAMICCOMBO_V3'] } } },
+    };
+    const scan = inspectSavedWorkflow('Stock upscale API.json', graph, schema);
+    expect(scan).toMatchObject({ reason: 'scanReady', workflow: { mediaType: 'video' }, videos: [{ id: '1', optional: false }] });
+    const cfg = { ...provider(), mediaType: 'video' as const, comfyWorkflows: {
+      version: 1 as const, selectedWorkflowId: 'workflow', workflows: [{ ...scan.workflow!, id: 'workflow' }],
+    } };
+    expect(buildVideoModelCatalog([cfg])[0]).toMatchObject({ stockVideoUpscale: true, inputSchema: { video: { min: 1, max: 1 } } });
+    const req = { ...request, prompt: '', reference_videos: ['/short.mp4'] };
+    const prepared = comfyChannelJobFromRequest(cfg, 'workflow', req, 'isolated-upscale');
+    expect(prepared.input.prompt).toBe('');
+    expect(prepared.input.params.comfyuiSnapshot).toMatchObject({ workflow: { '1': { inputs: { file: '' } } }, outputNodeIds: ['6'] });
+    const http = vi.fn<ComfyUIDependencies['http']>()
+      .mockResolvedValueOnce({ status: 200, body: { name: 'uploaded.mp4' } })
+      .mockResolvedValueOnce({ status: 200, body: { prompt_id: 'test-only' } });
+    const adapter = createComfyUIAdapter({ http, getSecrets: async () => ({}) });
+    expect(await adapter.submit({ ...prepared.input, refs: comfyRequestRefs(req) })).toEqual({ state: 'submitted', taskId: 'test-only' });
+    expect(http).toHaveBeenCalledTimes(2);
+    expect(http.mock.calls[0][0]).toMatchObject({ url: 'http://127.0.0.1:8188/upload/image', body: { files: [{ file: { path: '/short.mp4', kind: 'video' } }] } });
+    expect(http.mock.calls[1][0]).toMatchObject({ url: 'http://127.0.0.1:8188/prompt', body: { json: { prompt: {
+      '1': { inputs: { file: 'uploaded.mp4' } }, '2': stockUpscaleApi['2'], '3': stockUpscaleApi['3'],
+      '4': stockUpscaleApi['4'], '5': { inputs: { images: ['4', 0], audio: ['2', 1], fps: ['2', 2] } }, '6': stockUpscaleApi['6'],
+    } } } });
+    expect(graph['1'].inputs).toEqual({ file: '' });
+  });
+
+  it('does not allow arbitrary promptless workflows, changed audio/fps topology, unsupported refs or fake text', async () => {
+    const cfg = provider();
+    const changed = structuredClone(stockUpscaleApi);
+    changed['5'].inputs.fps = ['2', 1];
+    const stockCfg = (workflow: unknown) => ({ ...cfg, mediaType: 'video' as const, extraParams: {
+      ...cfg.extraParams, comfyui: { workflow, bindings: {}, outputNodeIds: ['6'] },
+    } });
+    const req = { ...request, prompt: '', reference_videos: ['/short.mp4'] };
+    expect(() => comfyChannelJobFromRequest(stockCfg(changed), 'workflow', req, 'changed')).toThrow(/提示词/);
+    expect(() => comfyChannelJobFromRequest(stockCfg(stockUpscaleApi), 'workflow', { ...req, prompt: 'fake' }, 'text')).toThrow(/不使用提示词/);
+    expect(() => comfyChannelJobFromRequest(stockCfg(stockUpscaleApi), 'workflow', { ...req, reference_videos: [] }, 'no-ref')).toThrow(/一段/);
+    expect(() => comfyChannelJobFromRequest(stockCfg(stockUpscaleApi), 'workflow', { ...req, reference_videos: ['/a.mp4', '/b.mp4'] }, 'two')).toThrow(/一段/);
+    expect(mocks.http).not.toHaveBeenCalled();
+  });
+});
 
 describe('ComfyUI original-task recovery routing', () => {
   it('returns a completed job to a stale canvas after reload without submitting again', async () => {

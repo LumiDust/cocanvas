@@ -3,6 +3,7 @@ import { detectComfyUIBindings, type ComfyUIBindings } from './bindings';
 import { parseComfyUIProgress, type ComfyUIProgress } from './progress';
 import { applyComfyUIAuth, comfyUIHistoryUrl, comfyUIViewUrl, comfyUIWebSocketUrl, resolveComfyUIUrls, type ComfyUIAuth, type ComfyUIAuthConfig, type ComfyUIResolvedUrls } from './url';
 import { asRecord, cloneWorkflow, historyError, nonemptyString, outputFile, safeKey, setInput, uploadedImageName, videoSlots, type ComfyUIWorkflow } from './workflow';
+import { stockVideoUpscale } from './stockVideoUpscale';
 
 export interface ComfyUIConfig {
   baseUrl: string;
@@ -98,6 +99,19 @@ function channelError(message: string, status?: number): ChannelError {
 
 function patchWorkflow(snapshot: ComfyUIJobSnapshot, job: JobInput, uploadedNames: string[]): ComfyUIWorkflow {
   const workflow = cloneWorkflow(snapshot.workflow);
+  const stock = snapshot.mediaKind === 'video' && stockVideoUpscale(workflow);
+  if (stock) {
+    if (job.operation !== 'video.generate' || job.count !== 1 || job.prompt.trim() ||
+      job.refs.length !== 1 || job.refs[0].kind !== 'video' || uploadedNames.length !== 1 || !uploadedNames[0]?.trim())
+      throw new Error('此视频超分工作流只接受一段画布视频，不使用提示词。');
+    if (snapshot.loras?.length || Object.entries(snapshot.bindings).some(([name, binding]) =>
+      binding && !(name === 'video1' && binding.nodeId === stock.input && binding.input === 'file')
+      && !(name === 'output' && binding.nodeId === stock.output && binding.input === '$output')) ||
+      (snapshot.outputNodeIds?.length && (snapshot.outputNodeIds.length !== 1 || snapshot.outputNodeIds[0] !== stock.output)))
+      throw new Error('视频超分工作流的固定输入输出不能改绑。');
+    setInput(workflow, { nodeId: stock.input, input: 'file' }, uploadedNames[0]);
+    return workflow;
+  }
   if (!snapshot.bindings.prompt) throw new Error('请选择 ComfyUI 提示词节点及其输入字段。');
   const uploads = new Map<string, string>();
   const counts = { image: 0, video: 0 };

@@ -75,10 +75,16 @@ export function assembleVideoRequest(id: string) {
       }
     }
     const referenceContextPrompt = buildReferenceContextPrompt(latestReferences);
-    const prompt = referenceContextPrompt
+    // This exact, validated pixel-only ComfyUI workflow takes one clip, not text.
+    // Do not turn the automatically assembled reference list into a fake prompt.
+    const stock = latestEntry?.stockVideoUpscale === true;
+    const prompt = stock ? composedPrompt.trim() : referenceContextPrompt
       ? `${referenceContextPrompt}\n\n${composedPrompt}`
       : composedPrompt;
-    if (!prompt) {
+    if (stock && prompt) {
+      throw new GenerationInputError('invalid-input', t('node.aiVideo.stockUpscaleNoPrompt'));
+    }
+    if (!prompt && !stock) {
       const message = t('node.aiVideo.promptRequired');
       throw new GenerationInputError('empty-prompt', message);
     }
@@ -106,6 +112,9 @@ export function assembleVideoRequest(id: string) {
         .filter((reference) => reference.kind === 'audio' && reference.audioUrl)
         .map((reference) => reference.audioUrl as string)
       : [];
+    if (stock && (latestIncomingVideos.length !== 1 || latestReferences.some((reference) => reference.kind !== 'video'))) {
+      throw new GenerationInputError('invalid-input', t('node.aiVideo.stockUpscaleClip'));
+    }
     const overflow = getVideoReferenceOverflow(latestInputSchema, {
       images: latestIncomingImages.length,
       video: latestIncomingVideos.length,

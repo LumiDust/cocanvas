@@ -1,4 +1,5 @@
 import { readSavedGraph, ScanProblem, verifyGraph } from './comfySavedGraph';
+import { stockVideoUpscale } from '../adapters/comfyui/stockVideoUpscale';
 import { asRecord } from '../adapters/comfyui/workflow';
 import { detectLoraSlots, inferWorkflowMediaType, listBindingCandidates, type BindingCandidate } from './comfyWorkflowGraph';
 import { referenceLimits, referencePlan } from './comfyImageSlots';
@@ -151,7 +152,7 @@ export function inspectSavedWorkflow(path: string, raw: unknown, info: Record<st
     }
     const prompts = bindings.prompt ? [] : listBindingCandidates(graph).prompt.filter(p =>
       (!positive.length || positive.includes(p.nodeId)) && !negative.has(p.nodeId) && typeof inputs(p.nodeId)[p.input] === 'string' && !/negative|负向|反向/i.test(p.label));
-    if (!bindings.prompt && !prompts.length) throw new ScanProblem('scanPrompt');
+    if (!bindings.prompt && !prompts.length && !stockVideoUpscale(graph)) throw new ScanProblem('scanPrompt');
     if (bindings.duration) {
       const length = inputs(bindings.duration.nodeId)[bindings.duration.input];
       if (Array.isArray(length) && graph[length[0]].class_type === 'ComfyMathExpression') {

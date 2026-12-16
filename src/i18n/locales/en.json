@@ -2346,6 +2346,8 @@
       "workflow": "Workflow",
       "promptPlaceholder": "Describe the video, camera motion, action timing; type @ to reference connected images",
       "promptRequired": "Please enter a video prompt",
+      "stockUpscaleClip": "Connect only one source video. No prompt needed.",
+      "stockUpscaleNoPrompt": "This video upscaling workflow does not use text. Clear the prompt and any prompt preset.",
       "noVideoProvider": "Add an available video provider in Settings > My Config > Video Generation first.",
       "noModel": "Choose video model",
       "duration": "Duration",

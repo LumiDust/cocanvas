@@ -2345,6 +2345,8 @@
       "workflow": "由工作流决定",
       "promptPlaceholder": "描述视频内容、镜头运动、动作节奏；输入 @ 可引用已连接图片",
       "promptRequired": "请输入视频提示词",
+      "stockUpscaleClip": "只连接一段源视频，无需提示词",
+      "stockUpscaleNoPrompt": "此视频超分工作流不使用提示词，请清空文字及提示词预设。",
       "noVideoProvider": "请先在「设置 → 我的配置 → 视频生成」中添加可用的视频供应商。",
       "noModel": "选择视频模型",
       "duration": "时长",
