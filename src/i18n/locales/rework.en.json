@@ -835,6 +835,17 @@
     "deleteConfirm": "Remove {{count}} reference(s) from the library? Canvas nodes and original files are kept."
   },
   "skills": {
+    "importDshVideo": "Import local DSH video skills",
+    "importDshHint": "Copy only the curated local DSH video skills and supported text references without changing DSH or running scripts.",
+    "importDshResult": "Imported {{imported}}, kept {{existing}} existing, skipped {{omitted}} unavailable references.",
+    "importDshUnavailable": "Not imported: {{names}}.",
+    "dshBadge": "DSH · prompt guidance",
+    "promptSkill": "Choose a prompt skill",
+    "promptSkillNone": "Prompt skill: none",
+    "promptReference": "Choose a skill reference",
+    "promptReferenceNone": "Use skill body only",
+    "promptSkillPrivacy": "Text generation sends only the chosen skill and reference to the selected text model. It does not submit a video.",
+    "promptSkillMissing": "The selected skill or reference is unavailable. Select it again or choose none.",
     "pickerTitle": "Skills",
     "manage": "Manage skills",
     "manageTitle": "My skills",

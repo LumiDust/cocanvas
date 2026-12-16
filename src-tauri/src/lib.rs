@@ -221,6 +221,7 @@ pub fn run() {
             commands::custom_http_request,
             commands::comfy_progress::open_comfy_progress,
             commands::comfy_progress::close_comfy_progress,
+            commands::dsh_video_skills::read_dsh_video_prompt_skills,
             commands::custom_http_stream_request,
             image::split_image,
             image::split_image_source,

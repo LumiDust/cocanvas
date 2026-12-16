@@ -12,6 +12,9 @@ import { ModelPickerChip } from '@/features/canvas/composer/ModelPicker';
 import { PayloadPreviewDialog } from '@/features/canvas/composer/PayloadPreviewDialog';
 import { useNodeReferences } from '@/features/canvas/composer/useNodeReferences';
 import { usePromptDraft } from '@/features/canvas/composer/usePromptDraft';
+import { AiTextSkillPicker } from '@/features/canvas/composer/AiTextSkillPicker';
+import { useAgentSkillStore } from '@/features/canvas/agent/application/userSkills';
+import { composeAiTextSkillPrompt } from '@/features/canvas/application/aiText/promptSkill';
 import { GeneratorFace } from '@/features/canvas/ui/GeneratorFace';
 import { NodeFrame, resolveNodeBox, type NodeFrameStatus } from '@/features/canvas/ui/NodeFrame';
 import { useCanvasStore } from '@/stores/canvasStore';
@@ -36,6 +39,14 @@ export const AiTextNode = memo(({ id, data, selected = false, width, height }: A
   const references = useNodeReferences(id);
   const [payloadOpen, setPayloadOpen] = useState(false);
   const [legacyNotice, setLegacyNotice] = useState(false);
+  const [skillLoadError, setSkillLoadError] = useState(false);
+  const skills = useAgentSkillStore((state) => state.skills);
+  const ready = useAgentSkillStore((state) => state.initialized);
+  useEffect(() => {
+    if (!selected && data.promptSkillId == null && data.promptSkillReference == null) return;
+    void useAgentSkillStore.getState().initialize().catch(() => setSkillLoadError(true));
+  }, [selected, data.promptSkillId, data.promptSkillReference]);
+  const effective = useMemo(() => composeAiTextSkillPrompt(draft.value, data, skills), [draft.value, data.promptSkillId, data.promptSkillReference, skills]);
 
   const entry = catalog.find((candidate) => candidate.id === data.model)
     ?? catalog.find((candidate) => candidate.providerId === data.providerId && candidate.usable)
@@ -46,16 +57,17 @@ export const AiTextNode = memo(({ id, data, selected = false, width, height }: A
   // Recomputed only when upstream content (reference signature), prompt or model changes.
   const stale = useMemo(() => {
     if (!data.lastRunInputHash) return false;
+    if (!effective.ok) return ready;
     const { nodes, edges } = useCanvasStore.getState();
     const hash = computeAiTextInputHash({
       providerId: entry?.providerId ?? data.providerId ?? null,
       model: entry?.id ?? data.model,
-      agentPrompt: '',
-      userPrompt: draft.value,
+      agentPrompt: effective.agentPrompt,
+      userPrompt: effective.userPrompt,
       parts: collectAiTextInputs(id, nodes, edges),
     });
     return hash !== data.lastRunInputHash;
-  }, [data.lastRunInputHash, data.model, data.providerId, draft.value, entry, id, references.all]);
+  }, [data.lastRunInputHash, data.model, data.providerId, effective, entry, id, ready, references.all]);
 
   // Text agents were retired; tell the owner of an old node once, then never again.
   useEffect(() => {
@@ -78,7 +90,9 @@ export const AiTextNode = memo(({ id, data, selected = false, width, height }: A
 
   const status: NodeFrameStatus | null = data.lastError
     ? { kind: 'error', label: data.lastError }
-    : legacyNotice
+    : skillLoadError || (ready && !effective.ok)
+      ? { kind: 'attention', label: t('rework.skills.promptSkillMissing') }
+      : legacyNotice
       ? { kind: 'attention', label: t('node.aiText.legacyAgentNotice') }
       : stale
         ? { kind: 'attention', label: t('node.aiText.staleResult') }
@@ -120,6 +134,7 @@ export const AiTextNode = memo(({ id, data, selected = false, width, height }: A
         draft={draft}
         placeholder={t('node.aiText.promptPlaceholder')}
         params={(
+          <>
           <ModelPickerChip
             options={catalog.map((candidate) => ({
               id: candidate.id,
@@ -134,6 +149,9 @@ export const AiTextNode = memo(({ id, data, selected = false, width, height }: A
               if (picked) updateNodeData(id, { model: picked.id, providerId: picked.providerId });
             }}
           />
+          {selected && <AiTextSkillPicker skills={skills} skillId={data.promptSkillId} referenceId={data.promptSkillReference}
+            onChange={(promptSkillId, promptSkillReference) => updateNodeData(id, { promptSkillId, promptSkillReference })} />}
+          </>
         )}
       />
       <PayloadPreviewDialog nodeId={id} open={payloadOpen} onClose={() => setPayloadOpen(false)} />

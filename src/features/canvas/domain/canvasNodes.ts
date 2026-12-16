@@ -299,6 +299,8 @@ export interface AiTextNodeData extends NodeDisplayData {
   providerId?: string | null;
   model: string;
   agentId?: string | null;
+  promptSkillId?: string | null;
+  promptSkillReference?: string | null;
   isToolbarCollapsed?: boolean;
   resultNodeId?: string | null;
   lastRunInputHash?: string | null;

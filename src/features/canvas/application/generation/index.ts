@@ -106,7 +106,7 @@ export async function submitNodeGeneration(nodeId: string, options: GenerationRe
     if (!options.tool && source.type === CANVAS_NODE_TYPES.aiText) {
       const assembled = await assembleTextRequest(nodeId);
       const imageCount = assembled.inputParts.filter(part => part.kind === 'image').length;
-      context = { sourceType: 'aiText', providerId: assembled.entry.providerId, requestModel: assembled.entry.modelId, prompt: assembled.textPrompt, referenceImageCount: imageCount, referenceImagePlaceholders: createReferenceImagePlaceholders(imageCount), extraParams: { payloadPreview: assembled }, ...await getRuntimeDiagnostics() };
+      context = { sourceType: 'aiText', providerId: assembled.entry.providerId, requestModel: assembled.entry.modelId, prompt: assembled.textPrompt, referenceImageCount: imageCount, referenceImagePlaceholders: createReferenceImagePlaceholders(imageCount), extraParams: assembled.usesPromptSkill ? { usesPromptSkill: true } : { payloadPreview: assembled }, ...await getRuntimeDiagnostics() };
       await executeTextRequest(nodeId, assembled, resultNodeIds, options.agentTurnId);
     } else if (!options.tool && source.type === CANVAS_NODE_TYPES.aiAudio) {
       const assembled = assembleAudioRequest(nodeId);

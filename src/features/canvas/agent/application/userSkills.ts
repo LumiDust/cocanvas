@@ -7,6 +7,7 @@ import { resolveNodeDisplayName } from '@/features/canvas/domain/nodeDisplay';
 import { createWorkspaceDocument } from '@/features/workbench/application/workspaceDocument';
 import type { LocalDocument, LocalStorageStatus } from '@/features/workbench/application/workbenchPersistence';
 import type { AgentScope } from '../domain/agentModel';
+import { dshSourceSchema, prepareDshVideoSkillImport } from './dshVideoSkills';
 
 export type SkillSurface = AgentScope | 'all';
 export interface SkillDraft {
@@ -19,6 +20,7 @@ export interface SkillDraft {
 export interface UserAgentSkill extends SkillDraft {
   id: string;
   source: 'user';
+  dshSource?: z.infer<typeof dshSourceSchema>;
   createdAt: number;
   updatedAt: number;
 }
@@ -35,8 +37,10 @@ const draftSchema = z.object(fields).strict();
 const frontmatterSchema = draftSchema.omit({ instructions: true });
 const patchSchema = draftSchema.partial();
 const savedSkillSchema = z.object({ ...fields, id: z.string().regex(/^user-skill-[a-zA-Z0-9-]+$/), source: z.literal('user'),
-  createdAt: z.number().finite(), updatedAt: z.number().finite() }).strict();
+  createdAt: z.number().finite(), updatedAt: z.number().finite(), dshSource: dshSourceSchema.optional() }).strict();
 const savedSkillsSchema = z.array(savedSkillSchema).refine((skills) => new Set(skills.map((skill) => skill.id)).size === skills.length, 'Duplicate skill ids');
+const dshMetadataSchema = z.record(z.string().regex(/^user-skill-[a-zA-Z0-9-]+$/), dshSourceSchema);
+type DshMetadata = z.infer<typeof dshMetadataSchema>;
 
 /** Only the four documented metadata fields are accepted; aliases and duplicate YAML keys are rejected. */
 export function parseSkillMarkdown(text: string): SkillDraft {
@@ -55,6 +59,13 @@ export function serializeSkill(input: SkillDraft): string {
   return `---\n${stringify({ name: skill.name, description: skill.description, surface: skill.surface, tools: skill.tools }, { lineWidth: 0 })}---\n\n${skill.instructions}\n`;
 }
 
+export interface DshVideoImportResult {
+  imported: string[];
+  existing: string[];
+  unavailable: string[];
+  omittedReferences: number;
+}
+
 export interface AgentSkillState {
   skills: UserAgentSkill[];
   initialized: boolean;
@@ -64,6 +75,7 @@ export interface AgentSkillState {
   update(id: string, patch: Partial<SkillDraft>): Promise<UserAgentSkill>;
   remove(id: string): Promise<void>;
   importMarkdown(text: string): Promise<UserAgentSkill>;
+  importDshVideoBundle(bundle: unknown): Promise<DshVideoImportResult>;
   exportMarkdown(id: string): string;
 }
 
@@ -112,13 +124,62 @@ export function createAgentSkillStore(storage: LocalDocument<UserAgentSkill[]>) 
         await persist(get().skills.filter((entry) => entry.id !== id));
       },
       importMarkdown: (text) => get().create(parseSkillMarkdown(text)),
+      async importDshVideoBundle(bundle) {
+        const prepared = prepareDshVideoSkillImport(bundle);
+        await get().initialize();
+        const current = get().skills;
+        const next = [...current];
+        const result: DshVideoImportResult = { imported: [], existing: [], unavailable: prepared.unavailable, omittedReferences: 0 };
+        for (const { draft, dshSource, omittedReferences } of prepared.skills) {
+          if (next.some((entry) => entry.dshSource?.id === dshSource.id || entry.name.toLowerCase() === draft.name)) {
+            result.existing.push(dshSource.id);
+            continue;
+          }
+          const now = Date.now();
+          next.push(savedSkillSchema.parse({ ...draft, dshSource, id: `user-skill-${crypto.randomUUID()}`, source: 'user', createdAt: now, updatedAt: now }));
+          result.imported.push(dshSource.id);
+          result.omittedReferences += omittedReferences;
+        }
+        if (next.length !== current.length) await persist(next);
+        return result;
+      },
       exportMarkdown: (id) => serializeSkill(find(id)),
     };
   });
 }
 
-export const useAgentSkillStore = createAgentSkillStore(createWorkspaceDocument<UserAgentSkill[]>(
-  'storyboard-copilot:agent-skills:v1', () => [], (input) => savedSkillsSchema.parse(input),
+/**
+ * Keep the old strict v1 skill document readable by previous Studio builds.
+ * New reference metadata is keyed by the same skill IDs and is not another library.
+ */
+export function attachDshSkillMetadata(
+  base: LocalDocument<UserAgentSkill[]>,
+  metadata: LocalDocument<DshMetadata>,
+): LocalDocument<UserAgentSkill[]> {
+  return {
+    async initialize() { await Promise.all([base.initialize?.(), metadata.initialize?.()]); },
+    load() {
+      const sources = metadata.load();
+      return base.load().map((row) => {
+        const source = sources[row.id];
+        return source ? { ...row, dshSource: source } : row;
+      });
+    },
+    save(skills) {
+      metadata.save(Object.fromEntries(skills.flatMap((row) => row.dshSource ? [[row.id, row.dshSource]] : [])));
+      base.save(skills.map(({ dshSource: _dshSource, ...skill }) => skill));
+    },
+    async flush() { await Promise.all([base.flush?.(), metadata.flush?.()]); },
+    status() {
+      const primary = base.status();
+      return primary.mode === 'memory' ? primary : metadata.status();
+    },
+  };
+}
+
+export const useAgentSkillStore = createAgentSkillStore(attachDshSkillMetadata(
+  createWorkspaceDocument<UserAgentSkill[]>('storyboard-copilot:agent-skills:v1', () => [], (input) => savedSkillsSchema.parse(input)),
+  createWorkspaceDocument<DshMetadata>('storyboard-copilot:agent-skill-dsh-references:v1', () => ({}), (input) => dshMetadataSchema.parse(input)),
 ));
 
 function readText(value: unknown): string | undefined {

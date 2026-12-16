@@ -24,6 +24,7 @@ import { openAIStandardProfile } from '@/features/channels/presets/openai';
 import type * as ChannelExecution from '@/features/channels/runtime/channelExecution';
 import type { ChannelProfileV2 } from '@/features/channels/domain/profile';
 import { CanvasGenerationFacade } from '../canvasGenerationFacade';
+import { useAgentSkillStore, type UserAgentSkill } from '../../agent/application/userSkills';
 
 class ProviderFailure extends Error {
   constructor(message: string, readonly cause: unknown) {
@@ -72,6 +73,7 @@ function source(type: typeof CANVAS_NODE_TYPES[keyof typeof CANVAS_NODE_TYPES], 
 
 beforeEach(() => {
   vi.clearAllMocks();
+  useAgentSkillStore.setState({ skills: [], initialized: true });
   useCanvasStore.setState({ nodes: [], edges: [], revision: 0, selectedNodeId: null, history: { past: [], future: [] }, dragHistorySnapshot: null });
   useSettingsStore.setState({ appendParameterConstraintsToPrompt: false, enableAiTextStreaming: true });
   useChannelStore.setState({ channels: [] });
@@ -230,6 +232,43 @@ describe('render-independent canvas generation', () => {
     const output = useCanvasStore.getState().nodes.find(node => node.id === result.resultNodeIds[0]);
     expect(output?.data).toMatchObject({rawContent: '{"shot":"wide"}', parsedJson: {shot: 'wide'}, isGenerating: false, isStreaming: false});
     expect(mocks.text).not.toHaveBeenCalled();
+  });
+
+  it('uses only the selected skill and reference in real builder preview and stream, survives canvas hydration, and changes the input hash', async () => {
+    const skill: UserAgentSkill = { id: 'user-skill-h3', source: 'user', surface: 'canvas', tools: [],
+      name: 'H3 skill', description: 'Writes motion prompts', instructions: 'Keep camera and motion consistent.',
+      createdAt: 1, updatedAt: 1, dshSource: { id: 'h3-prompt-writing', references: [
+        { name: 'ref-en.txt', text: 'EXPECT_THIS_REFERENCE' }, { name: 'base-en.txt', text: 'OTHER_REFERENCE_MUST_NOT_LEAK' },
+      ] },
+    };
+    useAgentSkillStore.setState({ skills: [skill, { ...skill, id: 'user-skill-other', dshSource: undefined, instructions: 'UNRELATED_SKILL' }] });
+    const id = source(CANVAS_NODE_TYPES.aiText, { prompt: 'Return a shot for MiniMax H3', promptSkillId: skill.id, promptSkillReference: 'ref-en.txt' });
+    const state = useCanvasStore.getState();
+    const copy = JSON.parse(JSON.stringify({ nodes: state.nodes, edges: state.edges }));
+    state.setCanvasData(copy.nodes, copy.edges);
+    const before = await previewNodeGenerationRequest(id);
+    const sent = JSON.stringify(before);
+    expect(sent).toContain('EXPECT_THIS_REFERENCE');
+    expect(sent).toContain('Keep camera and motion consistent.');
+    expect(sent).not.toMatch(/OTHER_REFERENCE_MUST_NOT_LEAK|UNRELATED_SKILL/);
+    mocks.stream.mockResolvedValue({text: 'A steady tracking shot.'});
+    expect(await submitNodeGeneration(id)).toMatchObject({ ok: true });
+    expect(before).toMatchObject({ payload: mocks.stream.mock.calls[0][1] });
+    expect(JSON.stringify(useCanvasStore.getState().nodes)).not.toContain('EXPECT_THIS_REFERENCE');
+    expect(mocks.video).not.toHaveBeenCalled();
+    useAgentSkillStore.setState({ skills: [{ ...skill, instructions: 'Revised rhythm.' }] });
+    const newPreview = await previewNodeGenerationRequest(id);
+    expect(newPreview).not.toMatchObject({ inputHash: Reflect.get(before as object, 'inputHash') });
+    useCanvasStore.getState().updateNodeData(id, { promptSkillId: null, promptSkillReference: null });
+    expect(JSON.stringify(await previewNodeGenerationRequest(id))).not.toMatch(/Prompt skill reference|Revised rhythm/);
+  });
+
+  it('does not pay for text, create a result, or fall back when a selected skill/reference is unavailable', async () => {
+    const id = source(CANVAS_NODE_TYPES.aiText, { prompt: 'Write a prompt', promptSkillId: 'user-skill-not-found' });
+    expect(await submitNodeGeneration(id)).toMatchObject({ ok: false, reason: 'invalid-input' });
+    expect(mocks.text).not.toHaveBeenCalled();
+    expect(mocks.stream).not.toHaveBeenCalled();
+    expect(useCanvasStore.getState().nodes).toHaveLength(1);
   });
 
   it('does not retry an ambiguous interrupted stream', async () => {

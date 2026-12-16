@@ -835,6 +835,17 @@
     "deleteConfirm": "从资产库移除 {{count}} 项引用？画布节点和原文件不会被删除。"
   },
   "skills": {
+    "importDshVideo": "导入本机 DSH 视频 Skill",
+    "importDshHint": "仅复制本机预设的 DSH 视频技能和支持的文字参考，不改 DSH，不运行脚本。",
+    "importDshResult": "已导入 {{imported}} 个，保留现有 {{existing}} 个，跳过 {{omitted}} 份无法读取的参考。",
+    "importDshUnavailable": "未导入：{{names}}。",
+    "dshBadge": "DSH · 写词参考",
+    "promptSkill": "选择写词 Skill",
+    "promptSkillNone": "写词 Skill：无",
+    "promptReference": "选择 Skill 参考",
+    "promptReferenceNone": "仅使用 Skill 正文",
+    "promptSkillPrivacy": "生成文本时，只把选中的 Skill 和参考发送给当前文本模型。不会提交视频。",
+    "promptSkillMissing": "所选 Skill 或参考不可用，请重新选择，或设为无。",
     "pickerTitle": "技能",
     "manage": "管理技能",
     "manageTitle": "我的技能",
