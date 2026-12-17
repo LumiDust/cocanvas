@@ -33,6 +33,7 @@ export interface VideoCatalogEntry {
   supportedAspectRatios: string[];
   inputSchema: VideoInputSchema;
   stockVideoUpscale?: true;
+  videoContinuation?: true;
   usable: boolean;
   notReadyReason?: string;
   modes?: ResolvedMode[];

@@ -1,6 +1,17 @@
 import { asRecord, safeKey } from './workflow';
 
-export const STOCK_VIDEO_UPSCALE_MODEL = '4xUltrasharp_4xUltrasharpV10.pt';
+import template from './templates/stock-video-upscale-api.json';
+
+export const STOCK_VIDEO_UPSCALE_MODEL = template['3'].inputs.model_name;
+
+/** The starter uses UltraSharp. Other locally installed model files can use the same
+ * six-node topology without weakening the promptless-equivalence check. */
+export function makeVideoUpscaleTemplate(model: string = STOCK_VIDEO_UPSCALE_MODEL) {
+  const graph = structuredClone(template);
+  graph['3'].inputs.model_name = model.trim();
+  if (!stockVideoUpscale(graph)) throw new Error('请选择有效的本地超分模型文件。');
+  return { workflow: graph, bindings: { images: [] }, outputNodeIds: ['6'] };
+}
 const types = ['LoadVideo', 'GetVideoComponents', 'UpscaleModelLoader', 'ImageUpscaleWithModel', 'CreateVideo', 'SaveVideo'] as const;
 type StockType = typeof types[number];
 
@@ -37,12 +48,17 @@ export function stockVideoUpscale(raw: unknown): StockVideoUpscale | null {
   const link = (type: StockType, output = 0) => [nodes.get(type)!.id, output];
   const matches = (type: StockType, expected: Record<string, unknown>) =>
     exactInputs(nodes.get(type)!.inputs, expected);
-  if (!matches('LoadVideo', { file: '' }) ||
+  const model = nodes.get('UpscaleModelLoader')!.inputs.model_name;
+  const prefix = nodes.get('SaveVideo')!.inputs.filename_prefix;
+  const relative = (path: unknown): path is string => typeof path === 'string' && path.length < 240 &&
+    path.split(/[\\/]/).every(part => /^[\p{L}\p{N}_ -][\p{L}\p{N}_ .()-]*$/u.test(part) && part === part.trim() && !part.endsWith('.'));
+  if (!relative(model) || !/\.(pt|pth|safetensors|ckpt)$/i.test(model) || !relative(prefix) ||
+      !matches('LoadVideo', { file: '' }) ||
       !matches('GetVideoComponents', { video: link('LoadVideo') }) ||
-      !matches('UpscaleModelLoader', { model_name: STOCK_VIDEO_UPSCALE_MODEL }) ||
+      !matches('UpscaleModelLoader', { model_name: model }) ||
       !matches('ImageUpscaleWithModel', { image: link('GetVideoComponents'), upscale_model: link('UpscaleModelLoader') }) ||
       !matches('CreateVideo', { images: link('ImageUpscaleWithModel'), audio: link('GetVideoComponents', 1), fps: link('GetVideoComponents', 2) }) ||
-      !matches('SaveVideo', { video: link('CreateVideo'), filename_prefix: 'CoCanvas/video-upscale', format: 'mp4', 'format.codec': 'auto' }))
+      !matches('SaveVideo', { video: link('CreateVideo'), filename_prefix: prefix, format: 'mp4', 'format.codec': 'auto' }))
     return null;
   return { input: nodes.get('LoadVideo')!.id, output: nodes.get('SaveVideo')!.id };
 }

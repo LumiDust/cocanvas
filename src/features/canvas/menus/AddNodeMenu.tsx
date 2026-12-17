@@ -27,19 +27,22 @@ export function AddNodeMenu({ menu, materialImport, scheduleCanvasPersist, onPic
   const [query, setQuery] = useState('');
   const connection = menu.connection;
 
+  const anchorNode = connection ? useCanvasStore.getState().nodes.find(node => node.id === connection.nodeId) : undefined;
+  const sourceType = connection?.handleType === 'source' ? anchorNode?.type : undefined;
+  const targetNode = connection?.handleType === 'target' ? anchorNode : undefined;
+  const videoOnly = targetNode?.type === CANVAS_NODE_TYPES.aiVideo && Boolean(targetNode.data.videoTask);
   const entries = useMemo(() => {
+    if (videoOnly) return [];
     const allowed = menu.allowedTypes ? new Set(menu.allowedTypes) : null;
     const needle = query.trim().toLowerCase();
     return ADD_NODE_CATALOG.filter((entry) => {
       if (allowed && !allowed.has(entry.type)) return false;
+      if (sourceType && sourceType !== CANVAS_NODE_TYPES.video && entry.configuration?.videoTask) return false;
       if (!needle) return true;
       return `${t(entry.labelKey)} ${t(entry.hintKey)}`.toLowerCase().includes(needle);
     });
-  }, [menu.allowedTypes, query, t]);
+  }, [menu.allowedTypes, query, sourceType, videoOnly, t]);
 
-  const targetNode = connection?.handleType === 'target'
-    ? useCanvasStore.getState().nodes.find((node) => node.id === connection.nodeId)
-    : undefined;
   const canPickCanvasAsset = targetNode?.type === CANVAS_NODE_TYPES.imageEdit;
   // Uploads are material sources; they fit any menu that is not "wire into a source handle".
   const canUpload = !connection || connection.handleType === 'target';
@@ -62,7 +65,7 @@ export function AddNodeMenu({ menu, materialImport, scheduleCanvasPersist, onPic
     // Capture what we need: the menu unmounts while the system dialog is open.
     const { flowPosition } = menu;
     closeMenus();
-    const files = await pickFiles({ accept: MEDIA_FILE_ACCEPT });
+    const files = await pickFiles(videoOnly ? { accept: 'video/*', multiple: false } : { accept: MEDIA_FILE_ACCEPT });
     let offset = 0;
     for (const file of files) {
       const created = await materialImport.createFromFile(file, {
@@ -112,13 +115,13 @@ export function AddNodeMenu({ menu, materialImport, scheduleCanvasPersist, onPic
         {generate.length > 0 ? (
           <>
             {connection ? null : <MenuLabel>{t('rework.canvas.addMenu.generate')}</MenuLabel>}
-            {generate.map((entry) => <CatalogItem key={entry.type} entry={entry} onPick={pick} />)}
+            {generate.map((entry) => <CatalogItem key={entry.labelKey} entry={entry} onPick={pick} />)}
           </>
         ) : null}
         {content.length > 0 ? (
           <>
             <MenuLabel>{t('rework.canvas.addMenu.content')}</MenuLabel>
-            {content.map((entry) => <CatalogItem key={entry.type} entry={entry} onPick={pick} />)}
+            {content.map((entry) => <CatalogItem key={entry.labelKey} entry={entry} onPick={pick} />)}
           </>
         ) : null}
         {entries.length === 0 && query ? <div className="ui-menu__empty">{t('rework.noMatches')}</div> : null}
@@ -129,8 +132,8 @@ export function AddNodeMenu({ menu, materialImport, scheduleCanvasPersist, onPic
             {canUpload ? (
               <MenuItem
                 icon={<Upload />}
-                label={t('rework.canvas.addMenu.upload')}
-                hint={t('rework.canvas.addMenu.uploadHint')}
+                label={t(videoOnly ? 'node.aiVideo.uploadClip' : 'rework.canvas.addMenu.upload')}
+                hint={t(videoOnly ? 'node.aiVideo.oneVideo' : 'rework.canvas.addMenu.uploadHint')}
                 onClick={() => void upload()}
               />
             ) : null}

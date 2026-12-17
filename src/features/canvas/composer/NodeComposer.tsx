@@ -31,6 +31,8 @@ interface NodeComposerProps {
   draft: PromptDraft;
   /** Explicit persisted text location for a composer editing a storyboard shot. */
   referencePromptTarget?: ReferencePromptTarget;
+  /** A pixel operation has no editable prompt, presets or insertion tokens. */
+  promptless?: boolean;
   placeholder: string;
   slashCommands?: readonly SlashCommand[];
   sourceChip?: { label: string; onClear(): void } | null;
@@ -67,6 +69,7 @@ function ActiveNodeComposer({
   draft,
   referencePromptTarget,
   placeholder,
+  promptless,
   slashCommands,
   sourceChip,
   onPasteImage,
@@ -175,11 +178,11 @@ function ActiveNodeComposer({
         onKeyDown={(event) => event.stopPropagation()}
         onWheel={(event) => event.stopPropagation()}
       >
-        <div className="node-composer__actions">
+        {!promptless && <div className="node-composer__actions">
           <button type="button" onClick={() => setPickerGroup('preset')}><Bookmark />{t('ui.canvas.promptPresets')}</button>
           {supportsImageFunctions && <button type="button" onClick={() => setPickerGroup('image')}><ImagePlus />{t('ui.canvas.imageFunctions')}{images.length > 0 && <span className="text-text-subtle">{images.length}</span>}</button>}
           <button type="button" className="ml-auto" aria-label={t('rework.canvas.composer.functions')} onClick={() => setSlashRequest(value => value + 1)}><Slash /><span>{t('ui.canvas.slashHint')}</span></button>
-        </div>
+        </div>}
         {references.all.length > 0 ? (
           <div className="node-composer__refs" aria-label={t('rework.canvas.composer.references')}>
             {references.all.map((reference) => (
@@ -188,8 +191,9 @@ function ActiveNodeComposer({
                 <button
                   type="button"
                   className="node-composer__ref"
+                  disabled={promptless}
                   onClick={() => insertReference(reference)}
-                  aria-label={t('rework.canvas.composer.insertReference', { label: reference.label })}
+                  aria-label={promptless ? reference.title : t('rework.canvas.composer.insertReference', { label: reference.label })}
                 >
                   {reference.displayUrl ? (
                     <AssetMedia source={reference.displayUrl} kind="image" className="h-full w-full object-cover" draggable={false} />
@@ -213,8 +217,8 @@ function ActiveNodeComposer({
         {restored && <button type="button" className="ui-chip mb-2 text-[11px]" onClick={() => openGenerationDraftOptionsEditor(nodeId)}>
           {t('rework.generationHistory.restoredOptions')}{restored.tool ? ` · ${restored.tool.id}` : ''}
         </button>}
-        {legacyOption && <button type="button" className="ui-chip self-start text-xs" onClick={() => applyOption(legacyOption)}>{legacyOption.label} · {t('ui.canvas.loadLegacyPrompt')}</button>}
-        <PromptEditor
+        {!promptless && legacyOption && <button type="button" className="ui-chip self-start text-xs" onClick={() => applyOption(legacyOption)}>{legacyOption.label} · {t('ui.canvas.loadLegacyPrompt')}</button>}
+        {promptless ? <p className="px-1 py-2 text-xs text-text-muted">{placeholder}</p> : <PromptEditor
           draft={draft}
           references={references.all}
           pickable={references.pickable}
@@ -226,7 +230,7 @@ function ActiveNodeComposer({
           onSubmit={() => void generate()}
           onPasteImage={onPasteImage}
           resolvePastedImage={resolvePastedImage}
-        />
+        />}
         {pickerGroup && <ComposerPromptPicker key={`${draft.key}:${pickerGroup}`} options={promptOptions} initialGroup={pickerGroup} initialSearch={pickerSearch} images={images}
           onApply={applyOption} onEditImage={editReference} onClose={() => { setPickerGroup(null); setPickerSearch(''); }} />}
         <UiModal isOpen={pendingRemoval !== null} title={t('ui.canvas.removeSharedReferenceTitle')}

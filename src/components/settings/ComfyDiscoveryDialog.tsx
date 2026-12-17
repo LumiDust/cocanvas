@@ -142,6 +142,7 @@ export function ComfyDiscoveryDialog({ provider, onClose, onImported }: {
               ...referenceCounts(row.workflow.config), loras: row.workflow.config.bindings?.loras?.length ?? 0,
             })}</p>}
             {!!row.minImages && <p className="ml-7 text-text-muted">{t('ui.comfy.scanImageReq', { count: row.minImages })}</p>}
+            {row.continuationCopy && <p className="ml-7 text-primary">{t('ui.comfy.scanContinuationCopy')}</p>}
             {row.preview && <p className="ml-7 text-primary">{t('ui.comfy.scanPreview')}</p>}
             {row.shared && <p className="ml-7 text-text-subtle">{t('ui.comfy.scanShared')}</p>}
             {row.appended && <p className="ml-7 text-text-subtle">{t('ui.comfy.scanAppend')}</p>}

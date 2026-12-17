@@ -21,6 +21,7 @@ import type {
   StoryboardExportOptions,
   TagColor,
   TagGroupShape,
+  VideoTask,
 } from './canvasNodes';
 
 export const CANVAS_COMMAND_VERSION = 1 as const;
@@ -81,6 +82,7 @@ export interface CanvasCommandBase<TType extends CanvasCommandType, TInput> {
 }
 
 export interface CanvasNodeCreateConfiguration {
+  videoTask?: VideoTask;
   displayName?: string;
   /** Durable source for image/upload nodes; never a temporary blob URL. */
   imageUrl?: string;

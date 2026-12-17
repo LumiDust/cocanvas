@@ -1,4 +1,5 @@
 import { readSavedGraph, ScanProblem, verifyGraph } from './comfySavedGraph';
+import { adaptClipStreamContinuation, videoContinuation } from '../adapters/comfyui/videoContinuation';
 import { stockVideoUpscale } from '../adapters/comfyui/stockVideoUpscale';
 import { asRecord } from '../adapters/comfyui/workflow';
 import { detectLoraSlots, inferWorkflowMediaType, listBindingCandidates, type BindingCandidate } from './comfyWorkflowGraph';
@@ -77,7 +78,7 @@ function classify(raw: unknown, path: string) {
 export type Candidate = {
   path: string; reason: string; detail?: string;
   restore?: Candidate; minImages?: number;
-  preview?: boolean; category?: string; skippedVideo?: boolean;
+  continuationCopy?: boolean; preview?: boolean; category?: string; skippedVideo?: boolean;
   videos?: VideoInput[]; chooseVideo?: (id: string, file: string) => Candidate;
   shared?: boolean; appended?: boolean; prompts?: BindingCandidate[];
   workflow?: ComfyUIWorkflowDefinition;
@@ -86,7 +87,9 @@ export type Candidate = {
 export function inspectSavedWorkflow(path: string, raw: unknown, info: Record<string, unknown>, keepVideoSelection = false): Candidate {
   const category = classify(raw, path);
   try {
-    const graph = readSavedGraph(raw, info);
+    const source = readSavedGraph(raw, info);
+    const copy = adaptClipStreamContinuation(source);
+    const graph = copy ?? source;
     const outputNodeIds = suggestComfyUIOutputNodes(graph);
     if (!outputNodeIds.length) throw new ScanProblem('scanOutput');
     // A newly discovered video workflow describes inputs, not a particular server clip.
@@ -96,7 +99,7 @@ export function inspectSavedWorkflow(path: string, raw: unknown, info: Record<st
         if (node.class_type === 'LoadVideo' && inputs && typeof inputs.file === 'string') inputs.file = '';
       }
     }
-    const video = videoOptions(graph, info, path);
+    const video = videoContinuation(graph) ? {} : videoOptions(graph, info, path);
     const root = asRecord(raw);
     const preview = outputNodeIds.some(id => {
       const old = Array.isArray(root?.nodes) ? root.nodes.find(n => String(n.id) === id)?.type : asRecord(root?.[id])?.class_type;
@@ -181,7 +184,7 @@ export function inspectSavedWorkflow(path: string, raw: unknown, info: Record<st
       config: { workflow: graph, outputNodeIds, sourcePath: path, referenceLimits: limits, bindings: { ...bindings,
         ...(loras.length ? { loras } : {}), ...(maxImages > bindings.images.length ? { maxImages } : {}) } },
     });
-    return { path, category: category ?? (mediaType === 'video' ? 'scanVideoGen' : 'scanImageGen'), preview, minImages: referencePlan(workflow.config).images.min, ...video, shared, appended, reason: prompts.length ? 'scanPick' : 'scanReady', workflow, prompts };
+    return { path, continuationCopy: Boolean(copy), category: category ?? (mediaType === 'video' ? 'scanVideoGen' : 'scanImageGen'), preview, minImages: referencePlan(workflow.config).images.min, ...video, shared, appended, reason: prompts.length ? 'scanPick' : 'scanReady', workflow, prompts };
   } catch (error) {
     if (error instanceof ScanProblem && error.reason === 'scanOutput' && category)
       return { path, category, reason: category === 'scanCompare' ? 'scanCompareOnly' : 'scanToolOutput' };

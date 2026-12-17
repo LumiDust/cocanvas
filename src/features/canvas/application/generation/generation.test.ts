@@ -187,6 +187,34 @@ describe('render-independent canvas generation', () => {
     expect(useCanvasStore.getState().nodes).toHaveLength(1);
   });
 
+  it.each(['upscale', 'continuation'] as const)('routes the %s variant only to a compatible workflow, preserving a video result', async (videoTask) => {
+    const modelConfig = { entryId: 'custom:test:video', resolution: 'workflow', duration: 'workflow', aspectRatio: 'auto' };
+    const id = source(CANVAS_NODE_TYPES.aiVideo, { videoTask, modelConfig });
+    const clip = source(CANVAS_NODE_TYPES.video, { videoUrl: '/source.mp4', aspectRatio: '9:16' });
+    useCanvasStore.getState().addEdge(clip, id);
+    // The same provider ID now refers to a generic generation model: never silently use it.
+    expect(await submitNodeGeneration(id)).toMatchObject({ ok: false, reason: 'missing-model' });
+    const prompt = videoTask === 'continuation' ? 'Move forward.' : '';
+    mocks.videoCatalog.mockReturnValue([{
+      id: modelConfig.entryId, providerId: 'test', modelId: 'video', usable: true,
+      stockVideoUpscale: videoTask === 'upscale', videoContinuation: videoTask === 'continuation',
+      inputSchema: { images: { enabled: false, min: 0, max: 0 }, video: { enabled: true, min: 1, max: 1 }, audio: { enabled: false, min: 0, max: 0 } },
+    }]);
+    useCanvasStore.getState().updateNodeData(id, { prompt: prompt ? '' : 'Ignore this?' });
+    expect(await submitNodeGeneration(id)).toMatchObject({ ok: false, reason: prompt ? 'empty-prompt' : 'invalid-input' });
+    expect(mocks.video).not.toHaveBeenCalled();
+    useCanvasStore.getState().updateNodeData(id, { prompt });
+    expect(await submitNodeGeneration(id)).toMatchObject({ ok: true });
+    expect(mocks.video.mock.calls[0][0]).toMatchObject({ prompt, model: modelConfig.entryId,
+      referenceImages: [], referenceVideos: ['/source.mp4'], referenceAudios: [] });
+    expect(useCanvasStore.getState().nodes.find(n => n.id !== clip && n.type === CANVAS_NODE_TYPES.video))
+      .toMatchObject({ data: { generationJobId: 'video-job', sourceReferenceCount: 1, sourcePrompt: prompt } });
+    const extra = source(CANVAS_NODE_TYPES.video, { videoUrl: '/unexpected.mp4' });
+    useCanvasStore.setState(state => ({ edges: state.edges.concat({ id: 'stale-edge', source: extra, target: id }) }));
+    expect(await submitNodeGeneration(id)).toMatchObject({ ok: false, reason: 'invalid-input' });
+    expect(mocks.video).toHaveBeenCalledTimes(1);
+  });
+
   it('uses a single connected source clip and no invented prompt for the fixed ComfyUI upscale entry', async () => {
     const model = { entryId: 'custom:test:video', resolution: 'workflow', duration: 'workflow', aspectRatio: 'auto' };
     mocks.videoCatalog.mockReturnValue([{

@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import type { NodeProps } from '@xyflow/react';
-import { Bug, Video } from 'lucide-react';
+import { Bug, Film, ScanLine, Video } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { CANVAS_NODE_TYPES, type AiVideoNodeData } from '@/features/canvas/domain/canvasNodes';
@@ -9,7 +9,8 @@ import {
   parseDreaminaTransitionSegments,
   resizeDreaminaTransitionSegments,
 } from '@/features/canvas/application/dreaminaCapabilities';
-import { resolveVideoModelConfig, useVideoModelCatalog } from '@/features/canvas/application/videoModelCatalog';
+import { resolveVideoTaskConfig, videoTaskCatalog } from '@/features/canvas/application/videoTasks';
+import { useVideoModelCatalog } from '@/features/canvas/application/videoModelCatalog';
 import { resolveClipboardImageFile } from '@/features/canvas/clipboard/usePasteBridge';
 import { CameraChip } from '@/features/canvas/composer/ImageParams';
 import { NodeComposer } from '@/features/canvas/composer/NodeComposer';
@@ -38,23 +39,33 @@ export const AiVideoNode = memo(({ id, data, selected = false, width, height }: 
   const { t } = useTranslation();
   const updateNodeData = useCanvasStore((state) => state.updateNodeData);
   const showPayloadPreview = useSettingsStore((state) => state.showNodePayloadPreview);
-  const catalog = useVideoModelCatalog();
+  const task = data.videoTask;
+  const upscale = task === 'upscale';
+  const models = useVideoModelCatalog();
+  const catalog = useMemo(() => videoTaskCatalog(models, task, data.modelConfig?.entryId), [models, task, data.modelConfig?.entryId]);
   const draft = usePromptDraft(id, 'prompt', data.prompt ?? '');
   const references = useNodeReferences(id);
   const [cameraOpen, setCameraOpen] = useState(false);
   const [payloadOpen, setPayloadOpen] = useState(false);
 
-  const modelConfig = useMemo(() => resolveVideoModelConfig(catalog, data.modelConfig), [catalog, data.modelConfig]);
+  const modelConfig = useMemo(() => resolveVideoTaskConfig(catalog, task, data.modelConfig), [catalog, task, data.modelConfig]);
   const entry = catalog.find((candidate) => candidate.id === modelConfig?.entryId);
   const schema = entry?.inputSchema;
+  const title = task ? t(upscale ? 'rework.canvas.nodes.upscale' : 'rework.canvas.nodes.continuation') : undefined;
+  const clip = references.all.length === 1 && references.all[0]?.kind === 'video' ? references.all[0] : undefined;
+  const hint = t(upscale ? 'node.aiVideo.upscaleTaskHint' : 'node.aiVideo.continuationTaskHint');
+  const blocked = !task ? undefined : !entry
+    ? t(upscale ? 'node.aiVideo.missingUpscale' : 'node.aiVideo.missingContinuation')
+    : !clip ? t('node.aiVideo.oneVideo') : undefined;
 
   const acceptsReference = useCallback((reference: ComposerReference) => {
+    if (task) return reference.kind === 'video';
     if (!schema) return true;
     if (reference.kind === 'image') return schema.images.enabled;
     if (reference.kind === 'video') return schema.video.enabled;
     if (reference.kind === 'audio') return schema.audio.enabled;
     return true;
-  }, [schema]);
+  }, [schema, task]);
   const imageCount = schema?.images.enabled
     ? Math.min(schema.images.max, references.all.filter((reference) => reference.kind === 'image' && reference.imageUrl).length)
     : 0;
@@ -76,10 +87,10 @@ export const AiVideoNode = memo(({ id, data, selected = false, width, height }: 
       <NodeFrame
         type={CANVAS_NODE_TYPES.aiVideo}
         selected={selected}
-        icon={<Video />}
-        title={resolveNodeDisplayName(CANVAS_NODE_TYPES.aiVideo, data)}
+        icon={upscale ? <ScanLine /> : task ? <Film /> : <Video />}
+        title={title && !data.displayName?.trim() ? title : resolveNodeDisplayName(CANVAS_NODE_TYPES.aiVideo, data)}
         onRename={(displayName) => updateNodeData(id, { displayName })}
-        meta={modelConfig ? describeVideoDuration(entry, data.channelModeId, modelConfig.duration, t('node.aiVideo.workflow')) : undefined}
+        meta={task ? entry?.providerLabel : modelConfig ? describeVideoDuration(entry, data.channelModeId, modelConfig.duration, t('node.aiVideo.workflow')) : undefined}
         actions={showPayloadPreview ? (
           <button
             type="button"
@@ -100,8 +111,8 @@ export const AiVideoNode = memo(({ id, data, selected = false, width, height }: 
       >
         <GeneratorFace
           kind="video"
-          badge={modelConfig?.aspectRatio}
-          caption={draft.value}
+          badge={task ? title : modelConfig?.aspectRatio}
+          caption={task ? blocked || (upscale ? clip?.title : draft.value.trim()) || hint : draft.value}
           generating={data.isGenerating === true}
         />
       </NodeFrame>
@@ -109,10 +120,13 @@ export const AiVideoNode = memo(({ id, data, selected = false, width, height }: 
         nodeId={id}
         open={selected}
         draft={draft}
-        placeholder={t(entry?.stockVideoUpscale ? 'node.aiVideo.stockUpscaleClip' : 'node.aiVideo.promptPlaceholder')}
-        slashCommands={[{ id: 'camera', label: t('cameraControl.title'), focusEditor: false, run: () => setCameraOpen(true) }]}
+        placeholder={task ? blocked || hint : t(entry?.stockVideoUpscale ? 'node.aiVideo.stockUpscaleClip' : 'node.aiVideo.promptPlaceholder')}
+        promptless={upscale}
+        blockedReason={blocked}
+        generateLabel={title}
+        slashCommands={task ? [] : [{ id: 'camera', label: t('cameraControl.title'), focusEditor: false, run: () => setCameraOpen(true) }]}
         acceptsReference={acceptsReference}
-        onPasteImage={schema?.images.enabled === false ? undefined : (file) => pasteImageAsReference(id, file)}
+        onPasteImage={task || schema?.images.enabled === false ? undefined : (file) => pasteImageAsReference(id, file)}
         resolvePastedImage={(event) => resolveClipboardImageFile(event.nativeEvent)}
         params={(
           <>
@@ -120,6 +134,7 @@ export const AiVideoNode = memo(({ id, data, selected = false, width, height }: 
               catalog={catalog}
               value={modelConfig}
               imageCount={imageCount}
+              workflowOnly={Boolean(task)}
               // A different model has different modes and slots: never carry them over.
               onChange={(next) => updateNodeData(id, next.entryId === modelConfig?.entryId
                 ? { modelConfig: next }
@@ -134,8 +149,8 @@ export const AiVideoNode = memo(({ id, data, selected = false, width, height }: 
                 }),
               }}
             />
-            <CameraChip active={data.cameraControl?.enabled === true} onClick={() => setCameraOpen(true)} />
-            <NodeLoraPicker nodeId={id} modelId={modelConfig?.entryId} config={modelConfig as unknown as Record<string, unknown> | undefined} />
+            {!task && <CameraChip active={data.cameraControl?.enabled === true} onClick={() => setCameraOpen(true)} />}
+            {!upscale && <NodeLoraPicker nodeId={id} modelId={modelConfig?.entryId} config={modelConfig as unknown as Record<string, unknown> | undefined} />}
           </>
         )}
       />

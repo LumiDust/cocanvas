@@ -121,7 +121,7 @@ export async function submitNodeGeneration(nodeId: string, options: GenerationRe
         isGenerating: true, generationStartedAt: startedAt, generationDurationMs: 15 * 60 * 1000,
         displayName: resolveDefaultGeneratedVideoDisplayName(sequence, payload.prompt), generatedNamingMode: 'default', generatedSequence: sequence, generatedDateStamp: date,
         generatedFileName: `${resolveDefaultGeneratedVideoFileStem(sequence, date)}.mp4`, aspectRatio: assembled.outputAspectRatio,
-        durationSeconds: Number(config.duration) || null, sourcePrompt: payload.prompt, sourceReferenceCount: assembled.latestIncomingImages.length,
+        durationSeconds: Number(config.duration) || null, sourcePrompt: payload.prompt, sourceReferenceCount: assembled.latestIncomingImages.length + assembled.latestIncomingVideos.length + assembled.latestIncomingAudios.length,
       });
       resultNodeIds.push(resultId);
       mutations.addEdge(nodeId, resultId, { provenance: 'generationResult' });

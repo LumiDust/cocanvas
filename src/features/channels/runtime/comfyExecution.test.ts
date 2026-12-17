@@ -1,5 +1,5 @@
 import { useComfyProgress } from './comfyLiveProgress';
-import stockUpscaleApi from '../adapters/comfyui/__fixtures__/stock-video-upscale-api.json';
+import stockUpscaleApi from '../adapters/comfyui/templates/stock-video-upscale-api.json';
 import { createComfyUIAdapter, type ComfyUIDependencies } from '../adapters/comfyui/adapter';
 import { comfyRequestRefs } from './comfyExecution';
 import { inspectSavedWorkflow } from '../application/comfyDiscovery';

@@ -274,7 +274,11 @@ export interface ImageEditNodeData extends NodeImageData {
   selectedPromptPresetId?: string | null;
 }
 
+/** Existing projects omit videoTask and retain the original general-purpose generator. */
+export type VideoTask = 'continuation' | 'upscale';
+
 export interface AiVideoNodeData extends NodeDisplayData {
+  videoTask?: VideoTask;
   prompt: string;
   channelModeId?: string;
   referenceSlots?: Record<string, string[]>;

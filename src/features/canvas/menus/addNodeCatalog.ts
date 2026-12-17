@@ -1,6 +1,8 @@
 import type { ComponentType } from 'react';
 import {
   AudioLines,
+  Film,
+  ScanLine,
   Braces,
   Clapperboard,
   Globe2,
@@ -26,10 +28,17 @@ export interface AddNodeEntry {
   configuration?: CanvasNodeCreateConfiguration;
 }
 
+/** Shared by the add menu, command palette, video context menu and creation rail. */
+export const VIDEO_TASK_NODES: AddNodeEntry[] = [
+  { type: CANVAS_NODE_TYPES.aiVideo, group: 'generate', labelKey: 'rework.canvas.nodes.continuation', hintKey: 'rework.canvas.nodes.continuationHint', icon: Film, configuration: { videoTask: 'continuation' } },
+  { type: CANVAS_NODE_TYPES.aiVideo, group: 'generate', labelKey: 'rework.canvas.nodes.upscale', hintKey: 'rework.canvas.nodes.upscaleHint', icon: ScanLine, configuration: { videoTask: 'upscale' } },
+];
+
 /** Curated, ordered by how often creators reach for them. Connection drops filter by type. */
 export const ADD_NODE_CATALOG: AddNodeEntry[] = [
   { type: CANVAS_NODE_TYPES.imageEdit, group: 'generate', labelKey: 'rework.canvas.nodes.image', hintKey: 'rework.canvas.nodes.imageHint', icon: ImagePlus },
   { type: CANVAS_NODE_TYPES.aiVideo, group: 'generate', labelKey: 'rework.canvas.nodes.video', hintKey: 'rework.canvas.nodes.videoHint', icon: Video },
+  ...VIDEO_TASK_NODES,
   { type: CANVAS_NODE_TYPES.aiText, group: 'generate', labelKey: 'rework.canvas.nodes.text', hintKey: 'rework.canvas.nodes.textHint', icon: Sparkles },
   { type: CANVAS_NODE_TYPES.aiAudio, group: 'generate', labelKey: 'rework.canvas.nodes.audio', hintKey: 'rework.canvas.nodes.audioHint', icon: AudioLines },
   { type: CANVAS_NODE_TYPES.storyboardGen, group: 'generate', labelKey: 'rework.canvas.nodes.storyboard', hintKey: 'rework.canvas.nodes.storyboardHint', icon: LayoutGrid },

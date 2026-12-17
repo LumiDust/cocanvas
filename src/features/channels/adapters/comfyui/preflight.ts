@@ -25,7 +25,7 @@ export function preflightComfyUIWorkflow(objectInfo: unknown, workflowInput: unk
     for (const [input, value] of Object.entries(asRecord(node.inputs) ?? {})) {
       if (typeof value !== 'string' || !/(?:ckpt|checkpoint|model|lora|vae|clip|unet|control_net|diffusion|file).*name|^(?:checkpoint|model|lora|vae|clip|unet|control_net)$/i.test(input)) continue;
       const field = fields[input];
-      const options = Array.isArray(field) ? field[0] : null;
+      const options = Array.isArray(field) ? field[0] === 'COMBO' ? asRecord(field[1])?.options : field[0] : null;
       if (!Array.isArray(options) || !options.every((option) => typeof option === 'string')) continue;
       if (!options.includes(value)) result.missingModelFiles.push({ nodeId, classType, input, filename: value, available: options });
     }
