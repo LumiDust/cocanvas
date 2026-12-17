@@ -3513,7 +3513,7 @@
       },
       "plotDeduction": {
         "title": "剧情推演四宫格",
-        "desc": "连续故事情节的2x2格发展"
+        "desc": "本地 Qwen 2.1 标准工作流会分别生成四帧，再拼成一张 2×2 分镜。数量按整张计。"
       },
       "continuousStoryboard": {
         "title": "25宫格连贯分镜",

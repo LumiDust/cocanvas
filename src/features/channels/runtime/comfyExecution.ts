@@ -171,6 +171,11 @@ export function comfyChannelJobFromRequest(cfg: CustomProviderConfig, model: str
     Object.assign(bindings, { [name]: binding });
     if (name !== 'prompt') params[name] = nodeInputs(workflow, binding.nodeId)[binding.input] as JsonValue;
   }
+  // Pick once per image job, before the snapshot is persisted. A user-entered
+  // zero is a real seed, unlike the stock workflow's zero placeholder.
+  if (config.mediaType !== 'video' && params.seed === 0 && request.extra_params?.seed == null) {
+    params.seed = crypto.getRandomValues(new Uint32Array(1))[0];
+  }
   legacyBindings.images.forEach((binding, index) => { bindings[`image${index + 1}`] = binding; });
   if (config.outputNodeIds[0]) bindings.output = { nodeId: config.outputNodeIds[0], input: '$output' };
 
