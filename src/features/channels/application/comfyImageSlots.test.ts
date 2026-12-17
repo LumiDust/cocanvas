@@ -1,6 +1,6 @@
 import { prepareComfyUIWorkflow } from '@/features/canvas/infrastructure/comfyuiGateway';
 import { describe, expect, it } from 'vitest';
-import { referenceLimits, referencePlan, expandImageSlots, imageSlotCapacity, pruneImageSlots } from './comfyImageSlots';
+import { imageReferenceIssue, referenceLimits, referencePlan, expandImageSlots, imageSlotCapacity, pruneImageSlots } from './comfyImageSlots';
 
 const objectInfo = { TextEncodeQwenImage21: { input: { required: {
   clip: ['CLIP'], images: ['COMFY_AUTOGROW_V3', { names: ['image_1', 'image_2', 'image_3', 'image_4'] }],
@@ -15,6 +15,21 @@ const workflow = {
 const realShape = { TextEncodeQwenImage21: { input: { required: {
   images: ['COMFY_AUTOGROW_V3', { tooltip: 'x', template: { input: {}, names: ['image_1', 'image_2', 'image_3'], min: 1 } }],
 } } } };
+
+it('checks the same image limits for explicit bindings, custom loaders and dynamic workflows', () => {
+  const graph = { '8': { class_type: 'CustomLoadImage', inputs: { image: '' } } };
+  const one = referencePlan({ workflow: graph }).images;
+  expect(one).toEqual({ min: 1, max: 1 });
+  expect(imageReferenceIssue(one, 0)).toBe('ui.comfy.imagesMissing');
+  expect(imageReferenceIssue(one, 1)).toBeUndefined();
+  expect(imageReferenceIssue(one, 2)).toBe('ui.comfy.imagesExceeded');
+  expect(imageReferenceIssue(undefined, 3)).toBeUndefined();
+  const dynamic = referencePlan({ workflow, referenceLimits: referenceLimits(realShape, workflow) }).images;
+  expect(imageReferenceIssue(dynamic, 3)).toBeUndefined();
+  expect(imageReferenceIssue(dynamic, 4)).toBe('ui.comfy.imagesExceeded');
+  const manual = referencePlan({ workflow: graph, bindings: { images: [{ nodeId: '8', input: 'image' }] } });
+  expect(manual.images).toEqual(one);
+});
 
 describe('imageSlotCapacity', () => {
   it('reads names from the template block of the real object_info shape', () => {

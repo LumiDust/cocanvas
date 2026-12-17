@@ -1,4 +1,5 @@
 import { useMemo, useState, type ReactNode } from 'react';
+import { imageReferenceIssue, type ReferenceLimits } from '@/features/channels/application/comfyImageSlots';
 import { Position } from '@xyflow/react';
 import { ArrowUp, AtSign, Bookmark, FileText, ImagePlus, Music, Slash, Video, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -47,6 +48,7 @@ interface NodeComposerProps {
   generateLabel?: string;
   /** Disable generation with a reason (no model, missing input…). */
   blockedReason?: string | null;
+  imageRange?: ReferenceLimits['images'];
   /** References the current model can take; others stay connected but aren't offered. */
   acceptsReference?: (reference: ComposerReference) => boolean;
 }
@@ -79,6 +81,7 @@ function ActiveNodeComposer({
   requestOptions,
   generateLabel,
   blockedReason,
+  imageRange,
   acceptsReference,
 }: NodeComposerProps) {
   const { t } = useTranslation();
@@ -99,6 +102,8 @@ function ActiveNodeComposer({
   const supportsImageFunctions = node?.type === CANVAS_NODE_TYPES.imageEdit;
   const promptOptions = useSourceCommands(supportsImageFunctions);
   const images = references.all.filter(reference => reference.kind === 'image' && reference.imageUrl);
+  const imageIssue = imageReferenceIssue(imageRange, images.length);
+  const imageWarning = imageIssue && t(imageIssue, { ...imageRange, count: images.length });
   const applyOption = (option: ComposerPromptOption, replace = false, reference?: ComposerReference) => {
     const text = reference ? `${t('ui.canvas.referencePromptTarget', { token: reference.token })}\n\n${option.prompt}` : option.prompt;
     applyComposerPrompt(draft, text, replace);
@@ -122,6 +127,7 @@ function ActiveNodeComposer({
   ];
 
   const generate = async () => {
+    if (imageIssue) return;
     if (submitting || blockedReason) {
       if (blockedReason) setNotice(blockedReason);
       return;
@@ -237,7 +243,7 @@ function ActiveNodeComposer({
           description={t('ui.canvas.removeSharedReferenceHint', { count: pendingRemoval?.count ?? 0 })} onClose={() => setPendingRemoval(null)}
           footer={<><UiButton variant="secondary" onClick={() => setPendingRemoval(null)}>{t('common.cancel')}</UiButton>
             <UiButton variant="destructive" onClick={() => { if (pendingRemoval) removeReference(pendingRemoval.reference, pendingRemoval.signature); }}>{t('ui.canvas.disconnectReferences')}</UiButton></>}>{null}</UiModal>
-        {notice ? <p className="node-composer__notice" role="status">{notice}</p> : null}
+        {(imageWarning || notice) && <p className="node-composer__notice" role="status">{imageWarning || notice}</p>}
         <div className="node-composer__bar">
           <div className="node-composer__params">{params}</div>
           {trailingActions && <div className="node-composer__trailing-actions">{trailingActions}</div>}
@@ -247,7 +253,7 @@ function ActiveNodeComposer({
               className="node-composer__send"
               aria-label={generateLabel ?? t('canvas.generate')}
               data-busy={submitting || undefined}
-              disabled={submitting}
+              disabled={submitting || !!imageIssue}
               onClick={() => void generate()}
             >
               {submitting ? <span className="ui-spinner" /> : <ArrowUp strokeWidth={2.4} />}

@@ -114,6 +114,7 @@ function ImageEditComposer({ id, data, selected, draft, catalog, modelConfig, fa
       <NodeComposer
         nodeId={id}
         open={selected}
+        imageRange={catalog.find(entry => entry.id === modelConfig?.entryId)?.comfyImageRange}
         draft={draft}
         placeholder={t('node.imageEdit.promptPlaceholder')}
         slashCommands={[{ id: 'camera', label: t('cameraControl.title'), focusEditor: false, run: () => onCamera() }]}

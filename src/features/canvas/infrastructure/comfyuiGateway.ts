@@ -5,7 +5,7 @@ import type { VideoInputSchema } from '@/features/canvas/application/videoInputS
 import type { CustomProviderConfig } from '@/stores/customProvidersStore';
 import { asRecord, cloneWorkflow, historyError, nodeInputs, nonemptyString, outputFile, safeKey, setInput, uploadedImageName, videoSlots, videoFormat, type ComfyOutputFile } from '@/features/channels/adapters/comfyui/workflow';
 import { resolveComfyUIWorkflow } from '@/features/channels/application/comfyWorkflows';
-import { referencePlan, type ReferenceLimits } from '@/features/channels/application/comfyImageSlots';
+import { referencePlan, suggestImageBindings, type ReferenceLimits } from '@/features/channels/application/comfyImageSlots';
 import { videoContinuation } from '@/features/channels/adapters/comfyui/videoContinuation';
 import { stockVideoUpscale } from '@/features/channels/adapters/comfyui/stockVideoUpscale';
 
@@ -203,7 +203,6 @@ function findInput(
 }
 
 const LOCAL_H3_NODE = /^MiniMaxH3(?:ImageToVideo|ReferenceToVideo)$/;
-const LOAD_IMAGE_NODE = /LoadImage/i;
 const DURATION_INPUTS = ['length', 'num_frames', 'frame_count', 'video_length', 'total_frames', 'frames', 'duration', 'seconds'];
 const LOCAL_H3_GEOMETRY_NODE = /^(?:MiniMaxH3(?:ImageToVideo|ReferenceToVideo)|EmptyMiniMaxH3LatentAV)$/;
 const H3_SIZES: Record<string, [number, number]> = {
@@ -257,10 +256,6 @@ function findMarkedInput(workflow: Record<string, JsonRecord>, parameter: string
 
 export function suggestComfyUIBindings(workflowInput: unknown): ComfyUIBindings {
   const workflow = cloneWorkflow(workflowInput);
-  const imageNodes = Object.entries(workflow).filter(([, node]) =>
-    LOAD_IMAGE_NODE.test(nonemptyString(node.class_type))
-    && Object.prototype.hasOwnProperty.call(asRecord(node.inputs) ?? {}, 'image')
-  );
   return {
     prompt: videoContinuation(workflow)?.prompt ?? findInput(workflow, LOCAL_H3_NODE, 'prompt') ?? findInput(workflow, /^TextEncodeQwenImage21$/i, 'prompt')
       ?? findInput(workflow, /^CLIPTextEncode$/i, 'text'),
@@ -272,7 +267,7 @@ export function suggestComfyUIBindings(workflowInput: unknown): ComfyUIBindings 
       ?? findInput(workflow, LOCAL_H3_GEOMETRY_NODE, 'length')
       ?? findInputAmong(workflow, LOCAL_H3_GEOMETRY_NODE, DURATION_INPUTS)
       ?? findInputAmong(workflow, /MiniMax|H3/i, DURATION_INPUTS),
-    images: imageNodes.map(([nodeId]) => ({ nodeId, input: 'image' })),
+    images: suggestImageBindings(workflow),
   };
 }
 
