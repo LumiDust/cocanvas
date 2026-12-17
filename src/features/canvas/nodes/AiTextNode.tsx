@@ -12,6 +12,9 @@ import { ModelPickerChip } from '@/features/canvas/composer/ModelPicker';
 import { PayloadPreviewDialog } from '@/features/canvas/composer/PayloadPreviewDialog';
 import { useNodeReferences } from '@/features/canvas/composer/useNodeReferences';
 import { usePromptDraft } from '@/features/canvas/composer/usePromptDraft';
+import { AiTextSkillPicker } from '@/features/canvas/composer/AiTextSkillPicker';
+import { useAgentSkillStore } from '@/features/canvas/agent/application/userSkills';
+import { composeTextSkillInput } from '@/features/canvas/application/aiText/promptSkill';
 import { GeneratorFace } from '@/features/canvas/ui/GeneratorFace';
 import { NodeFrame, resolveNodeBox, type NodeFrameStatus } from '@/features/canvas/ui/NodeFrame';
 import { useCanvasStore } from '@/stores/canvasStore';
@@ -37,6 +40,17 @@ export const AiTextNode = memo(({ id, data, selected = false, width, height }: A
   const [payloadOpen, setPayloadOpen] = useState(false);
   const [legacyNotice, setLegacyNotice] = useState(false);
 
+  const skills = useAgentSkillStore(state => state.skills);
+  const initialized = useAgentSkillStore(state => state.initialized);
+  const [skillLoadFailed, setSkillLoadFailed] = useState(false);
+  useEffect(() => {
+    if (initialized || (!selected && !data.promptSkillIds?.length)) return;
+    void useAgentSkillStore.getState().initialize().catch(() => setSkillLoadFailed(true));
+  }, [selected, initialized, data.promptSkillIds]);
+  const effective = useMemo(() => composeTextSkillInput(draft.value, data.promptSkillIds, skills),
+    [draft.value, data.promptSkillIds, skills]);
+  const skillUnavailable = !effective && (initialized || skillLoadFailed);
+
   const entry = catalog.find((candidate) => candidate.id === data.model)
     ?? catalog.find((candidate) => candidate.providerId === data.providerId && candidate.usable)
     ?? catalog.find((candidate) => candidate.usable)
@@ -45,17 +59,16 @@ export const AiTextNode = memo(({ id, data, selected = false, width, height }: A
   // A result is stale once its inputs, prompt or model differ from the run that produced it.
   // Recomputed only when upstream content (reference signature), prompt or model changes.
   const stale = useMemo(() => {
-    if (!data.lastRunInputHash) return false;
+    if (!data.lastRunInputHash || !effective) return false;
     const { nodes, edges } = useCanvasStore.getState();
     const hash = computeAiTextInputHash({
       providerId: entry?.providerId ?? data.providerId ?? null,
       model: entry?.id ?? data.model,
-      agentPrompt: '',
-      userPrompt: draft.value,
+      ...effective,
       parts: collectAiTextInputs(id, nodes, edges),
     });
     return hash !== data.lastRunInputHash;
-  }, [data.lastRunInputHash, data.model, data.providerId, draft.value, entry, id, references.all]);
+  }, [data.lastRunInputHash, data.model, data.providerId, effective, entry, id, references.all]);
 
   // Text agents were retired; tell the owner of an old node once, then never again.
   useEffect(() => {
@@ -78,7 +91,9 @@ export const AiTextNode = memo(({ id, data, selected = false, width, height }: A
 
   const status: NodeFrameStatus | null = data.lastError
     ? { kind: 'error', label: data.lastError }
-    : legacyNotice
+    : skillUnavailable
+      ? { kind: 'attention', label: t('rework.skills.promptSkillMissing') }
+      : legacyNotice
       ? { kind: 'attention', label: t('node.aiText.legacyAgentNotice') }
       : stale
         ? { kind: 'attention', label: t('node.aiText.staleResult') }
@@ -119,6 +134,9 @@ export const AiTextNode = memo(({ id, data, selected = false, width, height }: A
         open={selected}
         draft={draft}
         placeholder={t('node.aiText.promptPlaceholder')}
+        blockedReason={skillUnavailable ? t('rework.skills.promptSkillMissing') : null}
+        trailingActions={<AiTextSkillPicker skills={skills} value={data.promptSkillIds}
+          onChange={promptSkillIds => updateNodeData(id, { promptSkillIds })} />}
         params={(
           <ModelPickerChip
             options={catalog.map((candidate) => ({

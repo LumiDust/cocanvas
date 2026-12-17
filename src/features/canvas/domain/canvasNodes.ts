@@ -224,6 +224,7 @@ export interface JsonCardDisplayField {
 }
 
 export interface JsonCardNodeData extends NodeDisplayData {
+  isSkillPrompt?: boolean;
   rawContent: string;
   parsedJson: unknown | null;
   parseError?: string | null;
@@ -303,6 +304,7 @@ export interface AiTextNodeData extends NodeDisplayData {
   providerId?: string | null;
   model: string;
   agentId?: string | null;
+  promptSkillIds?: string[];
   isToolbarCollapsed?: boolean;
   resultNodeId?: string | null;
   lastRunInputHash?: string | null;

@@ -2,12 +2,14 @@ import { t } from 'i18next';
 import { useCanvasStore } from '@/stores/canvasStore';
 import { useSettingsStore } from '@/stores/settingsStore';
 import { getChannelCatalogProviders, resolveChannelCatalogModelId } from '@/features/channels/application/channelCatalog';
-import { CANVAS_NODE_TYPES } from '../../domain/canvasNodes';
+import { CANVAS_NODE_TYPES, type AiTextNodeData } from '../../domain/canvasNodes';
 import { buildAiTextUserPrompt, buildOpenAiChatPayload, collectAiTextInputs, computeAiTextInputHash, resolveAiTextResult } from '../aiText/helpers';
 import { buildChatModelCatalog, type ChatCatalogEntry } from '../chatModelCatalog';
 import { buildCustomChatCompletionRequestDebugPreview, streamCustomChatCompletion, submitCustomChatCompletion } from '@/features/channels/runtime/channelChat';
 import { GenerationInputError } from './types';
 import type { AiTextInputPart, AiTextOpenAiChatPayload } from '../aiText/types';
+import { composeTextSkillInput } from '../aiText/promptSkill';
+import { useAgentSkillStore } from '../../agent/application/userSkills';
 import { generationCanvasMutations } from './canvasMutations';
 
 export interface TextRequestAssembly {
@@ -16,6 +18,7 @@ export interface TextRequestAssembly {
   model: { id: string; modelId: string; label: string; supportsMultimodal: boolean } | null;
   inputHash: string;
   textPrompt: string;
+  promptSkillIds?: string[];
   inputParts: AiTextInputPart[];
   inputDiagnostics: {
     userPromptIncluded: boolean;
@@ -53,7 +56,7 @@ export async function assembleTextRequest(id: string): Promise<TextRequestAssemb
     const latestCanvas = useCanvasStore.getState();
     const node = latestCanvas.nodes.find(node => node.id === id);
     if (!node || node.type !== CANVAS_NODE_TYPES.aiText) throw new GenerationInputError('unsupported', 'Not a text generation node');
-    const data = node.data;
+    const data = node.data as AiTextNodeData;
     const settings = useSettingsStore.getState();
     const chatCatalog = buildChatModelCatalog(getChannelCatalogProviders());
     const modelId = typeof data.model === 'string' ? data.model : '';
@@ -61,22 +64,26 @@ export async function assembleTextRequest(id: string): Promise<TextRequestAssemb
     if (!entry) throw new GenerationInputError('missing-model', t('node.aiText.noChatModel'));
     if (!entry.usable) throw new GenerationInputError('missing-credentials', entry.notReadyReason ?? t('node.aiText.modelNotReady'));
     const previewParts = collectAiTextInputs(id, latestCanvas.nodes, latestCanvas.edges);
-    const effectiveUserPrompt = typeof data.prompt === 'string' ? data.prompt : '';
+    const userPrompt = typeof data.prompt === 'string' ? data.prompt : '';
+    if (data.promptSkillIds?.length) {
+      try { await useAgentSkillStore.getState().initialize(); }
+      catch { throw new GenerationInputError('invalid-input', t('rework.skills.promptSkillMissing')); }
+    }
+    const effective = composeTextSkillInput(userPrompt, data.promptSkillIds, useAgentSkillStore.getState().skills);
+    if (!effective) throw new GenerationInputError('invalid-input', t('rework.skills.promptSkillMissing'));
     const previewInputHash = computeAiTextInputHash({
       providerId: entry.providerId,
       model: entry.id,
-      agentPrompt: '',
-      userPrompt: effectiveUserPrompt,
+      ...effective,
       parts: previewParts,
     });
-    const previewComposedPrompt = buildAiTextUserPrompt(previewParts, effectiveUserPrompt);
+    const previewComposedPrompt = buildAiTextUserPrompt(previewParts, userPrompt);
     const payload = await buildOpenAiChatPayload({
       model: entry.modelId,
-      agentPrompt: '',
-      userPrompt: effectiveUserPrompt,
+      ...effective,
       parts: previewParts,
     });
-    const providerRequest = entry
+    const providerRequest = !data.promptSkillIds?.length
       ? buildCustomChatCompletionRequestDebugPreview(entry.id, payload, settings.enableAiTextStreaming && entry.supportsStreaming !== false)
       : null;
 
@@ -98,9 +105,10 @@ export async function assembleTextRequest(id: string): Promise<TextRequestAssemb
         : null,
       inputHash: previewInputHash,
       textPrompt: previewComposedPrompt,
+      ...(data.promptSkillIds?.length ? { promptSkillIds: [...data.promptSkillIds] } : {}),
       inputParts: previewParts,
       inputDiagnostics: {
-        userPromptIncluded: effectiveUserPrompt.trim().length > 0,
+        userPromptIncluded: userPrompt.trim().length > 0,
         partCount: previewParts.length,
         parts: previewParts.map((part) => ({
           kind: part.kind,
@@ -289,8 +297,8 @@ export async function executeTextRequest(id: string, payloadPreview: TextRequest
           parsedAs: resolvedResult.kind,
           parseError,
           usage: responseUsage,
-          rawStreamTail,
-          streamDiagnostics,
+          rawStreamTail: payloadPreview.promptSkillIds ? null : rawStreamTail,
+          streamDiagnostics: payloadPreview.promptSkillIds ? null : streamDiagnostics,
         },
       };
       const {
@@ -301,9 +309,10 @@ export async function executeTextRequest(id: string, payloadPreview: TextRequest
       } = payloadPreview;
       const preparedPayload = {
         ...payloadPreviewForStorage,
-        providerRequest: requestDebug,
+        ...(payloadPreview.promptSkillIds ? { payload: null, providerRequest: null } : { providerRequest: requestDebug }),
       };
       updateNodeData(resultNodeId, {
+        ...(payloadPreview.promptSkillIds ? { isSkillPrompt: true } : {}),
         rawContent: resolvedResult.rawContent || effectiveRawOutput,
         parsedJson,
         parseError,

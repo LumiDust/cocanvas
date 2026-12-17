@@ -77,7 +77,8 @@ export async function previewNodeGenerationRequest(nodeId: string, options: Gene
   }
   if (!options.tool && node.type === CANVAS_NODE_TYPES.aiText) {
     const { entry: _entry, inputDiagnostics: _diagnostics, inputParts: _parts, ...preview } = await assembleTextRequest(nodeId);
-    return preview;
+    // Preview and history must not copy the local skill library into a project or diagnostic report.
+    return preview.promptSkillIds ? { ...preview, payload: null, providerRequest: null } : preview;
   }
   if (!options.tool && node.type === CANVAS_NODE_TYPES.aiAudio) {
     return previewAudioRequest(assembleAudioRequest(nodeId));
@@ -106,7 +107,7 @@ export async function submitNodeGeneration(nodeId: string, options: GenerationRe
     if (!options.tool && source.type === CANVAS_NODE_TYPES.aiText) {
       const assembled = await assembleTextRequest(nodeId);
       const imageCount = assembled.inputParts.filter(part => part.kind === 'image').length;
-      context = { sourceType: 'aiText', providerId: assembled.entry.providerId, requestModel: assembled.entry.modelId, prompt: assembled.textPrompt, referenceImageCount: imageCount, referenceImagePlaceholders: createReferenceImagePlaceholders(imageCount), extraParams: { payloadPreview: assembled }, ...await getRuntimeDiagnostics() };
+      context = { sourceType: 'aiText', providerId: assembled.entry.providerId, requestModel: assembled.entry.modelId, prompt: assembled.textPrompt, referenceImageCount: imageCount, referenceImagePlaceholders: createReferenceImagePlaceholders(imageCount), extraParams: assembled.promptSkillIds ? { promptSkillIds: assembled.promptSkillIds } : { payloadPreview: assembled }, ...await getRuntimeDiagnostics() };
       await executeTextRequest(nodeId, assembled, resultNodeIds, options.agentTurnId);
     } else if (!options.tool && source.type === CANVAS_NODE_TYPES.aiAudio) {
       const assembled = assembleAudioRequest(nodeId);
