@@ -290,6 +290,10 @@
       "image": "Image",
       "imageHint": "Text-to-image, image-to-image, edits",
       "video": "Video",
+      "continuation": "Continue video",
+      "continuationHint": "Generate the next segment from the clip tail",
+      "upscale": "Upscale video",
+      "upscaleHint": "Enhance frames at source fps with audio",
       "videoHint": "Text-to-video, image-to-video",
       "audio": "Audio",
       "audioHint": "Voice, sound effects, music",
@@ -835,6 +839,11 @@
     "deleteConfirm": "Remove {{count}} reference(s) from the library? Canvas nodes and original files are kept."
   },
   "skills": {
+    "promptSkill": "Writing skills",
+    "promptSkillPrivacy": "Choose up to {{count}} skills. Only their instructions and inline references are sent to the current text model on generation. No skill tools run.",
+    "promptSkillClear": "Clear",
+    "promptSkillMissing": "A selected skill is unavailable. Select again or clear the selection.",
+    "promptSkillEmpty": "No canvas skills yet. Add one in Manage skills.",
     "pickerTitle": "Skills",
     "manage": "Manage skills",
     "manageTitle": "My skills",

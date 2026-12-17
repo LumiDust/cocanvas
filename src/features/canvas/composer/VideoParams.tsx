@@ -133,6 +133,7 @@ export function VideoModelControls({
   catalog,
   value,
   imageCount,
+  workflowOnly,
   onChange,
   channel,
 }: {
@@ -141,6 +142,7 @@ export function VideoModelControls({
   value: VideoModelConfigValue | undefined;
   /** Image references connected and accepted by the model. */
   imageCount: number;
+  workflowOnly?: boolean;
   onChange(next: VideoModelConfigValue): void;
   channel?: VideoChannelModeState;
 }) {
@@ -188,6 +190,8 @@ export function VideoModelControls({
   return (
     <>
       <ModelPickerChip
+        settingsCategory={workflowOnly ? 'comfyui' : undefined}
+        emptyLabel={workflowOnly ? t('node.aiVideo.configureWorkflow') : undefined}
         options={catalog.map((candidate) => ({
           id: candidate.id,
           group: candidate.providerLabel,
@@ -201,7 +205,7 @@ export function VideoModelControls({
           if (picked?.usable) onChange(pickVideoModelConfig(picked, value));
         }}
       />
-      {entry && value ? (
+      {!workflowOnly && entry && value ? (
         <button
           ref={triggerRef}
           type="button"

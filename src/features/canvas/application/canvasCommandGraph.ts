@@ -239,6 +239,11 @@ function createNodeData(command: Extract<CanvasCommand, { type: 'node.create' }>
     && (command.input.nodeType === CANVAS_NODE_TYPES.imageEdit || command.input.nodeType === CANVAS_NODE_TYPES.upload)) {
     data.imageUrl = configuration.imageUrl;
   }
+  if (configuration.videoTask && command.input.nodeType === CANVAS_NODE_TYPES.aiVideo) {
+    data.videoTask = configuration.videoTask;
+    // Override the generic factory title so the operation can supply its own localized fallback.
+    data.displayName = configuration.displayName ?? '';
+  }
   if (configuration.prompt !== undefined) {
     data.prompt = configuration.prompt;
   }

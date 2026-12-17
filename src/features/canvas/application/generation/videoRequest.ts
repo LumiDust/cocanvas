@@ -2,8 +2,9 @@ import { t } from 'i18next';
 import { useCanvasStore } from '@/stores/canvasStore';
 import { useSettingsStore } from '@/stores/settingsStore';
 import { getChannelCatalogProviders } from '@/features/channels/application/channelCatalog';
-import { isAiVideoNode } from '../../domain/canvasNodes';
-import { buildVideoModelCatalog, resolveVideoModelConfig, type VideoCatalogEntry, type VideoModelConfigValue } from '../videoModelCatalog';
+import { isAiVideoNode, isJsonCardNode } from '../../domain/canvasNodes';
+import { resolveVideoTaskConfig, videoTaskCatalog } from '../videoTasks';
+import { buildVideoModelCatalog, type VideoCatalogEntry, type VideoModelConfigValue } from '../videoModelCatalog';
 import { collectInputReferences, normalizeReferenceTokensForSubmission, buildReferenceContextPrompt } from '../graphReferenceResolver';
 import { buildCameraPrompt } from '../cameraPromptLibrary';
 import { DEFAULT_VIDEO_INPUT_SCHEMA, normalizeVideoInputSchema, getVideoReferenceOverflow, type VideoInputSchema } from '../videoInputSchema';
@@ -38,13 +39,21 @@ export function assembleVideoRequest(id: string) {
     const latestData = latestNode.data;
     const latestPromptDraft = latestData.prompt ?? '';
     const latestSettings = useSettingsStore.getState();
-    const latestCatalog = buildVideoModelCatalog(
+    const task = latestData.videoTask;
+    const latestCatalog = videoTaskCatalog(buildVideoModelCatalog(
       getChannelCatalogProviders(),
       latestSettings.dreaminaStatus
-    );
-    const latestModelConfig = resolveVideoModelConfig(latestCatalog, latestData.modelConfig);
+    ), task, latestData.modelConfig?.entryId);
+    const latestModelConfig = resolveVideoTaskConfig(latestCatalog, task, latestData.modelConfig);
     const latestEntry = resolveConfigEntry(latestCatalog, latestModelConfig);
+    if (task && !latestEntry) {
+      throw new GenerationInputError('missing-model', t(task === 'upscale' ? 'node.aiVideo.missingUpscale' : 'node.aiVideo.missingContinuation'));
+    }
     const latestReferences = collectInputReferences(id, latestCanvasState.nodes, latestCanvasState.edges);
+    if (task && (latestReferences.length !== 1 || latestReferences[0]?.kind !== 'video' || !latestReferences[0].videoUrl ||
+        latestCanvasState.edges.filter(edge => edge.target === id).length !== 1)) {
+      throw new GenerationInputError('invalid-input', t('node.aiVideo.oneVideo'));
+    }
     const basePrompt = normalizeReferenceTokensForSubmission(latestPromptDraft, latestReferences);
     let sourcePrompt = '';
     if (latestData.selectedPromptPresetId) {
@@ -74,11 +83,24 @@ export function assembleVideoRequest(id: string) {
         // Keep the user's prompt if camera prompt assembly fails.
       }
     }
-    const referenceContextPrompt = buildReferenceContextPrompt(latestReferences);
-    const prompt = referenceContextPrompt
+    // One generated writing-skill result wired into an empty video composer is the prompt,
+    // not a supporting excerpt. Keep its closing sound/dialogue sections beyond 1,200 chars.
+    const context = latestReferences.filter(ref => ref.kind !== 'image');
+    const direct = context.length === 1 && context[0].kind === 'text' && !context[0].viaTagNodeId && !context[0].groupNodeId
+      ? latestCanvasState.nodes.find(node => node.id === context[0].sourceNodeId) : undefined;
+    const completePrompt = !composedPrompt && isJsonCardNode(direct) && direct.data.isSkillPrompt === true
+      ? direct.data.rawContent.trim() : '';
+    const referenceContextPrompt = completePrompt ? '' : buildReferenceContextPrompt(latestReferences);
+    // This exact, validated pixel-only ComfyUI workflow takes one clip, not text.
+    // Do not turn the automatically assembled reference list into a fake prompt.
+    const stock = latestEntry?.stockVideoUpscale === true;
+    const prompt = stock || latestEntry?.videoContinuation ? composedPrompt.trim() : referenceContextPrompt
       ? `${referenceContextPrompt}\n\n${composedPrompt}`
-      : composedPrompt;
-    if (!prompt) {
+      : completePrompt || composedPrompt;
+    if (stock && prompt) {
+      throw new GenerationInputError('invalid-input', t('node.aiVideo.stockUpscaleNoPrompt'));
+    }
+    if (!prompt && !stock) {
       const message = t('node.aiVideo.promptRequired');
       throw new GenerationInputError('empty-prompt', message);
     }
@@ -106,6 +128,9 @@ export function assembleVideoRequest(id: string) {
         .filter((reference) => reference.kind === 'audio' && reference.audioUrl)
         .map((reference) => reference.audioUrl as string)
       : [];
+    if (stock && (latestIncomingVideos.length !== 1 || latestReferences.some((reference) => reference.kind !== 'video'))) {
+      throw new GenerationInputError('invalid-input', t('node.aiVideo.stockUpscaleClip'));
+    }
     const overflow = getVideoReferenceOverflow(latestInputSchema, {
       images: latestIncomingImages.length,
       video: latestIncomingVideos.length,
@@ -127,8 +152,12 @@ export function assembleVideoRequest(id: string) {
       const message = `当前模型至少需要 ${latestInputSchema.audio.min} 个音频引用。`;
       throw new GenerationInputError('invalid-input', message);
     }
+    const upstreamRatio = stock
+      ? latestCanvasState.nodes.find(node => node.id === latestReferences[0]?.sourceNodeId)?.data.aspectRatio
+      : undefined;
     const outputAspectRatio =
-      aspectRatioFromPixelResolution(latestModelConfig.resolution)
+      (typeof upstreamRatio === 'string' && /^\d+:\d+$/.test(upstreamRatio) ? upstreamRatio : null)
+      ?? aspectRatioFromPixelResolution(latestModelConfig.resolution)
       ?? latestModelConfig.aspectRatio
       ?? '16:9';
     const extraParams = { ...(latestModelConfig.extraParams ?? {}) };

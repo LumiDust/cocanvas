@@ -66,7 +66,7 @@ export function CanvasCommandPalette() {
     const needle = query.trim().toLowerCase();
     const commandEntries: PaletteEntry[] = [
       ...ADD_NODE_CATALOG.map((entry) => ({
-        id: `add:${entry.type}`,
+        id: `add:${entry.configuration?.videoTask ?? entry.type}`,
         label: `${t('rework.canvas.palette.addPrefix')} ${t(entry.labelKey)}`,
         hint: t(entry.hintKey),
         run: () => actions.createNode(entry.type, undefined, entry.configuration),

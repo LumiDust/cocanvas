@@ -290,6 +290,10 @@
       "image": "图片生成",
       "imageHint": "文生图、图生图与编辑",
       "video": "视频生成",
+      "continuation": "接续视频",
+      "continuationHint": "从片尾继续生成下一段",
+      "upscale": "超分视频",
+      "upscaleHint": "逐帧放大，沿用原帧率和音轨",
       "videoHint": "文生视频、图生视频",
       "audio": "音频生成",
       "audioHint": "配音、音效与音乐",
@@ -835,6 +839,11 @@
     "deleteConfirm": "从资产库移除 {{count}} 项引用？画布节点和原文件不会被删除。"
   },
   "skills": {
+    "promptSkill": "写词技能",
+    "promptSkillPrivacy": "最多选择 {{count}} 项。生成时仅将所选技能的正文和内附参考发给当前文本模型，不执行技能工具。",
+    "promptSkillClear": "清空",
+    "promptSkillMissing": "所选技能不可用，请重新选择或清空。",
+    "promptSkillEmpty": "尚无可用于画布的技能，可在「管理技能」中添加。",
     "pickerTitle": "技能",
     "manage": "管理技能",
     "manageTitle": "我的技能",

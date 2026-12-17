@@ -1,5 +1,6 @@
 import {
   CANVAS_NODE_TYPES,
+  type AiVideoNodeData,
   type CanvasNodeData,
   type CanvasNodeType,
   type ExportImageNodeResultKind,
@@ -38,6 +39,11 @@ function resolveExportResultDefault(data: Partial<CanvasNodeData>): string {
 }
 
 export function getDefaultNodeDisplayName(type: CanvasNodeType, data: Partial<CanvasNodeData>): string {
+  if (type === CANVAS_NODE_TYPES.aiVideo) {
+    const task = (data as Partial<AiVideoNodeData>).videoTask;
+    if (task === 'upscale') return '超分视频';
+    if (task === 'continuation') return '接续视频';
+  }
   if (type === CANVAS_NODE_TYPES.exportImage) {
     return resolveExportResultDefault(data);
   }

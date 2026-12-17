@@ -10,6 +10,9 @@ import {
 import { CANVAS_NODE_TYPES, type CanvasNodeType } from '@/features/canvas/domain/canvasNodes';
 import type { FlowPoint, PendingConnection } from '@/features/canvas/state/canvasUiStore';
 import { useCanvasStore } from '@/stores/canvasStore';
+import { getChannelCatalogProviders } from '@/features/channels/application/channelCatalog';
+import { buildVideoModelCatalog } from '@/features/canvas/application/videoModelCatalog';
+import { resolveVideoTaskConfig, videoTaskCatalog } from '@/features/canvas/application/videoTasks';
 
 function createNodeId(type: CanvasNodeType): string {
   const random = globalThis.crypto?.randomUUID?.()
@@ -33,6 +36,14 @@ export function createCanvasNode(input: {
 }): string | null {
   const nodeId = createNodeId(input.type);
   let configuration = input.configuration;
+  // Store the actual workflow, not its index. A later provider reorder must not redirect a job.
+  if (configuration?.videoTask && !configuration.modelId) {
+    const task = configuration.videoTask;
+    const catalog = videoTaskCatalog(buildVideoModelCatalog(getChannelCatalogProviders()), task);
+    const model = resolveVideoTaskConfig(catalog, task);
+    if (model) configuration = { ...configuration, modelId: model.entryId, resolution: model.resolution,
+      duration: model.duration, aspectRatio: model.aspectRatio, extraParams: model.extraParams };
+  }
   if (input.connection?.handleType === 'source' && input.type === CANVAS_NODE_TYPES.textAnnotation) {
     // A text node pulled out of a text source starts with that text (same undo step).
     const { nodes } = useCanvasStore.getState();

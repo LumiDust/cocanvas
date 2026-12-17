@@ -23,6 +23,7 @@ import { useChannelStore } from '@/features/channels/store/channelStore';
 import { openAIStandardProfile } from '@/features/channels/presets/openai';
 import type * as ChannelExecution from '@/features/channels/runtime/channelExecution';
 import type { ChannelProfileV2 } from '@/features/channels/domain/profile';
+import { parseSkillMarkdown, useAgentSkillStore, type UserAgentSkill } from '../../agent/application/userSkills';
 import { CanvasGenerationFacade } from '../canvasGenerationFacade';
 
 class ProviderFailure extends Error {
@@ -72,6 +73,7 @@ function source(type: typeof CANVAS_NODE_TYPES[keyof typeof CANVAS_NODE_TYPES], 
 
 beforeEach(() => {
   vi.clearAllMocks();
+  useAgentSkillStore.setState({ skills: [], initialized: true });
   useCanvasStore.setState({ nodes: [], edges: [], revision: 0, selectedNodeId: null, history: { past: [], future: [] }, dragHistorySnapshot: null });
   useSettingsStore.setState({ appendParameterConstraintsToPrompt: false, enableAiTextStreaming: true });
   useChannelStore.setState({ channels: [] });
@@ -187,6 +189,52 @@ describe('render-independent canvas generation', () => {
     expect(useCanvasStore.getState().nodes).toHaveLength(1);
   });
 
+  it.each(['upscale', 'continuation'] as const)('routes the %s variant only to a compatible workflow, preserving a video result', async (videoTask) => {
+    const modelConfig = { entryId: 'custom:test:video', resolution: 'workflow', duration: 'workflow', aspectRatio: 'auto' };
+    const id = source(CANVAS_NODE_TYPES.aiVideo, { videoTask, modelConfig });
+    const clip = source(CANVAS_NODE_TYPES.video, { videoUrl: '/source.mp4', aspectRatio: '9:16' });
+    useCanvasStore.getState().addEdge(clip, id);
+    // The same provider ID now refers to a generic generation model: never silently use it.
+    expect(await submitNodeGeneration(id)).toMatchObject({ ok: false, reason: 'missing-model' });
+    const prompt = videoTask === 'continuation' ? 'Move forward.' : '';
+    mocks.videoCatalog.mockReturnValue([{
+      id: modelConfig.entryId, providerId: 'test', modelId: 'video', usable: true,
+      stockVideoUpscale: videoTask === 'upscale', videoContinuation: videoTask === 'continuation',
+      inputSchema: { images: { enabled: false, min: 0, max: 0 }, video: { enabled: true, min: 1, max: 1 }, audio: { enabled: false, min: 0, max: 0 } },
+    }]);
+    useCanvasStore.getState().updateNodeData(id, { prompt: prompt ? '' : 'Ignore this?' });
+    expect(await submitNodeGeneration(id)).toMatchObject({ ok: false, reason: prompt ? 'empty-prompt' : 'invalid-input' });
+    expect(mocks.video).not.toHaveBeenCalled();
+    useCanvasStore.getState().updateNodeData(id, { prompt });
+    expect(await submitNodeGeneration(id)).toMatchObject({ ok: true });
+    expect(mocks.video.mock.calls[0][0]).toMatchObject({ prompt, model: modelConfig.entryId,
+      referenceImages: [], referenceVideos: ['/source.mp4'], referenceAudios: [] });
+    expect(useCanvasStore.getState().nodes.find(n => n.id !== clip && n.type === CANVAS_NODE_TYPES.video))
+      .toMatchObject({ data: { generationJobId: 'video-job', sourceReferenceCount: 1, sourcePrompt: prompt } });
+    const extra = source(CANVAS_NODE_TYPES.video, { videoUrl: '/unexpected.mp4' });
+    useCanvasStore.setState(state => ({ edges: state.edges.concat({ id: 'stale-edge', source: extra, target: id }) }));
+    expect(await submitNodeGeneration(id)).toMatchObject({ ok: false, reason: 'invalid-input' });
+    expect(mocks.video).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses a single connected source clip and no invented prompt for the fixed ComfyUI upscale entry', async () => {
+    const model = { entryId: 'custom:test:video', resolution: 'workflow', duration: 'workflow', aspectRatio: 'auto' };
+    mocks.videoCatalog.mockReturnValue([{
+      id: model.entryId, providerId: 'test', modelId: 'video', usable: true, stockVideoUpscale: true,
+      inputSchema: { images: { enabled: false, min: 0, max: 0 }, video: { enabled: true, min: 1, max: 1 }, audio: { enabled: false, min: 0, max: 0 } },
+    }]);
+    const id = source(CANVAS_NODE_TYPES.aiVideo, { prompt: '', modelConfig: model });
+    expect(await submitNodeGeneration(id)).toMatchObject({ ok: false, reason: 'invalid-input' });
+    expect(mocks.video).not.toHaveBeenCalled();
+    const clip = source(CANVAS_NODE_TYPES.video, { videoUrl: '/source.mp4' });
+    useCanvasStore.getState().addEdge(clip, id);
+    const preview = await previewNodeGenerationRequest(id);
+    expect(await submitNodeGeneration(id)).toMatchObject({ ok: true });
+    expect(mocks.video).toHaveBeenCalledTimes(1);
+    expect(mocks.video.mock.calls[0][0]).toMatchObject({ prompt: '', referenceImages: [], referenceVideos: ['/source.mp4'], referenceAudios: [] });
+    expect(preview).toMatchObject({ gatewayRequest: mocks.video.mock.calls[0][0] });
+  });
+
   it('creates a video result carrying the submitted job and identical preview payload', async () => {
     const id = source(CANVAS_NODE_TYPES.aiVideo, {prompt: 'Slow dolly', modelConfig: {entryId: 'custom:test:video', resolution: '1280x720', duration: '5', aspectRatio: '16:9', extraParams: {seed: 7}}});
     const preview = await previewNodeGenerationRequest(id);
@@ -230,6 +278,85 @@ describe('render-independent canvas generation', () => {
     const output = useCanvasStore.getState().nodes.find(node => node.id === result.resultNodeIds[0]);
     expect(output?.data).toMatchObject({rawContent: '{"shot":"wide"}', parsedJson: {shot: 'wide'}, isGenerating: false, isStreaming: false});
     expect(mocks.text).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])('uses only explicit imported skills, never serializes them, and wires the full result into video (streaming: %s)', async streaming => {
+    const makeSkill = (id: string, name: string, body: string): UserAgentSkill => ({
+      id, source: 'user', createdAt: 1, updatedAt: 1, ...parseSkillMarkdown(
+        '---\nname: ' + name + '\ndescription: Write shots\nsurface: canvas\ntools: []\n---\n' + body),
+    });
+    const en = makeSkill('user-skill-a', 'h3-prompt-writing', 'FORMAT RULE\n## performance-en.txt\nEN_GUIDANCE');
+    const zh = makeSkill('user-skill-b', 'minimax-h3-prompt-collaborator', 'CHECKLIST\n## performance-zh.md\nZH_GUIDANCE');
+    const ignored = makeSkill('user-skill-c', 'other-skill', 'NEVER_SENT');
+    useSettingsStore.setState({ enableAiTextStreaming: streaming });
+    useAgentSkillStore.setState({ skills: [zh, ignored, en] });
+    const promptSkillIds = [en.id, zh.id];
+    const id = source(CANVAS_NODE_TYPES.aiText, { prompt: 'Emit one shot.', promptSkillIds });
+    const snapshot = useCanvasStore.getState();
+    snapshot.setCanvasData(structuredClone(snapshot.nodes), structuredClone(snapshot.edges));
+    const before = await previewNodeGenerationRequest(id);
+    expect(before).toMatchObject({ promptSkillIds, payload: null, providerRequest: null });
+    expect(JSON.stringify(before)).not.toContain('GUIDANCE');
+    const rawContent = 'subject_definitions:\n' + 'Hold a steady side angle. '.repeat(70) + '\nnon_diegetic_music:\nN/A';
+    const provider = streaming ? mocks.stream : mocks.text;
+    provider.mockResolvedValue({ text: rawContent, requestDebug: { body: en.instructions }, rawStreamTail: zh.instructions });
+    const generated = await submitNodeGeneration(id);
+    if (!generated.ok) throw new Error(generated.message);
+    const sent = provider.mock.calls[0][1];
+    expect(sent.messages[0].content).not.toContain('GUIDANCE');
+    const body: string = sent.messages[1].content[0].text;
+    expect(body).toContain('Emit one shot.');
+    expect(JSON.parse(body.split('## Prompt skill references\n')[1])).toEqual([
+      { name: en.name, instructions: en.instructions }, { name: zh.name, instructions: zh.instructions },
+    ]);
+    expect(JSON.stringify(sent)).not.toContain(ignored.instructions);
+    expect(sent.tools).toBeUndefined();
+    expect(mocks.video).not.toHaveBeenCalled();
+    const state = useCanvasStore.getState();
+    expect(JSON.stringify(state.nodes)).not.toContain('GUIDANCE');
+    expect(state.nodes.find(n => n.id === id)?.data).toMatchObject({ promptSkillIds, lastPreparedPayload: before });
+    const resultId = generated.resultNodeIds[0];
+    expect(state.edges.some(e => e.source === id && e.target === resultId)).toBe(true);
+    expect(state.nodes.find(n => n.id === resultId)?.data).toMatchObject({ rawContent, isSkillPrompt: true });
+    const v = source(CANVAS_NODE_TYPES.aiVideo, { prompt: '', modelConfig: { entryId: 'custom:test:video', resolution: '1280x720', duration: '5', aspectRatio: '16:9' } });
+    const image = source(CANVAS_NODE_TYPES.exportImage, { imageUrl: '/frame.png' });
+    state.addEdge(resultId, v);
+    state.addEdge(image, v);
+    const graph = useCanvasStore.getState();
+    graph.setCanvasData(structuredClone(graph.nodes), structuredClone(graph.edges));
+    expect(await previewNodeGenerationRequest(v)).toMatchObject({ gatewayRequest: { prompt: rawContent, referenceImages: ['/frame.png'] } });
+    expect(await submitNodeGeneration(v)).toMatchObject({ ok: true });
+    expect(mocks.video.mock.calls[0][0].prompt).toBe(rawContent);
+    useAgentSkillStore.setState({ skills: [zh, { ...en, instructions: 'UPDATED' }] });
+    expect(await previewNodeGenerationRequest(id)).not.toMatchObject({ inputHash: Reflect.get(before as object, 'inputHash') });
+    state.updateNodeData(id, { promptSkillIds: [] });
+    const legacy = source(CANVAS_NODE_TYPES.aiText, { prompt: 'Emit one shot.', agentId: 'retired' });
+    expect(await previewNodeGenerationRequest(id)).toEqual(await previewNodeGenerationRequest(legacy));
+    expect(JSON.stringify(await previewNodeGenerationRequest(legacy))).not.toMatch(/UPDATED|GUIDANCE|Prompt skill reference/);
+  });
+
+  it('rejects unavailable, duplicated or out-of-scope skills before creating outputs', async () => {
+    const restricted: UserAgentSkill = { id: 'user-skill-hidden', surface: 'stage', source: 'user', tools: [],
+      createdAt: 1, updatedAt: 1, description: 'Stage only', name: 'Other', instructions: 'Excluded' };
+    useAgentSkillStore.setState({ skills: [restricted] });
+    const id = source(CANVAS_NODE_TYPES.aiText, { prompt: 'Write a prompt.' });
+    for (const promptSkillIds of [[restricted.id], ['deleted'], ['a', 'a'], ['x', 'y', 'z']]) {
+      useCanvasStore.getState().updateNodeData(id, { promptSkillIds });
+      expect(await submitNodeGeneration(id)).toMatchObject({ ok: false, reason: 'invalid-input' });
+    }
+    expect(useCanvasStore.getState().nodes).toHaveLength(1);
+    expect(mocks.stream).not.toHaveBeenCalled();
+    expect(mocks.text).not.toHaveBeenCalled();
+  });
+
+  it('keeps skill bodies out of persisted failure context', async () => {
+    useAgentSkillStore.setState({ skills: [{ id: 'user-skill-1', surface: 'all', source: 'user', tools: [],
+      createdAt: 1, updatedAt: 1, description: 'Example', name: 'Example', instructions: 'PRIVATE_GUIDANCE' }] });
+    const id = source(CANVAS_NODE_TYPES.aiText, { prompt: 'Write a prompt.', promptSkillIds: ['user-skill-1'] });
+    mocks.stream.mockRejectedValue(new Error('Transport failure'));
+    expect(await submitNodeGeneration(id)).toMatchObject({ ok: false, reason: 'failed' });
+    expect(JSON.stringify(useCanvasStore.getState().nodes)).not.toContain('PRIVATE_GUIDANCE');
+    expect(JSON.stringify(vi.mocked(showErrorDialog).mock.calls)).not.toContain('PRIVATE_GUIDANCE');
   });
 
   it('does not retry an ambiguous interrupted stream', async () => {

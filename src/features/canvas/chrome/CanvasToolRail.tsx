@@ -1,3 +1,4 @@
+import { VIDEO_TASK_NODES } from '../menus/addNodeCatalog';
 import { useSettingsStore } from '@/stores/settingsStore';
 import { arrangeToolbarItems } from '@/features/settings/workspacePreferences';
 import { ToolbarPreferencesDialog } from '@/features/settings/ToolbarPreferencesDialog';
@@ -56,6 +57,7 @@ const QUICK_ADD: QuickAddItem[] = [
   { type: CANVAS_NODE_TYPES.textAnnotation, labelKey: 'rework.canvas.rail.text', icon: Type },
   { type: CANVAS_NODE_TYPES.imageEdit, labelKey: 'rework.canvas.rail.image', icon: ImagePlus },
   { type: CANVAS_NODE_TYPES.aiVideo, labelKey: 'rework.canvas.rail.video', icon: Video },
+  ...VIDEO_TASK_NODES,
   { type: CANVAS_NODE_TYPES.aiAudio, labelKey: 'rework.canvas.rail.audio', icon: AudioLines },
   {
     type: CANVAS_NODE_TYPES.blueprint,
@@ -145,7 +147,7 @@ export const CanvasToolRail = memo(function CanvasToolRail({ onOpenAddMenu, onQu
           onClick={(event) => { const rect = event.currentTarget.getBoundingClientRect(); setMenu(menu?.kind === 'more' ? null : { kind: 'more', anchor: anchorToElement(event.currentTarget, { x: rect.right + 8, y: rect.top }) }); }}><MoreHorizontal /></button></Tooltip>
       </nav>
       {menu && <MenuSurface anchor={menu.anchor} onClose={() => setMenu(null)} label={menu.kind === 'create' ? '创作节点' : '更多画布工具'}>
-        {menu.kind === 'create' ? QUICK_ADD.filter((item) => item.type !== CANVAS_NODE_TYPES.blueprint).map((item) => <MenuItem key={item.type} icon={<item.icon />} label={t(item.labelKey)} onClick={() => { setMenu(null); onQuickAdd(item.type, item.configuration); }} />)
+        {menu.kind === 'create' ? QUICK_ADD.filter((item) => item.type !== CANVAS_NODE_TYPES.blueprint).map((item) => <MenuItem key={item.labelKey} icon={<item.icon />} label={t(item.labelKey)} onClick={() => { setMenu(null); onQuickAdd(item.type, item.configuration); }} />)
           : <>{arranged.more.map((item) => <MenuItem key={item.id} icon={<item.icon />} label={item.label} onClick={(event) => { setMenu(null); item.run(event.currentTarget.getBoundingClientRect()); }} />)}
             <div className="ui-menu__separator" /><MenuItem icon={<SlidersHorizontal />} label="自定义侧栏…" onClick={() => { setMenu(null); setCustomizing(true); }} /></>}
       </MenuSurface>}

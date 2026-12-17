@@ -5,6 +5,8 @@ import type { CustomProviderConfig } from '@/stores/customProvidersStore';
 import { asRecord, cloneWorkflow, historyError, nodeInputs, nonemptyString, outputFile, safeKey, setInput, uploadedImageName, videoSlots, videoFormat, type ComfyOutputFile } from '@/features/channels/adapters/comfyui/workflow';
 import { resolveComfyUIWorkflow } from '@/features/channels/application/comfyWorkflows';
 import { referencePlan, type ReferenceLimits } from '@/features/channels/application/comfyImageSlots';
+import { videoContinuation } from '@/features/channels/adapters/comfyui/videoContinuation';
+import { stockVideoUpscale } from '@/features/channels/adapters/comfyui/stockVideoUpscale';
 
 type JsonRecord = Record<string, unknown>;
 
@@ -259,7 +261,7 @@ export function suggestComfyUIBindings(workflowInput: unknown): ComfyUIBindings 
     && Object.prototype.hasOwnProperty.call(asRecord(node.inputs) ?? {}, 'image')
   );
   return {
-    prompt: findInput(workflow, LOCAL_H3_NODE, 'prompt') ?? findInput(workflow, /^TextEncodeQwenImage21$/i, 'prompt')
+    prompt: videoContinuation(workflow)?.prompt ?? findInput(workflow, LOCAL_H3_NODE, 'prompt') ?? findInput(workflow, /^TextEncodeQwenImage21$/i, 'prompt')
       ?? findInput(workflow, /^CLIPTextEncode$/i, 'text'),
     seed: findInput(workflow, /^KSampler$/i, 'seed')
       ?? findInput(workflow, /^(?:KSamplerAdvanced|RandomNoise)$/i, 'noise_seed'),
@@ -296,12 +298,28 @@ export function getComfyUIReferenceRequirements(config: ComfyUIConfig): { min: n
   return referencePlan({ ...config, bindings: { ...config.bindings, images: effectiveBindings(config).images } }).images;
 }
 
+function checkedContinuation(config: ComfyUIConfig) {
+  const operation = config.mediaType === 'video' && videoContinuation(config.workflow);
+  if (!operation) return;
+  const bindings = effectiveBindings(config);
+  if (bindings.prompt?.nodeId !== operation.prompt.nodeId || bindings.prompt.input !== operation.prompt.input ||
+      bindings.images.length || bindings.width || bindings.height || bindings.duration || bindings.resolution ||
+      bindings.aspectRatio || bindings.seed ||
+      (config.outputNodeIds.length && (config.outputNodeIds.length !== 1 || config.outputNodeIds[0] !== operation.output))) {
+    throw new Error('视频接续需要使用同一段提示词、工作流内置尺寸与时长，并输出裁剪后的成片。请重新导入接续副本。');
+  }
+  return operation;
+}
+
 export function getComfyUIVideoCapabilities(config: ComfyUIConfig): {
   inputSchema: VideoInputSchema;
   supportedDurations: string[];
   supportedResolutions: string[];
   supportedAspectRatios: string[];
+  stockVideoUpscale?: true;
+  videoContinuation?: true;
 } {
+  const stock = config.mediaType === 'video' && stockVideoUpscale(config.workflow);
   const bindings = effectiveBindings(config);
   const h3 = isLocalH3Workflow(config.workflow);
   const refs = getComfyUIReferenceRequirements(config);
@@ -309,6 +327,8 @@ export function getComfyUIVideoCapabilities(config: ComfyUIConfig): {
   const value = (binding: ComfyUIInputBinding | undefined) => bindingValue(config, binding);
   const dimension = `${value(bindings.width)}x${value(bindings.height)}`;
   return {
+    ...(stock ? { stockVideoUpscale: true as const } : {}),
+    ...(checkedContinuation(config) ? { videoContinuation: true as const } : {}),
     inputSchema: {
       imageModes: ['reference'],
       images: { enabled: refs.max > 0, ...refs, roles: ['reference'], requireImageHost: false },
@@ -344,6 +364,33 @@ export function prepareComfyUIWorkflow(
 export function prepareComfyTask(config: ComfyUIConfig, request: GenerateRequest, uploadedNames: string[], uploadedVideos?: string[]) {
   const imageCount = request.reference_images?.length ?? 0;
   const count = request.reference_videos?.length ?? 0;
+  const stock = config.mediaType === 'video' && stockVideoUpscale(config.workflow);
+  if (stock) {
+    if (request.prompt.trim()) throw new Error('此视频超分工作流不使用提示词，请清空文字和提示词预设。');
+    if (imageCount || count !== 1 || request.reference_audios?.length || uploadedNames.length ||
+      (uploadedVideos && (uploadedVideos.length !== 1 || !uploadedVideos[0]?.trim())))
+      throw new Error('此视频超分工作流需要一段画布视频，不接受额外图片或音频。');
+    if (Object.entries(config.bindings).some(([key, value]) => key === 'images'
+      ? Array.isArray(value) && value.length > 0 : value != null) ||
+      (config.outputNodeIds.length && (config.outputNodeIds.length !== 1 || config.outputNodeIds[0] !== stock.output)))
+      throw new Error('视频超分工作流的固定输入输出不能改绑。');
+    const workflow = cloneWorkflow(config.workflow);
+    if (uploadedVideos) setInput(workflow, { nodeId: stock.input, input: 'file' }, uploadedVideos[0]);
+    return { config: { ...config, outputNodeIds: [stock.output] }, workflow };
+  }
+  const continuation = checkedContinuation(config);
+  if (continuation) {
+    if (!request.prompt.trim()) throw new Error('请描述下一段视频的内容。');
+    if (imageCount || count !== 1 || !request.reference_videos?.[0]?.trim() ||
+      request.reference_audios?.length || uploadedNames.length ||
+      (uploadedVideos && (uploadedVideos.length !== 1 || !uploadedVideos[0]?.trim()))) {
+      throw new Error('视频接续只接受一段画布视频，音频从源视频读取。');
+    }
+    const workflow = cloneWorkflow(config.workflow);
+    setInput(workflow, continuation.prompt, request.prompt);
+    if (uploadedVideos) setInput(workflow, { nodeId: continuation.input, input: 'file' }, uploadedVideos[0]);
+    return { config: { ...config, outputNodeIds: [continuation.output] }, workflow };
+  }
   const plan = referencePlan({ ...config, bindings: { ...config.bindings, images: effectiveBindings(config).images } });
   if (imageCount < plan.images.min) throw new Error(`工作流至少需要 ${plan.images.min} 张画布参考图。`);
   if (imageCount > plan.images.max) throw new Error(`工作流只有 ${plan.images.max} 个参考图输入，画布传入 ${imageCount} 张。`);

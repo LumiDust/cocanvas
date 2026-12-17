@@ -176,7 +176,7 @@ function allowedCreateConfigurationKeys(nodeType: CanvasNodeType): Record<string
     case CANVAS_NODE_TYPES.storyboardGen:
       return { ...common, prompt: true, modelId: true, aspectRatio: true, resolution: true, extraParams: true, modeId: true, referenceSlots: true };
     case CANVAS_NODE_TYPES.aiVideo:
-      return { ...common, prompt: true, modelId: true, aspectRatio: true, resolution: true, duration: true, extraParams: true, modeId: true, referenceSlots: true };
+      return { ...common, videoTask: true, prompt: true, modelId: true, aspectRatio: true, resolution: true, duration: true, extraParams: true, modeId: true, referenceSlots: true };
     case CANVAS_NODE_TYPES.aiText:
       return { ...common, prompt: true, modelId: true, providerId: true };
     case CANVAS_NODE_TYPES.aiAudio:
@@ -217,6 +217,12 @@ function validateCreateConfiguration(
     if (typeof value.displayName === 'string' && value.displayName.length > 200) {
       errors.push('configuration.displayName cannot exceed 200 characters.');
     }
+  }
+  if ('videoTask' in value && value.videoTask !== 'continuation' && value.videoTask !== 'upscale') {
+    errors.push('configuration.videoTask must be continuation or upscale.');
+  }
+  if (value.videoTask === 'upscale' && typeof value.prompt === 'string' && value.prompt.trim()) {
+    errors.push('Video upscaling takes a clip only, not a prompt.');
   }
   if ('imageUrl' in value && !isDurableCanvasImageSource(value.imageUrl)) {
     errors.push('configuration.imageUrl must be a durable image source; temporary and executable URL schemes are not allowed.');

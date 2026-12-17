@@ -28,6 +28,7 @@ export type ConnectionRejectReason =
   | { type: 'missingNode'; endpoint: 'source' | 'target' }
   | { type: 'selfConnection' }
   | { type: 'targetIsMaterial' }
+  | { type: 'oneVideo' }
   | { type: 'sourceNotConnectable' }
   | { type: 'targetNotConnectable' }
   | { type: 'invalidHandle'; endpoint: 'source' | 'target'; handleId: string }
@@ -145,6 +146,10 @@ function inspectConnection(
     const conflict = edges.find((edge) => edge.target === target.id && edge.source !== source.id);
     if (conflict) return { ok: false, reason: { type: 'tagSourceConflict', existingEdgeId: conflict.id } };
   }
+  if (target.type === CANVAS_NODE_TYPES.aiVideo && target.data.videoTask &&
+    (source.type !== CANVAS_NODE_TYPES.video || edges.some(edge => edge.target === target.id))) {
+    return { ok: false, reason: { type: 'oneVideo' } };
+  }
   const expected = INPUT_KINDS[target.type];
   if (expected) {
     const actual = outputKinds(source, handles.nodes ?? [source, target], edges).find((kind) => !expected.includes(kind));
@@ -197,6 +202,7 @@ export function validateCanvasConnection(sourceNodeId: string, targetNodeId: str
     case 'duplicate': return { valid: true, code: 'duplicate', existingEdgeId: reason.existingEdgeId, message: `Connection ${reason.existingEdgeId} already exists.`, reason };
     case 'cycle': return { valid: false, code: source && target && (isTagNode(source) || isTagNode(target)) ? 'tag-cycle' : 'cycle', message: 'This connection would create a cycle.', reason };
     case 'tagSourceConflict': return { valid: false, code: 'tag-source-conflict', existingEdgeId: reason.existingEdgeId, message: 'The tag already has an upstream source.', reason };
+    case 'oneVideo': return { valid: false, code: 'kind-mismatch', message: 'Only one source video can be connected.', reason };
     case 'kindMismatch': return { valid: false, code: 'kind-mismatch', message: `Expected ${reason.expected.join(' or ')} references, received ${reason.actual}.`, reason };
   }
 }

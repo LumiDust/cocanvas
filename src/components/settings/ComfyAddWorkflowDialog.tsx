@@ -4,6 +4,9 @@ import { useTranslation } from 'react-i18next';
 import { UiBadge, UiButton, UiChipButton, UiInput, UiModal, UiSegmented, UiTabs, UiTextArea } from '@/components/ui';
 import { useCustomProvidersStore, type CustomProviderConfig } from '@/stores/customProvidersStore';
 import { readComfyUIWorkflows, type ComfyUIWorkflowDefinition } from '@/features/channels/application/comfyWorkflows';
+import { adaptClipStreamContinuation, videoContinuation } from '@/features/channels/adapters/comfyui/videoContinuation';
+import { makeVideoUpscaleTemplate, STOCK_VIDEO_UPSCALE_MODEL, stockVideoUpscale } from '@/features/channels/adapters/comfyui/stockVideoUpscale';
+import { inspectSavedWorkflow } from '@/features/channels/application/comfyDiscovery';
 import { cloneWorkflow } from '@/features/channels/adapters/comfyui/workflow';
 import { detectLoraSlots, inferWorkflowMediaType } from '@/features/channels/application/comfyWorkflowGraph';
 import { referenceLimits, referenceCounts, type ReferenceLimits } from '@/features/channels/application/comfyImageSlots';
@@ -46,7 +49,10 @@ export function ComfyAddWorkflowDialog({ provider, onClose, onCreated }: {
   const [checking, setChecking] = useState(false);
 
   // Template state
-  const [templateId, setTemplateId] = useState<ComfyUITemplateId>('text-to-image');
+  const [templateId, setTemplateId] = useState<ComfyUITemplateId | 'video-upscale'>('text-to-image');
+  const [upscaler, setUpscaler] = useState(STOCK_VIDEO_UPSCALE_MODEL);
+  const [converting, setConverting] = useState(false);
+  const [continuationCopy, setContinuationCopy] = useState(false);
   const [templateName, setTemplateName] = useState(t('ui.comfy.connStarterT2i'));
   const [checkpoint, setCheckpoint] = useState('');
   const [checkpoints, setCheckpoints] = useState<string[]>([]);
@@ -82,10 +88,37 @@ export function ComfyAddWorkflowDialog({ provider, onClose, onCreated }: {
     }
   };
 
-  const applyRawWorkflow = (rawText: string, defaultName?: string) => {
+  const applyRawWorkflow = async (rawText: string, defaultName?: string) => {
+    const revision = ++inspection.current;
     setError('');
+    setChecking(false);
+    setImportedGraph(null);
+    setContinuationCopy(false);
+    setConverting(false);
     try {
-      const parsed = cloneWorkflow(JSON.parse(rawText));
+      const raw = JSON.parse(rawText);
+      let parsed: Record<string, Record<string, unknown>>;
+      if (Array.isArray(raw?.nodes) && Array.isArray(raw?.links)) {
+        setConverting(true);
+        // UI graphs depend on the server's widget schema. Only lift the two supported
+        // layouts here; the regular discovery dialog handles other UI workflows.
+        const transport = createComfyProviderTransport(provider);
+        const info = await transport.json('/object_info', 'GET');
+        if (inspection.current !== revision) return;
+        const inspected = inspectSavedWorkflow(defaultName ?? 'workflow', raw, info as Record<string, unknown>);
+        const graph = inspected.workflow?.config.workflow;
+        if (inspected.reason !== 'scanReady' || !graph || (!videoContinuation(graph) && !stockVideoUpscale(graph))) {
+          throw new Error(t('ui.comfy.videoGraphUnsupported', { reason: t('ui.comfy.' + inspected.reason) }));
+        }
+        parsed = graph;
+        setContinuationCopy(Boolean(inspected.continuationCopy));
+      } else {
+        const original = cloneWorkflow(raw);
+        const copy = adaptClipStreamContinuation(original);
+        parsed = copy ?? original;
+        setContinuationCopy(Boolean(copy));
+      }
+      setConverting(false);
       const inferredMedia = inferWorkflowMediaType(parsed as Record<string, Record<string, unknown>>);
       setImportedGraph(parsed);
       setMediaType(inferredMedia);
@@ -93,6 +126,8 @@ export function ComfyAddWorkflowDialog({ provider, onClose, onCreated }: {
       else if (!name.trim()) setName(inferredMedia === 'video' ? 'ComfyUI 视频' : 'ComfyUI 图片');
       void inspectImportedGraph(parsed);
     } catch (cause) {
+      if (inspection.current !== revision) return;
+      setConverting(false);
       setError(cause instanceof Error ? cause.message : String(cause));
     }
   };
@@ -145,6 +180,17 @@ export function ComfyAddWorkflowDialog({ provider, onClose, onCreated }: {
           setSaving(false);
           return;
         }
+      } else if (templateId === 'video-upscale') {
+        const tpl = makeVideoUpscaleTemplate(upscaler);
+        const transport = createComfyProviderTransport(provider);
+        const info = await transport.json('/object_info', 'GET');
+        const result = preflightComfyUIWorkflow(info, tpl.workflow);
+        if (!result.ok) throw new Error(t('ui.comfy.missingDependencies', {
+          nodes: result.missingNodeClasses.map(item => item.classType).join(', ') || '—',
+          models: result.missingModelFiles.map(item => item.filename).join(', ') || '—',
+        }));
+        definition = { name: templateName.trim() || t('ui.comfy.upscaleTitle'), mediaType: 'video',
+          config: { ...tpl, pollIntervalMs: 1500, pollTimeoutMs: 600000 } };
       } else {
         if (!checkpoint.trim()) {
           setError(t('ui.comfy.connCheckpointRequired'));
@@ -176,7 +222,7 @@ export function ComfyAddWorkflowDialog({ provider, onClose, onCreated }: {
     const outputs = suggestComfyUIOutputNodes(importedGraph);
     return {
       nodes: Object.keys(importedGraph).length,
-      prompt: suggested.prompt ? `#${suggested.prompt.nodeId}` : t('ui.comfy.cfgUnbound'),
+      prompt: stockVideoUpscale(importedGraph) ? t('ui.comfy.promptNotNeeded') : suggested.prompt ? `#${suggested.prompt.nodeId}` : t('ui.comfy.cfgUnbound'),
       seed: suggested.seed ? `#${suggested.seed.nodeId}` : t('ui.comfy.cfgUnbound'),
       images: t('ui.comfy.refRanges', referenceCounts({ workflow: importedGraph, bindings: suggested, referenceLimits: limits })),
       loras: loras.length,
@@ -262,6 +308,8 @@ export function ComfyAddWorkflowDialog({ provider, onClose, onCreated }: {
               </div>
             )}
 
+            {converting && <p role="status" className="text-xs text-text-muted">{t('ui.comfy.scanBusy')}</p>}
+            {continuationCopy && <p className="text-xs text-primary">{t('ui.comfy.scanContinuationCopy')}</p>}
             {importedGraph && summary && (
               <div className="space-y-3 rounded-lg border border-line bg-surface p-3.5">
                 <div className="grid gap-3 sm:grid-cols-[1fr_auto] sm:items-end">
@@ -322,6 +370,7 @@ export function ComfyAddWorkflowDialog({ provider, onClose, onCreated }: {
           <div className="space-y-3">
             <div className="grid gap-2 sm:grid-cols-2">
               {([
+                ['video-upscale', t('ui.comfy.upscaleTitle'), t('ui.comfy.upscaleDesc'), t('ui.comfy.upscaleTitle')],
                 ['text-to-image', t('settings.comfyui.templates.text-to-image.title'), t('settings.comfyui.templates.text-to-image.description'), t('ui.comfy.connStarterT2i')],
                 ['image-to-image', t('settings.comfyui.templates.image-to-image.title'), t('settings.comfyui.templates.image-to-image.description'), t('ui.comfy.connStarterI2i')],
               ] as const).map(([id, title, desc, defaultTitle]) => (
@@ -342,7 +391,10 @@ export function ComfyAddWorkflowDialog({ provider, onClose, onCreated }: {
               <UiInput className="mt-1" value={templateName} onChange={(event) => setTemplateName(event.target.value)} />
             </label>
 
-            <div className="grid gap-2 sm:grid-cols-[1fr_auto] sm:items-end">
+            {templateId === 'video-upscale' ? <label className="block text-xs font-medium text-text-muted">
+              {t('ui.comfy.upscaleModel')}
+              <UiInput className="mt-1 font-mono" value={upscaler} onChange={event => setUpscaler(event.target.value)} />
+            </label> : <div className="grid gap-2 sm:grid-cols-[1fr_auto] sm:items-end">
               <label className="block text-xs font-medium text-text-muted">
                 {t('ui.comfy.connCheckpoint')}
                 <UiInput
@@ -359,7 +411,7 @@ export function ComfyAddWorkflowDialog({ provider, onClose, onCreated }: {
               <UiButton type="button" variant="secondary" size="sm" icon={<Download />} loading={loadingCheckpoints} onClick={() => void handleLoadCheckpoints()}>
                 {t('ui.comfy.connLoadCheckpoints')}
               </UiButton>
-            </div>
+            </div>}
           </div>
         )}
 

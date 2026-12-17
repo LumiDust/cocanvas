@@ -224,6 +224,7 @@ export interface JsonCardDisplayField {
 }
 
 export interface JsonCardNodeData extends NodeDisplayData {
+  isSkillPrompt?: boolean;
   rawContent: string;
   parsedJson: unknown | null;
   parseError?: string | null;
@@ -274,7 +275,11 @@ export interface ImageEditNodeData extends NodeImageData {
   selectedPromptPresetId?: string | null;
 }
 
+/** Existing projects omit videoTask and retain the original general-purpose generator. */
+export type VideoTask = 'continuation' | 'upscale';
+
 export interface AiVideoNodeData extends NodeDisplayData {
+  videoTask?: VideoTask;
   prompt: string;
   channelModeId?: string;
   referenceSlots?: Record<string, string[]>;
@@ -299,6 +304,7 @@ export interface AiTextNodeData extends NodeDisplayData {
   providerId?: string | null;
   model: string;
   agentId?: string | null;
+  promptSkillIds?: string[];
   isToolbarCollapsed?: boolean;
   resultNodeId?: string | null;
   lastRunInputHash?: string | null;
