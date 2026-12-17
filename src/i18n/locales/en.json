@@ -3504,7 +3504,7 @@
       },
       "plotDeduction": {
         "title": "Plot Deduction 4-square Grid",
-        "desc": "2x2 sequential story progression"
+        "desc": "Standard local Qwen 2.1 workflows render four shots per 2×2 sheet. The count sets the number of sheets."
       },
       "continuousStoryboard": {
         "title": "25-square Continuous Storyboard",

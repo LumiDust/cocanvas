@@ -1,3 +1,4 @@
+import { connectQwenEdit } from '@/features/channels/adapters/comfyui/qwenStoryboard';
 import type { CustomHttpMultipartBody, GenerateRequest } from '@/commands/ai';
 import { resolveImageOutputGeometry } from '@/features/canvas/application/imageOutputGeometry';
 import type { VideoInputSchema } from '@/features/canvas/application/videoInputSchema';
@@ -349,6 +350,7 @@ export function prepareComfyTask(config: ComfyUIConfig, request: GenerateRequest
   if (imageCount > plan.images.max) throw new Error(`工作流只有 ${plan.images.max} 个参考图输入，画布传入 ${imageCount} 张。`);
   if (count > plan.videos.max && plan.videos.max) throw new Error(`当前工作流最多支持 ${plan.videos.max} 个参考视频。`);
   if (count < plan.videos.min) throw new Error(`请在画布连接至少 ${plan.videos.min} 个参考视频。`);
+  const firstDynamicImage = imageCount > 0 && !Object.values(config.workflow).some(node => node.class_type === 'LoadImage');
   const adapted = plan.resize(imageCount, count);
   config = { ...config, workflow: adapted.workflow, bindings: { ...config.bindings, images: adapted.bindings } };
   const workflow = cloneWorkflow(config.workflow);
@@ -427,6 +429,7 @@ export function prepareComfyTask(config: ComfyUIConfig, request: GenerateRequest
   const referenceCount = request.reference_images?.length ?? 0;
   if (uploadedNames.length !== referenceCount) throw new Error('ComfyUI 参考图上传结果数量不匹配。');
   uploadedNames.forEach((name, index) => setInput(workflow, bindings.images[index], name));
+  if (firstDynamicImage) connectQwenEdit(workflow);
   return { config, workflow };
 }
 

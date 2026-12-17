@@ -1,3 +1,4 @@
+import { assembleQwenStoryboard } from './qwenStoryboard';
 import type { ChannelAdapter, ChannelError, JobInput, JobRef, JsonValue, Output, PollResult, SubmitResult } from '../../runtime/types';
 import { detectComfyUIBindings, type ComfyUIBindings } from './bindings';
 import { parseComfyUIProgress, type ComfyUIProgress } from './progress';
@@ -133,6 +134,7 @@ function patchWorkflow(snapshot: ComfyUIJobSnapshot, job: JobInput, uploadedName
   }
   if (snapshot.mediaKind === 'video' && videoSlots(workflow).some(slot => slot.required))
     throw new Error('请连接画布参考视频。');
+  if (snapshot.mediaKind === 'image') assembleQwenStoryboard(workflow);
   return workflow;
 }
 
