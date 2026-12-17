@@ -1,13 +1,16 @@
+import { publishComfyProgress } from './comfyLiveProgress';
+import type { LoraSlot } from '../application/loraBinding';
+import { prepareNodeControls } from '../application/comfyNodeControls';
 import { isTauri } from '@tauri-apps/api/core';
 import { createGenerationJob, getGenerationJobRecord, updateGenerationJob, normalizeGenerationJobResults, type GenerateRequest, type GenerationJobStatus, type GenerationJobResult } from '@/commands/ai';
 import { prepareNodeImageSourceWithHeaders, persistVideoSource } from '@/commands/image';
 import { useCustomProvidersStore, type CustomProviderConfig } from '@/stores/customProvidersStore';
 import { useSettingsStore } from '@/stores/settingsStore';
-import { parseComfyUIConfig, prepareComfyUIWorkflow, suggestComfyUIBindings } from '@/features/canvas/infrastructure/comfyuiGateway';
+import { parseComfyUIConfig, prepareComfyTask, suggestComfyUIBindings } from '@/features/canvas/infrastructure/comfyuiGateway';
 import { createComfyUIAdapter, createComfyUIJob, type ComfyUIJobSnapshot, type ComfyUIDependencies, type ComfyUIAdapter } from '../adapters/comfyui/adapter';
 import type { ComfyUIBindings } from '../adapters/comfyui/bindings';
 import { applyComfyUIAuth, resolveComfyUIProviderAuth, resolveComfyUIUrls, type ComfyUIAuth } from '../adapters/comfyui/url';
-import { asRecord, nodeInputs, setInput } from '../adapters/comfyui/workflow';
+import { asRecord, nodeInputs, setInput, videoFormat } from '../adapters/comfyui/workflow';
 import { resolveLoraForCapability } from '@/features/channels/application/loraCatalog';
 import { loraLibraryKey } from '@/features/channels/application/loraSync';
 import { baseModelMismatch } from '@/features/channels/application/loraNaming';
@@ -128,17 +131,35 @@ async function save(id: string, patch: Partial<GenerationJobStatus>, create = fa
       localStorage.setItem(browserJobsKey, JSON.stringify(records));
     }
   } catch (cause) { throw new ComfyPersistenceError(cause); }
+  // An event can arrive during the asynchronous database write.
+  const live = jobs.get(id);
+  if (live && next.status === 'running' && live !== next && live.progress_transport) {
+    Object.assign(next, { progress_transport: live.progress_transport, current_node: live.current_node,
+      step: live.step, total_steps: live.total_steps, progress: live.progress });
+  }
   jobs.set(id, next);
+}
+
+export function comfyRequestRefs(request: GenerateRequest): JobInput['refs'] {
+  return [
+    ...(request.reference_images ?? []).map((path, index) => ({
+      kind: 'image' as const, assetId: `image-${index}`, path, mime: /^data:([^;,]+)/.exec(path)?.[1] ?? 'image/png',
+    })),
+    ...(request.reference_videos ?? []).map((path, index) => ({
+      kind: 'video' as const, assetId: `video-${index}`, path, mime: videoFormat(path).mime,
+    })),
+  ];
 }
 
 /** Legacy config is detached; legacy geometry/H3 semantics remain authoritative. */
 export function comfyChannelJobFromRequest(cfg: CustomProviderConfig, model: string, request: GenerateRequest, id: string): ComfyExecutionSnapshot {
-  const config = parseComfyUIConfig(cfg, model);
-  if (request.reference_videos?.length || request.reference_audios?.length) throw new Error('ComfyUI 参考素材目前只支持图片');
+  const count = request.reference_images?.length ?? 0;
+  const { config, workflow: prepared } = prepareComfyTask(parseComfyUIConfig(cfg, model), request,
+    Array.from({ length: count }, (_, index) => `reference-${index + 1}.png`));
   const legacyBindings = { ...suggestComfyUIBindings(config.workflow), ...Object.fromEntries(Object.entries(config.bindings).filter(([name, value]) => name !== 'images' && name !== 'loras' && value)) };
   legacyBindings.images = config.bindings.images.length ? config.bindings.images : suggestComfyUIBindings(config.workflow).images;
-  const count = request.reference_images?.length ?? 0;
-  const workflow = prepareComfyUIWorkflow(config, request, Array.from({ length: count }, (_, index) => `reference-${index + 1}.png`));
+  const { graph: workflow, slots: loraSlots } = prepareNodeControls(prepared,
+    (config.bindings as { loras?: LoraSlot[] }).loras, request.extra_params);
   // Upload names are not known yet. Keep original server filenames in the snapshot.
   for (const binding of legacyBindings.images) setInput(workflow, binding, nodeInputs(config.workflow, binding.nodeId)[binding.input]);
   if (legacyBindings.prompt) setInput(workflow, legacyBindings.prompt, nodeInputs(config.workflow, legacyBindings.prompt.nodeId)[legacyBindings.prompt.input]);
@@ -152,7 +173,7 @@ export function comfyChannelJobFromRequest(cfg: CustomProviderConfig, model: str
   }
   legacyBindings.images.forEach((binding, index) => { bindings[`image${index + 1}`] = binding; });
   if (config.outputNodeIds[0]) bindings.output = { nodeId: config.outputNodeIds[0], input: '$output' };
-  const loraSlots = (config.bindings as unknown as { loras?: { nodeId: string; nameInput: string; strengthInput?: string; capability?: string }[] }).loras;
+
   // A slot that names a capability resolves to the single tagged LoRA, so tagging once is enough.
   let loraSelections = asRecord(request.extra_params?.loras);
   if (!loraSelections && loraSlots?.length) {
@@ -193,10 +214,8 @@ export function comfyChannelJobFromRequest(cfg: CustomProviderConfig, model: str
   // The snapshot deliberately blanks the prompt; the adapter writes it at submit time.
   if (triggerWords.length) params.loraTriggers = triggerWords as unknown as JsonValue;
   const job = createComfyUIJob({ jobId: id, channelId: cfg.id, modelId: model, prompt: request.prompt, params,
-    operation: config.mediaType === 'video' ? 'video.generate' : count ? 'image.edit' : 'image.generate', refs: (request.reference_images ?? []).map((path, index) => ({
-      kind: 'image', assetId: `image-${index}`, path, mime: /^data:([^;,]+)/.exec(path)?.[1] ?? 'image/png',
-    })), count: 1 }, { baseUrl: cfg.baseUrl, workflow,
-    bindings: { ...bindings, ...(loraSlots?.length ? { loras: loraSlots } : {}) } as typeof bindings,
+    operation: config.mediaType === 'video' ? 'video.generate' : count ? 'image.edit' : 'image.generate', refs: comfyRequestRefs(request), count: 1 }, { baseUrl: cfg.baseUrl, workflow,
+    bindings: { ...bindings, loras: loraSlots },
     auth, mediaKind: config.mediaType,
     comfyOrgKeyRequired: Boolean(secrets.comfyOrgKey), outputNodeIds: config.outputNodeIds });
   const snapshot: ComfyExecutionSnapshot = { version: 2, adapter: 'comfyui', input: { ...job, prompt: '', refs: [] }, pollIntervalMs: config.pollIntervalMs, pollTimeoutMs: config.pollTimeoutMs,
@@ -208,8 +227,12 @@ export function comfyChannelJobFromRequest(cfg: CustomProviderConfig, model: str
 function dependencies(id: string, snapshot: ComfyExecutionSnapshot, secrets: Secrets): ComfyUIDependencies {
   const network = { ...useSettingsStore.getState().generationNetworkSettings, route: jobs.get(id)?.network_route ?? useSettingsStore.getState().generationNetworkSettings.route };
   const http = createChannelHttpTransport(network);
+  // A fresh name per submission keeps a leftover file from blocking the upload.
+  const uploadStamp = Date.now().toString(36);
   const base = adapterSnapshot(snapshot);
-  const wsSupported = network.route === 'system' && !['bearer', 'header'].includes(base.auth.mode)
+  const localDirect = network.route === 'direct' && isTauri() &&
+    ['127.0.0.1', 'localhost', '[::1]'].includes(new URL(base.urls.ws).hostname);
+  const wsSupported = (network.route === 'system' || localDirect) && !['bearer', 'header'].includes(base.auth.mode)
     && !(snapshot.recoveryRoute?.headerNames ?? snapshot.headerNames).length;
   return { getSecrets: async () => ({ apiKey: keyWithPrefix(snapshot, secrets), comfyOrgKey: secrets.comfyOrgKey }),
     ...(wsSupported ? { ws: (async (source, callbacks, headers) => {
@@ -223,8 +246,14 @@ function dependencies(id: string, snapshot: ComfyExecutionSnapshot, secrets: Sec
       return openComfyProgressSocket(url.href, callbacks, headers);
     }) satisfies NonNullable<ComfyUIDependencies['ws']> } : {}),
     onProgress: (jobId, progress) => {
+      if (!progress) publishComfyProgress(jobId, null);
       const current = jobs.get(jobId);
       if (!current || terminal(current.status) || current.status === 'materializing') return;
+      if (progress) {
+        const node = progress.currentNode ? base.workflow[progress.currentNode] : undefined;
+        const nodeName = typeof node?.class_type === 'string' ? node.class_type : undefined;
+        publishComfyProgress(jobId, { ...progress, nodeName });
+      }
       jobs.set(jobId, { ...current, progress_transport: progress ? 'websocket' : 'polling',
         progress: progress?.progress, current_node: progress?.currentNode ?? undefined,
         step: progress?.step, total_steps: progress?.totalSteps });
@@ -245,7 +274,7 @@ function dependencies(id: string, snapshot: ComfyExecutionSnapshot, secrets: Sec
       }
       const body = request.body?.mode === 'json' ? { mode: 'json' as const, json: request.body.json as JsonValue }
         : request.body?.mode === 'multipart' ? { mode: 'multipart' as const, fields: request.body.fields, files: request.body.files.map(({ name, file }) => ({ name, path: file.path,
-          filename: `canvas-${file.assetId}.${file.mime.split('/')[1]?.replace('jpeg', 'jpg') ?? 'png'}`, mime: file.mime })) } : { mode: 'none' as const };
+          filename: `canvas-${file.assetId}-${uploadStamp}.${file.kind === 'video' ? videoFormat(file.path).extension : file.mime.split('/')[1]?.replace('jpeg', 'jpg') ?? 'png'}`, mime: file.mime })) } : { mode: 'none' as const };
       const response = await http({ ...request, url: url.href, headers, body });
       let payload: unknown;
       // The channel transport hands back the decoded body as bodyText; any other field reads as empty.
@@ -337,12 +366,13 @@ async function materialize(id: string, snapshot: ComfyExecutionSnapshot, secrets
 async function poll(id: string, snapshot: ComfyExecutionSnapshot, secrets: Secrets, signal?: AbortSignal, submittedAdapter?: ComfyUIAdapter): Promise<void> {
   const adapter = submittedAdapter ?? createComfyUIAdapter(dependencies(id, snapshot, secrets));
   try {
-    const deadline = Date.now() + snapshot.pollTimeoutMs;
+    let deadline = Date.now() + snapshot.pollTimeoutMs;
+    let lastCheck = false;
     await save(id, { status: 'running', phase: 'poll', error: null, resumable: true,
       progress_transport: jobs.get(id)?.progress_transport ?? 'polling' });
-    while (Date.now() < deadline) {
+    while (true) {
       signal?.throwIfAborted();
-      const result = await adapter.poll!(executionInput(snapshot), jobs.get(id)!.external_task_id!, signal);
+      const result = await adapter.poll(executionInput(snapshot), jobs.get(id)!.external_task_id!, signal, lastCheck);
       signal?.throwIfAborted();
       if (result.state === 'done') { await materialize(id, snapshot, secrets, result.outputs, signal); return; }
       if (result.state === 'failed') {
@@ -350,6 +380,20 @@ async function poll(id: string, snapshot: ComfyExecutionSnapshot, secrets: Secre
         await save(id, { status: recoverable ? 'recoverable_wait' : 'failed', phase: 'poll', error: redact(result.error.message, secrets),
           error_category: result.error.category, resumable: recoverable });
         return;
+      }
+      if (lastCheck) break;
+      const activity = adapter.lastActivity(id);
+      if (activity !== undefined) deadline = Math.max(deadline, activity + snapshot.pollTimeoutMs);
+      if (Date.now() >= deadline) {
+        const queued = await adapter.isQueued(executionInput(snapshot), jobs.get(id)!.external_task_id!, signal)
+          .catch(() => false);
+        signal?.throwIfAborted();
+        if (!queued && (adapter.lastActivity(id) ?? 0) <= deadline - snapshot.pollTimeoutMs) {
+          // A job may finish between the history check and the queue check.
+          lastCheck = true;
+          continue;
+        }
+        deadline = Date.now() + snapshot.pollTimeoutMs;
       }
       await save(id, { last_poll_at: Date.now() });
       const { promise, resolve, reject } = Promise.withResolvers<void>();
@@ -360,8 +404,8 @@ async function poll(id: string, snapshot: ComfyExecutionSnapshot, secrets: Secre
       if (signal?.aborted) abort();
       await promise;
     }
-    await save(id, { status: 'unknown', phase: 'poll', error: '查询超时；已保留上游任务 ID，不会自动重新提交', error_category: 'timeout', resumable: true });
-  } finally { adapter.dispose(id); }
+    await save(id, { status: 'recoverable_wait', phase: 'poll', error: '已提交，暂时查不到结果。可安全恢复查询，不会重新生成。', error_category: 'timeout', resumable: true });
+  } finally { adapter.dispose(id); publishComfyProgress(id, null); }
 }
 async function failure(id: string, cause: unknown, secrets?: Secrets): Promise<void> {
   const record = jobs.get(id);
@@ -387,7 +431,7 @@ export async function submitComfyChannelJob(cfg: CustomProviderConfig, model: st
   const id = `custom-local-comfy-v2-${crypto.randomUUID()}`;
   const snapshot = comfyChannelJobFromRequest(cfg, model, request, id);
   const secrets = readSecrets(cfg, model);
-  const refs = (request.reference_images ?? []).map((path, index) => ({ kind: 'image' as const, assetId: `image-${index}`, path, mime: /^data:([^;,]+)/.exec(path)?.[1] ?? 'image/png' }));
+  const refs = comfyRequestRefs(request);
   // The adapter preview validates all bindings before durable creation or upload.
   createComfyUIAdapter(dependencies(id, snapshot, secrets)).preview!({ ...snapshot.input, prompt: request.prompt, refs });
   await save(id, { status: 'queued', phase: 'prepare', provider_id: cfg.id, model_id: model, media_type: adapterSnapshot(snapshot).mediaKind,
@@ -461,6 +505,9 @@ export async function getComfyChannelJobAsync(id: string): Promise<GenerationJob
   if (record && !active.has(id) && ['running', 'materializing'].includes(record.status) && record.external_task_id) {
     void recoverComfyChannelJob(id).catch((cause: unknown) => failure(id, cause));
   }
+  // The first persistent status update can still be in flight after a manual resume.
+  if (record && active.has(id) && record.external_task_id && ['unknown', 'recoverable_wait'].includes(record.status))
+    return { ...getComfyChannelJob(id), status: 'running', phase: 'poll', error: null };
   return getComfyChannelJob(id);
 }
 /** Recovery is GET/download only, including unknown submissions. */

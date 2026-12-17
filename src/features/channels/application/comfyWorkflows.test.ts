@@ -99,3 +99,14 @@ describe('ComfyUI workflow collection persistence', () => {
     expect(() => resolveComfyUIWorkflow(provider, 'deleted')).toThrow();
   });
 });
+
+it('imports a batch atomically and preserves the current workflow', async () => {
+  const store = useCustomProvidersStore.getState();
+  await store.replaceAll([legacy()]);
+  const current = () => readComfyUIWorkflows(useCustomProvidersStore.getState().providers[0]);
+  const item = (id: string) => ({ id, name: id, mediaType: 'image' as const, config: { ...config(), sourcePath: id + '.json' } });
+  await store.importComfyWorkflows(legacy().id, [item('a'), item('b')]);
+  expect(current().selectedWorkflowId).toBe('saved-old-model');
+  await expect(store.importComfyWorkflows(legacy().id, [item('c'), item('a')])).rejects.toThrow();
+  expect(current().workflows.map(w => w.id)).toEqual(['saved-old-model', 'a', 'b']);
+});

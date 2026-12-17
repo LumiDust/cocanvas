@@ -1,3 +1,4 @@
+import { useComfyProgress } from '@/features/channels/runtime/comfyLiveProgress';
 import { useEffect, useState, type ReactNode } from 'react';
 import { AlertTriangle, CircleHelp, PauseCircle } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -74,8 +75,22 @@ export function ResultProblemFace({ face, failedTitle, action }: { face: ResultF
   return null;
 }
 
-/** Estimated progress for long jobs; ticks on its own so the node body does not re-render. */
-export function GenerationProgress({ startedAt, expectedDurationMs }: { startedAt: number | null; expectedDurationMs: number }) {
+function LiveBar({ jobId }: { jobId: string }) {
+  const value = useComfyProgress(state => state[jobId]?.progress);
+  const { t } = useTranslation();
+  if (value === undefined) return null;
+  return <div className="node-progress" role="progressbar" aria-label={t('ui.comfy.nodeProgress')}
+    aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(value * 100)}>
+    <div className="node-progress__bar" style={{ transform: `scaleX(${value})` }} />
+  </div>;
+}
+
+export function GenerationProgress({ jobId, ...props }: { jobId?: string | null; startedAt: number | null; expectedDurationMs: number }) {
+  if (jobId?.startsWith('custom-local-comfy-v2-')) return <LiveBar jobId={jobId} />;
+  return <EstimatedProgress {...props} />;
+}
+
+function EstimatedProgress({ startedAt, expectedDurationMs }: { startedAt: number | null; expectedDurationMs: number }) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 200);
@@ -91,10 +106,12 @@ export function GenerationProgress({ startedAt, expectedDurationMs }: { startedA
 
 /** "Waiting for result" that switches to "still waiting (N min)" after two minutes. */
 export function WaitingLabel({
+  jobId,
   startedAt,
   render,
 }: {
   startedAt: number | null;
+  jobId?: string | null;
   render: (delayedMinutes: number | null) => ReactNode;
 }) {
   const [now, setNow] = useState(() => Date.now());
@@ -102,6 +119,18 @@ export function WaitingLabel({
     const timer = window.setInterval(() => setNow(Date.now()), 15_000);
     return () => window.clearInterval(timer);
   }, []);
+  const step = useComfyProgress(state => jobId ? state[jobId] : undefined);
+  const { t } = useTranslation();
+  if (step?.completed) return <>{t('ui.comfy.collectingResult')}</>;
+  if (step?.currentNode || step?.progress !== undefined) {
+    const name = step.nodeName || t('ui.comfy.nodeProgress');
+    return <span className="inline-flex max-w-full flex-col items-center gap-1">
+      <strong className="break-all">{name}{step.currentNode ? ' #' + step.currentNode : ''}</strong>
+      {step.progress !== undefined && <span className="font-medium tabular-nums text-primary">
+        {t('ui.comfy.nodeProgress')} · {step.step}/{step.totalSteps} · {Math.round(step.progress * 100)}%
+      </span>}
+    </span>;
+  }
   const minutes = startedAt === null ? 0 : Math.floor(Math.max(0, now - startedAt) / 60_000);
   return <>{render(minutes >= 2 ? minutes : null)}</>;
 }

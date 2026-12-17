@@ -1,4 +1,5 @@
 export type SettingsCategory =
+  | 'loraLibrary'
   | 'providers'
   | 'providersAdd'
   | 'providersNew'

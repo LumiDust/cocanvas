@@ -1,3 +1,5 @@
+import { useComfyProgress } from './comfyLiveProgress';
+import { buildVideoModelCatalog } from '@/features/canvas/application/videoModelCatalog';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as Tauri from '@tauri-apps/api/core';
 import type * as AI from '@/commands/ai';
@@ -52,6 +54,72 @@ beforeEach(async () => {
 afterEach(async () => { await useCustomProvidersStore.getState().replaceAll([]); vi.unstubAllGlobals(); });
 
 describe('ComfyUI original-task recovery routing', () => {
+  it('returns a completed job to a stale canvas after reload without submitting again', async () => {
+    const id = 'custom-local-comfy-v2-late-success';
+    records.set(id, { job_id: id, status: 'succeeded', result: 'local.mp4', media_type: 'video', resumable: false });
+    const { retryCustomProviderJob } = await import('@/features/canvas/infrastructure/providerGateway');
+    expect(await retryCustomProviderJob(id)).toBe(true);
+    expect(getComfyChannelJob(id)).toMatchObject({ status: 'succeeded', result: 'local.mp4' });
+    expect(mocks.http).not.toHaveBeenCalled();
+  });
+
+  it.each(['queue_running', 'queue_pending', 'finished', 'gone'])('checks %s for the original task at timeout', async queue => {
+    vi.stubGlobal('WebSocket', undefined);
+    const cfg = provider('timeout-' + queue);
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now');
+    let queries = 0;
+    mocks.http.mockImplementation(async (call: CustomHttpRequest) => {
+      if (call.method === 'POST') return { status: 200, text: '{"prompt_id":"slow"}' };
+      if (call.url.endsWith('/queue')) {
+        return { status: 200, text: JSON.stringify({ [queue]: [[1, 'slow']], queue_other: [] }) };
+      }
+      if (++queries === 1) clock.mockReturnValue(now + 6000);
+      return { status: 200, text: JSON.stringify(queries > 1 && queue !== 'gone' ? history('slow') : {}) };
+    });
+    try {
+      const id = await submitComfyChannelJob(cfg, 'workflow', request);
+      const result = await recoverComfyChannelJob(id);
+      expect(result.status).toBe(queue === 'gone' ? 'recoverable_wait' : 'succeeded');
+      expect(mocks.http.mock.calls.some(([call]) => call.url.endsWith('/queue'))).toBe(true);
+      expect(mocks.http.mock.calls.filter(([call]) => call.method === 'POST')).toHaveLength(1);
+    } finally { clock.mockRestore(); }
+  });
+
+  it('defers the idle timeout when a matching step arrives near the deadline', async () => {
+    let emit!: (data: unknown) => void;
+    class Socket {
+      onopen?: () => void;
+      onmessage?: (event: { data: string }) => void;
+      close() {}
+      constructor() {
+        emit = data => this.onmessage?.({ data: JSON.stringify(data) });
+        queueMicrotask(() => this.onopen?.());
+      }
+    }
+    vi.stubGlobal('WebSocket', Socket);
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    let queried = false;
+    mocks.http.mockImplementation(async (call: CustomHttpRequest) => {
+      if (call.method === 'POST') return { status: 200, text: '{"prompt_id":"live-idle"}' };
+      if (!queried) {
+        queried = true;
+        clock.mockReturnValue(now + 4900);
+        emit({ type: 'progress', data: { prompt_id: 'live-idle', node: '6', value: 1, max: 4 } });
+        clock.mockReturnValue(now + 5100);
+        setTimeout(() => emit({ type: 'execution_success', data: { prompt_id: 'live-idle' } }), 10);
+        return { status: 200, text: '{}' };
+      }
+      return { status: 200, text: JSON.stringify(history('live-idle')) };
+    });
+    try {
+      const id = await submitComfyChannelJob(provider('live-idle'), 'workflow', request);
+      expect(await recoverComfyChannelJob(id)).toMatchObject({ status: 'succeeded' });
+      expect(mocks.http.mock.calls.some(([call]) => call.url.endsWith('/queue'))).toBe(false);
+    } finally { clock.mockRestore(); }
+  });
+
   it('shares the live socket across submit and poll and exposes real node/step progress', async () => {
     class Socket {
       static instances: Socket[] = [];
@@ -78,9 +146,11 @@ describe('ComfyUI original-task recovery routing', () => {
     expect(getComfyChannelJob(id)).toMatchObject({ progress: 0.25, current_node: '6', step: 3, total_steps: 12, progress_transport: 'websocket' });
     socket.onmessage?.({ data: JSON.stringify({ type: 'progress', data: { prompt_id: 'another-task', value: 12, max: 12 } }) });
     expect(getComfyChannelJob(id).progress).toBe(0.25);
+    expect(useComfyProgress.getState()[id]).toMatchObject({ nodeName: 'CLIPTextEncode', step: 3, totalSteps: 12 });
     response.resolve({ status: 200, text: JSON.stringify(history('live-task')) });
     expect(await recoverComfyChannelJob(id)).toMatchObject({ status: 'succeeded' });
     expect(socket.close).toHaveBeenCalledOnce();
+    expect(useComfyProgress.getState()[id]).toBeUndefined();
     expect(mocks.http.mock.calls.filter(([call]) => call.method === 'POST')).toHaveLength(1);
     expect(JSON.stringify(records.get(id)?.poll_descriptor)).not.toContain('progress_transport');
   });
@@ -290,5 +360,99 @@ describe('ComfyUI original-task recovery routing', () => {
     expect(mocks.http.mock.calls.map(([call]) => [call.method, call.url])).toEqual([['GET', 'http://127.0.0.1:8488/history/original-prompt']]);
     expect(await reloaded.getComfyChannelRecoveryConnection(id)).toMatchObject({ selectedBaseUrl: 'http://127.0.0.1:8488', externalTaskId: 'original-prompt' });
     await reloadedStore.getState().replaceAll([]);
+  });
+});
+
+describe('ComfyUI canvas video references', () => {
+  function videoProvider(file = '') {
+    const cfg = provider('motion');
+    cfg.mediaType = 'video';
+    cfg.comfyWorkflows = { version: 1, selectedWorkflowId: 'workflow', workflows: [{
+      id: 'workflow', name: 'Motion', mediaType: 'video', config: {
+        workflow: {
+          '1': { class_type: 'LoadVideo', inputs: { file } },
+          '2': { class_type: 'LoadImage', inputs: { image: '' } },
+          '6': { class_type: 'CLIPTextEncode', inputs: { text: '' } },
+          '9': { class_type: 'SaveVideo', inputs: { video: ['1', 0] } },
+        },
+        bindings: { prompt: { nodeId: '6', input: 'text' }, images: [{ nodeId: '2', input: 'image' }] },
+        outputNodeIds: ['9'],
+      },
+    }] };
+    return cfg;
+  }
+  const image = 'data:image/png;base64,QUJD';
+  const video = 'data:video/webm;base64,REVG';
+
+  it('uploads only the connected image in a two-image H3 graph with optional video', async () => {
+    const cfg = videoProvider();
+    const config = cfg.comfyWorkflows!.workflows[0].config;
+    config.workflow['3'] = { class_type: 'LoadImage', inputs: { image: '' } };
+    config.workflow['4'] = { class_type: 'GetVideoComponents', inputs: { video: ['1', 0] } };
+    config.workflow['6'] = { class_type: 'MiniMaxH3ReferenceToVideo', inputs: {
+      prompt: '', 'ref_images.ref_image_0': ['2', 0], 'ref_images.ref_image_1': ['3', 0],
+      'ref_videos.ref_video_0': ['4', 0], 'ref_video_audios.ref_video_audio_0': ['4', 1],
+    } };
+    config.workflow['9'] = { class_type: 'SaveVideo', inputs: { video: ['6', 0] } };
+    config.bindings!.prompt!.input = 'prompt';
+    config.bindings!.images!.push({ nodeId: '3', input: 'image' });
+    expect(buildVideoModelCatalog([cfg])[0].inputSchema).toMatchObject({
+      images: { min: 0, max: 9 }, video: { min: 0, max: 3 },
+    });
+    mocks.http.mockResolvedValueOnce({ status: 200, text: '{"name":"face.png"}' })
+      .mockResolvedValueOnce({ status: 400, text: '{"error":"stop after submission"}' });
+    await submitComfyChannelJob(cfg, 'workflow', { ...request, reference_images: [image] });
+    await vi.waitFor(() => expect(mocks.http).toHaveBeenCalledTimes(2));
+    const graph = mocks.http.mock.calls[1][0].body.prompt;
+    expect(Object.keys(graph)).toEqual(['2', '6', '9']);
+    expect(graph['2'].inputs.image).toBe('face.png');
+    expect(graph['6'].inputs).toEqual({ prompt: request.prompt, 'ref_images.ref_image_0': ['2', 0] });
+    expect(config.workflow['1'].class_type).toBe('LoadVideo');
+  });
+
+  it('submits video with LoRA slots separate from scalar task bindings', async () => {
+    const cfg = videoProvider('server.mp4');
+    const config = cfg.comfyWorkflows!.workflows[0].config;
+    config.workflow['3'] = { class_type: 'LoraLoaderModelOnly', inputs: { lora_name: 'saved.safetensors', strength_model: 1 } };
+    const slot = { nodeId: '3', nameInput: 'lora_name', strengthInput: 'strength_model', capability: 'motion' };
+    config.bindings!.loras = [slot];
+    mocks.http.mockResolvedValueOnce({ status: 200, text: '{"name":"face.png"}' })
+      .mockResolvedValueOnce({ status: 400, text: '{"error":"stop after submission"}' });
+    const id = await submitComfyChannelJob(cfg, 'workflow', { ...request, reference_images: [image],
+      extra_params: { loras: { motion: { name: 'selected.safetensors', strength: 0.7 } } } });
+    await vi.waitFor(() => expect(mocks.http).toHaveBeenCalledTimes(2));
+    const snapshot = comfyExecutionSnapshotSchema.parse(records.get(id)?.poll_descriptor);
+    expect(snapshot.input.params.comfyuiSnapshot).toMatchObject({ loras: [slot] });
+    expect(snapshot.input.params.comfyuiSnapshot).not.toHaveProperty('bindings.loras');
+    expect(mocks.http.mock.calls[1][0].body.prompt['3'].inputs).toEqual({ lora_name: 'selected.safetensors', strength_model: 0.7 });
+  });
+
+  it('advertises the slot and blocks missing or excess video before upload', async () => {
+    const cfg = videoProvider();
+    expect(buildVideoModelCatalog([cfg])[0].inputSchema?.video).toMatchObject({ enabled: true, min: 1, max: 1 });
+    expect(buildVideoModelCatalog([videoProvider('default.mp4')])[0].inputSchema?.video.min).toBe(0);
+    const base = { ...request, reference_images: [image] };
+    await expect(submitComfyChannelJob(cfg, 'workflow', base)).rejects.toThrow('连接至少 1 个参考视频');
+    await expect(submitComfyChannelJob(cfg, 'workflow', { ...base, reference_videos: [video, video] })).rejects.toThrow('最多支持 1 个参考视频');
+    expect(mocks.http).not.toHaveBeenCalled();
+    expect(mocks.create).not.toHaveBeenCalled();
+  });
+
+  it.each(['', 'default.mp4'])('routes mixed uploads to their own nodes over the saved file "%s"', async file => {
+    const cfg = videoProvider(file);
+    mocks.http.mockImplementation(async (call: CustomHttpRequest) => {
+      if (call.bodyMode === 'multipart') return { status: 200, text: JSON.stringify({
+        name: call.multipart?.files?.[0]?.mimeType === 'video/webm' ? 'clip.webm' : 'face.png', subfolder: 'incoming',
+      }) };
+      return { status: 400, text: '{"error":"stop after submission"}' };
+    });
+    const id = await submitComfyChannelJob(cfg, 'workflow', { ...request, reference_images: [image], reference_videos: [video] });
+    await vi.waitFor(() => expect(mocks.http).toHaveBeenCalledTimes(3));
+    const calls = mocks.http.mock.calls.map(([call]) => call);
+    expect(calls[1].multipart.files[0]).toMatchObject({ name: 'image', fileName: expect.stringMatching(/\.webm$/), dataUrl: video });
+    expect(calls[2].body.prompt['1'].inputs.file).toBe('incoming/clip.webm');
+    expect(calls[2].body.prompt['2'].inputs.image).toBe('incoming/face.png');
+    expect(cfg.comfyWorkflows!.workflows[0].config.workflow['1'].inputs).toEqual({ file });
+    expect(JSON.stringify(records.get(id)?.poll_descriptor)).not.toContain('base64');
   });
 });

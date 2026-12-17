@@ -20,11 +20,6 @@ export function parseLoraNames(body: unknown): string[] {
 export async function syncProviderLoras(providerId: string, load: () => Promise<unknown>, loadMeta?: (file: string) => Promise<unknown>): Promise<number> {
   const names = parseLoraNames(await load());
   useLoraLibraryStore.getState().sync(providerId, names);
-  // First sight of a file gets a readable alias and capability tags; later edits always win.
-  for (const entry of useLoraLibraryStore.getState().libraries[providerId]?.entries ?? []) {
-    if (entry.alias || entry.tags.length) continue;
-    useLoraLibraryStore.getState().annotate(providerId, entry.id, { alias: suggestAlias(entry.file), tags: suggestTags(entry.file) });
-  }
   if (loadMeta) {
     const entries = useLoraLibraryStore.getState().libraries[providerId]?.entries ?? [];
     await Promise.all(entries.map(async (entry) => {
@@ -34,6 +29,14 @@ export async function syncProviderLoras(providerId: string, load: () => Promise<
         useLoraLibraryStore.getState().annotate(providerId, entry.id, { baseModel: facts.baseModel, triggerWords: facts.triggerWords });
       } catch { /* metadata is optional; a missing endpoint must not break the sync */ }
     }));
+  }
+  // Aliases compose from the real base model when metadata exists, so this runs after the fetch.
+  for (const entry of useLoraLibraryStore.getState().libraries[providerId]?.entries ?? []) {
+    if (entry.alias && entry.tags.length) continue;
+    useLoraLibraryStore.getState().annotate(providerId, entry.id, {
+      ...(entry.alias ? {} : { alias: suggestAlias(entry.file, entry.baseModel) }),
+      ...(entry.tags.length ? {} : { tags: suggestTags(entry.file) }),
+    });
   }
   return names.length;
 }

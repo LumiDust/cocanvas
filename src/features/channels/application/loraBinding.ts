@@ -56,6 +56,64 @@ export function planLoraPatches(
   return { patches, unresolved };
 }
 
+/** One declared slot as a node UI sees it: the selection key, and the tag it filters the library by. */
+export interface LoraSlotChoice {
+  key: string;
+  capability?: string;
+  nodeId: string;
+}
+
+/**
+ * Selection keys a workflow declares, in graph order. Slots that share a capability are one
+ * choice, so the picker never shows the same tag twice.
+ */
+export function declaredLoraSlots(slots: readonly LoraSlot[]): LoraSlotChoice[] {
+  const seen = new Set<string>();
+  const choices: LoraSlotChoice[] = [];
+  for (const slot of slots) {
+    const key = slot.capability ?? slot.nodeId;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    choices.push({ key, ...(slot.capability ? { capability: slot.capability } : {}), nodeId: slot.nodeId });
+  }
+  return choices;
+}
+
+function recordOrUndefined(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+}
+
+/** Read one slot's choice out of `extra_params.loras`; malformed entries read as "nothing chosen". */
+export function readLoraChoice(extraParams: Record<string, unknown> | undefined, key: string): LoraSlotSelection | undefined {
+  const value = recordOrUndefined(recordOrUndefined(extraParams)?.loras)?.[key];
+  const entry = recordOrUndefined(value);
+  const name = entry?.name;
+  if (typeof name !== 'string' || !name.trim()) return undefined;
+  const strength = entry?.strength;
+  return { name, ...(typeof strength === 'number' && Number.isFinite(strength) ? { strength } : {}) };
+}
+
+/**
+ * Write one slot's choice, dropping the key (and the whole bag) when it is cleared, so an
+ * untouched node never ships an empty `loras` object to the server.
+ */
+export function writeLoraChoice(
+  extraParams: Record<string, unknown> | undefined,
+  key: string,
+  choice: LoraSlotSelection | undefined,
+): Record<string, unknown> {
+  const loras = { ...(recordOrUndefined(recordOrUndefined(extraParams)?.loras) ?? {}) };
+  if (choice && choice.name.trim()) {
+    loras[key] = { name: choice.name, ...(choice.strength !== undefined ? { strength: choice.strength } : {}) };
+  } else {
+    delete loras[key];
+  }
+  const next = { ...(recordOrUndefined(extraParams) ?? {}) };
+  if (Object.keys(loras).length) next.loras = loras;
+  else delete next.loras;
+  return next;
+}
+
 /** Apply patches to a cloned workflow; unknown nodes are reported rather than silently skipped. */
 export function applyLoraPatches(
   workflow: Record<string, Record<string, unknown>>,

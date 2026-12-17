@@ -45,6 +45,8 @@ regex = "1"
 tempfile = "3"
 toml_edit = "0.23"
 keyring = { version = "4.2", default-features = false, features = ["v1"] }
+tokio-tungstenite = "0.28"
+futures-util = "0.3"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

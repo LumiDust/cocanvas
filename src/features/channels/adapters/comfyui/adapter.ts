@@ -2,12 +2,12 @@ import type { ChannelAdapter, ChannelError, JobInput, JobRef, JsonValue, Output,
 import { detectComfyUIBindings, type ComfyUIBindings } from './bindings';
 import { parseComfyUIProgress, type ComfyUIProgress } from './progress';
 import { applyComfyUIAuth, comfyUIHistoryUrl, comfyUIViewUrl, comfyUIWebSocketUrl, resolveComfyUIUrls, type ComfyUIAuth, type ComfyUIAuthConfig, type ComfyUIResolvedUrls } from './url';
-import { asRecord, cloneWorkflow, historyError, nonemptyString, outputFile, safeKey, setInput, uploadedImageName, type ComfyUIWorkflow } from './workflow';
+import { asRecord, cloneWorkflow, historyError, nonemptyString, outputFile, safeKey, setInput, uploadedImageName, videoSlots, type ComfyUIWorkflow } from './workflow';
 
 export interface ComfyUIConfig {
   baseUrl: string;
   workflow: unknown;
-  bindings?: ComfyUIBindings;
+  bindings?: ComfyUIBindings & { loras?: ComfyUILoraSlot[] };
   outputNodeIds?: string[];
   auth?: ComfyUIAuthConfig;
   comfyOrgKeyRequired?: boolean;
@@ -43,21 +43,29 @@ export interface ComfyUIDependencies {
   onProgress?(jobId: string, progress: ComfyUIProgress | null): void;
 }
 
-export interface ComfyUIAdapter extends ChannelAdapter { dispose(jobId: string): void }
+export interface ComfyUIAdapter extends ChannelAdapter {
+  dispose(jobId: string): void;
+  poll(job: JobInput, taskId: string, signal?: AbortSignal, forceHistory?: boolean): Promise<PollResult>;
+  lastActivity(jobId: string): number | undefined;
+  isQueued(job: JobInput, taskId: string, signal?: AbortSignal): Promise<boolean>;
+}
 
 /** Call before persisting the job. No credential values enter the snapshot. */
 export function createComfyUIJob(job: JobInput, config: ComfyUIConfig): JobInput {
   const workflow = cloneWorkflow(config.workflow);
-  const detected = detectComfyUIBindings(workflow, job.refs.length);
+  const detected = detectComfyUIBindings(workflow, job.refs.filter(ref => ref.kind === 'image').length);
   const bindings: ComfyUIBindings = {};
   for (const [parameter, detection] of Object.entries(detected)) {
     if (detection.binding) bindings[parameter as keyof ComfyUIBindings] = detection.binding;
   }
-  Object.assign(bindings, config.bindings);
+  if (job.operation === 'video.generate') {
+    videoSlots(workflow).forEach(({ nodeId, input }, i) => { bindings[`video${i + 1}`] = { nodeId, input }; });
+  }
+  // Snapshot bindings contain only scalar input mappings. LoRA slots have their own array.
+  const { loras: loraSlots, ...inputBindings } = config.bindings ?? {};
+  Object.assign(bindings, inputBindings);
   const auth: ComfyUIAuthConfig = config.auth?.mode === 'header' || config.auth?.mode === 'query'
     ? { mode: config.auth.mode, name: config.auth.name } : { mode: config.auth?.mode ?? 'none' };
-  // LoRA slots travel with the snapshot so recovery never re-reads edited settings.
-  const loraSlots = (config.bindings as unknown as { loras?: ComfyUILoraSlot[] } | undefined)?.loras;
   const snapshot: ComfyUIJobSnapshot = {
     workflow, bindings, urls: resolveComfyUIUrls(config.baseUrl), auth,
     ...(loraSlots?.length ? { loras: loraSlots.map((slot) => ({ ...slot })) } : {}),
@@ -91,14 +99,22 @@ function channelError(message: string, status?: number): ChannelError {
 function patchWorkflow(snapshot: ComfyUIJobSnapshot, job: JobInput, uploadedNames: string[]): ComfyUIWorkflow {
   const workflow = cloneWorkflow(snapshot.workflow);
   if (!snapshot.bindings.prompt) throw new Error('请选择 ComfyUI 提示词节点及其输入字段。');
+  const uploads = new Map<string, string>();
+  const counts = { image: 0, video: 0 };
+  job.refs.forEach((ref, index) => {
+    if (ref.kind !== 'image' && ref.kind !== 'video') throw new Error('ComfyUI 暂不支持此参考素材类型。');
+    const key = `${ref.kind}${++counts[ref.kind]}` as const;
+    if (!snapshot.bindings[key]) throw new Error(`请选择 ComfyUI ${ref.kind === 'video' ? '参考视频' : '参考图'} ${counts[ref.kind]} 的输入字段。`);
+    uploads.set(key, uploadedNames[index]);
+  });
   for (const [parameter, binding] of Object.entries(snapshot.bindings)) {
     if (!binding || parameter === 'loras') continue;
     if (!safeKey(binding.nodeId) || !Object.prototype.hasOwnProperty.call(workflow, binding.nodeId)) throw new Error(`ComfyUI 绑定节点 ${binding.nodeId} 不存在。`);
     if (parameter === 'output') continue;
-    const image = /^image([1-9]\d*)$/.exec(parameter);
+
     const triggers = Array.isArray(job.params.loraTriggers) ? job.params.loraTriggers.filter((word): word is string => typeof word === 'string' && !job.prompt.includes(word)) : [];
     const promptText = triggers.length ? triggers.join(', ') + ', ' + job.prompt : job.prompt;
-    const value = parameter === 'prompt' ? promptText : image ? uploadedNames[Number(image[1]) - 1] : job.params[parameter];
+    const value = parameter === 'prompt' ? promptText : /^(image|video)\d+$/.test(parameter) ? uploads.get(parameter) : job.params[parameter];
     // Validate all configured bindings before uploads, even if a value is unused.
     const inputs = asRecord(workflow[binding.nodeId].inputs);
     if (!inputs || !safeKey(binding.input) || !Object.prototype.hasOwnProperty.call(inputs, binding.input)) throw new Error(`ComfyUI 节点 ${binding.nodeId} 没有输入字段 ${binding.input}。`);
@@ -115,10 +131,8 @@ function patchWorkflow(snapshot: ComfyUIJobSnapshot, job: JobInput, uploadedName
     if (slot.strengthInput && typeof selection.strength === 'number') inputs[slot.strengthInput] = Math.min(2, Math.max(0, selection.strength));
     node.inputs = inputs;
   }
-  job.refs.forEach((ref, index) => {
-    if (ref.kind !== 'image') throw new Error('ComfyUI 参考素材目前只支持图片。');
-    if (!snapshot.bindings[`image${index + 1}`]) throw new Error(`请选择 ComfyUI 参考图 ${index + 1} 的输入字段。`);
-  });
+  if (snapshot.mediaKind === 'video' && videoSlots(workflow).some(slot => slot.required))
+    throw new Error('请连接画布参考视频。');
   return workflow;
 }
 
@@ -156,10 +170,17 @@ export function createComfyUIAdapter(dependencies: ComfyUIDependencies): ComfyUI
         message(data) {
           const session = sessions.get(job.jobId);
           const progress = parseComfyUIProgress(data);
-          if (session?.token !== token || !session.taskId || !progress || (progress.promptId && progress.promptId !== session.taskId)) return;
-          // A new executing node starts a new sampler; never carry the old node's percentage.
-          session.progress = progress.type === 'executing' ? progress : { ...session.progress, ...progress };
-          session.updatedAt = Date.now();
+          if (session?.token !== token || !session.taskId || !progress || progress.type === 'status'
+              || progress.promptId !== session.taskId) return;
+          const previous = session.progress;
+          const changed = progress.currentNode !== undefined && previous?.currentNode !== progress.currentNode;
+          const next = changed || !previous ? progress : { ...previous, ...progress };
+          if (previous && !changed && previous.type === next.type && previous.step === next.step &&
+              previous.totalSteps === next.totalSteps && previous.completed === next.completed && previous.error === next.error) return;
+          session.progress = next;
+          // Only activity on this prompt can extend its idle deadline.
+          if (changed || !previous || next.type === 'executed' || (next.step ?? 0) > (previous.step ?? 0))
+            session.updatedAt = Date.now();
           dependencies.onProgress?.(job.jobId, session.progress);
         },
         close() { if (sessions.get(job.jobId)?.token === token || pendingSockets.get(job.jobId) === token) stop(job.jobId); },
@@ -173,6 +194,20 @@ export function createComfyUIAdapter(dependencies: ComfyUIDependencies): ComfyUI
   };
   return {
     dispose(jobId) { stop(jobId); attempted.delete(jobId); },
+    lastActivity(jobId) { return sessions.get(jobId)?.updatedAt; },
+    async isQueued(job, taskId, signal) {
+      const snapshot = readSnapshot(job);
+      const { auth } = await credentials(job, snapshot);
+      const response = await dependencies.http({
+        method: 'GET', ...applyComfyUIAuth(snapshot.urls.base + '/queue', auth), signal,
+      });
+      if (response.status !== 200) return false;
+      const queue = asRecord(response.body);
+      return ['queue_running', 'queue_pending'].some(key => {
+        const entries = queue?.[key];
+        return Array.isArray(entries) && entries.some(row => Array.isArray(row) && row[1] === taskId);
+      });
+    },
     async submit(job, signal): Promise<SubmitResult> {
       let promptSent = false;
       let networkStarted = false;
@@ -218,7 +253,7 @@ export function createComfyUIAdapter(dependencies: ComfyUIDependencies): ComfyUI
         return { state: promptSent ? 'unknown' : 'failed', error };
       }
     },
-    async poll(job, taskId, signal): Promise<PollResult> {
+    async poll(job, taskId, signal, forceHistory = false): Promise<PollResult> {
       try {
         signal?.throwIfAborted();
         const snapshot = readSnapshot(job);
@@ -231,7 +266,7 @@ export function createComfyUIAdapter(dependencies: ComfyUIDependencies): ComfyUI
           stop(job.jobId);
           return { state: 'failed', error: { category: 'upstream', message: progress.error, retryable: false } };
         }
-        if (progress && session?.updatedAt && Date.now() - session.updatedAt < 15_000 && !progress.completed && progress.type !== 'executed') {
+        if (!forceHistory && progress && progress.type !== 'status' && session?.updatedAt && Date.now() - session.updatedAt < 15_000 && !progress.completed && progress.type !== 'executed') {
           return { state: 'pending', ...(progress.progress === undefined ? {} : { progress: progress.progress }), ...(progress.currentNode ? { message: `正在执行节点 ${progress.currentNode}` } : {}) };
         }
         const response = await dependencies.http({ method: 'GET', ...applyComfyUIAuth(comfyUIHistoryUrl(snapshot.urls, taskId), auth), signal });

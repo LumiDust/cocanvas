@@ -170,7 +170,7 @@ export const ImageNode = memo(({ id, data, selected = false, type, width, height
           {isResult ? <ImageIcon /> : <Sparkles />}
           <span>
             {isGenerating ? (
-              <WaitingLabel
+              <WaitingLabel jobId={data.generationJobId}
                 startedAt={startedAt}
                 render={(minutes) => (minutes === null
                   ? t('node.imageNode.waitingResult')
@@ -186,7 +186,7 @@ export const ImageNode = memo(({ id, data, selected = false, type, width, height
           action={referenceFailure ? <GenerationReferenceRetry nodeId={id} failure={referenceFailure} /> : null}
         />
       )}
-      {isGenerating ? <GenerationProgress startedAt={startedAt} expectedDurationMs={expectedDurationMs} /> : null}
+      {isGenerating ? <GenerationProgress jobId={data.generationJobId} startedAt={startedAt} expectedDurationMs={expectedDurationMs} /> : null}
       <GenerationJobStatus state={isGenerating ? jobState : null} phase={jobPhase} networkRoute={networkRoute} />
       {generationWarning && data.imageUrl ? (
         <div className="node-warning" role="status" title={t('node.imageNode.providerWarning')}>

@@ -20,6 +20,22 @@ export function parseComfyUIProgress(message: unknown): ComfyUIProgress | null {
   }
   const root = asRecord(payload);
   const data = asRecord(root?.data);
+  if (data && root?.type === 'execution_success') {
+    return { type: 'executing', promptId: nonemptyString(data.prompt_id), currentNode: null, completed: true };
+  }
+  if (data && root?.type === 'progress_state') {
+    const nodes = Object.entries(asRecord(data.nodes) ?? {});
+    const running = nodes.filter(([, value]) => asRecord(value)?.state === 'running');
+    if (running.length !== 1) return null;
+    const [id, value] = running[0];
+    const node = asRecord(value)!;
+    if (node.prompt_id && node.prompt_id !== data.prompt_id) return null;
+    // ComfyUI initializes every node to 0/1 before it reports actual steps.
+    if (node.max === 1 && node.value === 0) return null;
+    return parseComfyUIProgress({ type: 'progress', data: {
+      prompt_id: data.prompt_id, node: id, value: node.value, max: node.max,
+    } });
+  }
   if (!data || !['status', 'executing', 'progress', 'executed', 'execution_error'].includes(String(root?.type))) return null;
   const type = root!.type as ComfyUIProgress['type'];
   const result: ComfyUIProgress = { type };

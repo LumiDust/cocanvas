@@ -2,8 +2,9 @@ import type { CustomHttpMultipartBody, GenerateRequest } from '@/commands/ai';
 import { resolveImageOutputGeometry } from '@/features/canvas/application/imageOutputGeometry';
 import type { VideoInputSchema } from '@/features/canvas/application/videoInputSchema';
 import type { CustomProviderConfig } from '@/stores/customProvidersStore';
-import { asRecord, cloneWorkflow, historyError, nodeInputs, nonemptyString, outputFile, safeKey, setInput, uploadedImageName, type ComfyOutputFile } from '@/features/channels/adapters/comfyui/workflow';
+import { asRecord, cloneWorkflow, historyError, nodeInputs, nonemptyString, outputFile, safeKey, setInput, uploadedImageName, videoSlots, videoFormat, type ComfyOutputFile } from '@/features/channels/adapters/comfyui/workflow';
 import { resolveComfyUIWorkflow } from '@/features/channels/application/comfyWorkflows';
+import { referencePlan, type ReferenceLimits } from '@/features/channels/application/comfyImageSlots';
 
 type JsonRecord = Record<string, unknown>;
 
@@ -24,6 +25,7 @@ export interface ComfyUIBindings {
 }
 
 export interface ComfyUIConfig {
+  referenceLimits?: ReferenceLimits;
   workflow: Record<string, JsonRecord>;
   bindings: ComfyUIBindings;
   outputNodeIds: string[];
@@ -171,8 +173,13 @@ export function parseComfyUIConfig(cfg: CustomProviderConfig, modelId?: string):
   return {
     workflow,
     mediaType: selected.mediaType,
+    referenceLimits: raw.referenceLimits,
     // LoRA slots are not scalar bindings; keep them alongside the parsed ones.
-    bindings: { ...parseBindings(raw.bindings), ...(raw.bindings?.loras?.length ? { loras: raw.bindings.loras } : {}) } as ComfyUIConfig['bindings'],
+    bindings: {
+      ...parseBindings(raw.bindings),
+      ...(raw.bindings?.loras?.length ? { loras: raw.bindings.loras } : {}),
+      ...(typeof raw.bindings?.maxImages === 'number' ? { maxImages: raw.bindings.maxImages } : {}),
+    } as ComfyUIConfig['bindings'],
     outputNodeIds: outputNodeIds as string[],
     pollIntervalMs: boundedNumber(raw.pollIntervalMs, 1500, 500, 10000),
     pollTimeoutMs: boundedNumber(raw.pollTimeoutMs, 10 * 60 * 1000, 5000, 30 * 60 * 1000),
@@ -200,6 +207,16 @@ const H3_SIZES: Record<string, [number, number]> = {
   '16:9': [1344, 768], '9:16': [768, 1344], '1:1': [768, 768],
   '4:3': [1024, 768], '3:4': [768, 1024],
 };
+
+// Aligned dimensions for the short and long sides of a local H3 widescreen clip.
+const H3_TIERS: Record<string, [number, number]> = {
+  '384P': [384, 672], '480P': [480, 832], '576P': [576, 1024], '640P': [640, 1120],
+};
+function fitH3Preview(width: number, height: number, [short, long]: [number, number]): [number, number] {
+  const scale = Math.min(short / Math.min(width, height), long / Math.max(width, height));
+  const align = (side: number) => Math.max(32, Math.round(side * scale / 32) * 32);
+  return [align(width), align(height)];
+}
 
 export function isLocalH3Workflow(workflowInput: unknown): boolean {
   return Object.values(asRecord(workflowInput) ?? {}).some((node) => LOCAL_H3_NODE.test(nonemptyString(asRecord(node)?.class_type)));
@@ -242,7 +259,8 @@ export function suggestComfyUIBindings(workflowInput: unknown): ComfyUIBindings 
     && Object.prototype.hasOwnProperty.call(asRecord(node.inputs) ?? {}, 'image')
   );
   return {
-    prompt: findInput(workflow, LOCAL_H3_NODE, 'prompt') ?? findInput(workflow, /^CLIPTextEncode$/i, 'text'),
+    prompt: findInput(workflow, LOCAL_H3_NODE, 'prompt') ?? findInput(workflow, /^TextEncodeQwenImage21$/i, 'prompt')
+      ?? findInput(workflow, /^CLIPTextEncode$/i, 'text'),
     seed: findInput(workflow, /^KSampler$/i, 'seed')
       ?? findInput(workflow, /^(?:KSamplerAdvanced|RandomNoise)$/i, 'noise_seed'),
     width: findInput(workflow, LOCAL_H3_GEOMETRY_NODE, 'width') ?? findInput(workflow, /^EmptyLatentImage$/i, 'width'),
@@ -275,10 +293,7 @@ function bindingValue(config: ComfyUIConfig, binding: ComfyUIInputBinding | unde
 }
 
 export function getComfyUIReferenceRequirements(config: ComfyUIConfig): { min: number; max: number } {
-  const images = effectiveBindings(config).images;
-  // A server-side filename is usable without a canvas replacement. Empty slots must be supplied in binding order.
-  const min = images.reduce((required, binding, index) => nonemptyString(bindingValue(config, binding)) ? required : index + 1, 0);
-  return { min, max: images.length };
+  return referencePlan({ ...config, bindings: { ...config.bindings, images: effectiveBindings(config).images } }).images;
 }
 
 export function getComfyUIVideoCapabilities(config: ComfyUIConfig): {
@@ -290,18 +305,19 @@ export function getComfyUIVideoCapabilities(config: ComfyUIConfig): {
   const bindings = effectiveBindings(config);
   const h3 = isLocalH3Workflow(config.workflow);
   const refs = getComfyUIReferenceRequirements(config);
+  const videos = referencePlan(config).videos;
   const value = (binding: ComfyUIInputBinding | undefined) => bindingValue(config, binding);
   const dimension = `${value(bindings.width)}x${value(bindings.height)}`;
   return {
     inputSchema: {
       imageModes: ['reference'],
       images: { enabled: refs.max > 0, ...refs, roles: ['reference'], requireImageHost: false },
-      video: { enabled: false, min: 0, max: 0, field: '' },
+      video: { enabled: videos.max > 0, ...videos, field: videos.max ? 'reference_videos' : '' },
       audio: { enabled: false, min: 0, max: 0, field: '' },
     },
     supportedDurations: h3 && bindings.duration ? Array.from({ length: 11 }, (_, i) => String(i + 5))
       : bindings.duration ? [String(value(bindings.duration))] : ['workflow'],
-    supportedResolutions: h3 && bindings.width && bindings.height ? ['768P']
+    supportedResolutions: h3 && bindings.width && bindings.height ? ['768P', ...Object.keys(H3_TIERS)]
       : bindings.resolution ? [String(value(bindings.resolution))]
         : /^\d+x\d+$/.test(dimension) ? [dimension] : ['workflow'],
     supportedAspectRatios: h3 && bindings.width && bindings.height ? Object.keys(H3_SIZES)
@@ -320,7 +336,21 @@ export function prepareComfyUIWorkflow(
   config: ComfyUIConfig,
   request: GenerateRequest,
   uploadedNames: string[] = [],
+  uploadedVideos?: string[],
 ): Record<string, JsonRecord> {
+  return prepareComfyTask(config, request, uploadedNames, uploadedVideos).workflow;
+}
+
+export function prepareComfyTask(config: ComfyUIConfig, request: GenerateRequest, uploadedNames: string[], uploadedVideos?: string[]) {
+  const imageCount = request.reference_images?.length ?? 0;
+  const count = request.reference_videos?.length ?? 0;
+  const plan = referencePlan({ ...config, bindings: { ...config.bindings, images: effectiveBindings(config).images } });
+  if (imageCount < plan.images.min) throw new Error(`工作流至少需要 ${plan.images.min} 张画布参考图。`);
+  if (imageCount > plan.images.max) throw new Error(`工作流只有 ${plan.images.max} 个参考图输入，画布传入 ${imageCount} 张。`);
+  if (count > plan.videos.max && plan.videos.max) throw new Error(`当前工作流最多支持 ${plan.videos.max} 个参考视频。`);
+  if (count < plan.videos.min) throw new Error(`请在画布连接至少 ${plan.videos.min} 个参考视频。`);
+  const adapted = plan.resize(imageCount, count);
+  config = { ...config, workflow: adapted.workflow, bindings: { ...config.bindings, images: adapted.bindings } };
   const workflow = cloneWorkflow(config.workflow);
   const bindings = effectiveBindings(config);
   // Validate every configured input before any upload, including an unused seed/image slot.
@@ -338,9 +368,16 @@ export function prepareComfyUIWorkflow(
   }
   const h3 = isLocalH3Workflow(workflow);
   const video = config.mediaType === 'video' || h3;
-  if (video && ((request.reference_videos?.length ?? 0) > 0 || (request.reference_audios?.length ?? 0) > 0)) {
-    throw new Error('ComfyUI 当前只支持画布参考图上传；视频和音频输入请在服务器工作流中配置。');
+  const videos = video ? videoSlots(workflow) : [];
+  const videoCount = request.reference_videos?.length ?? 0;
+  if (request.reference_audios?.length || (videoCount && !videos.length)) {
+    throw new Error('当前工作流不接受此素材，请检查视频和音频输入。');
   }
+  if (videoCount > videos.length) throw new Error(`当前工作流最多支持 ${videos.length} 个参考视频。`);
+  const required = videos.filter(slot => slot.required).length;
+  if (videoCount < required) throw new Error(`请在画布连接至少 ${required} 个参考视频。`);
+  if (uploadedVideos && uploadedVideos.length !== videoCount) throw new Error('ComfyUI 参考视频上传结果数量不匹配。');
+  uploadedVideos?.forEach((name, index) => setInput(workflow, videos[index], name));
   if (h3 && bindings.width && bindings.height) {
     const size = nonemptyString(request.size);
     const explicit = /^(\d+)x(\d+)$/i.exec(size);
@@ -349,13 +386,14 @@ export function prepareComfyUIWorkflow(
     }
     const dimensions = explicit ? [Number(explicit[1]), Number(explicit[2])]
       : H3_SIZES[request.aspect_ratio ?? ''] ?? [Number(bindingValue(config, bindings.width)), Number(bindingValue(config, bindings.height))];
-    const [width, height] = dimensions;
+    const [width, height] = Object.prototype.hasOwnProperty.call(H3_TIERS, size) && dimensions.every((side) => side > 0 && Number.isFinite(side))
+      ? fitH3Preview(dimensions[0], dimensions[1], H3_TIERS[size]) : dimensions;
     if (!Number.isInteger(width) || !Number.isInteger(height) || width < 32 || height < 32
       || width % 32 !== 0 || height % 32 !== 0 || width * height > 768 * 1344) {
       throw new Error('本地 MiniMax H3 画幅需为 32 的倍数，且总像素不超过 768×1344。');
     }
-    if (!explicit && size && !['768P', 'workflow'].includes(size)) {
-      throw new Error('本地 MiniMax H3 使用 768P 工作流画幅，不支持图片 1K/2K 档位。');
+    if (!explicit && size && !['768P', ...Object.keys(H3_TIERS), 'workflow'].includes(size)) {
+      throw new Error('本地 MiniMax H3 支持 384P、480P、576P、640P 或 768P 画幅，不支持图片 1K/2K 档位。');
     }
     setInput(workflow, bindings.width, width);
     setInput(workflow, bindings.height, height);
@@ -387,14 +425,9 @@ export function prepareComfyUIWorkflow(
   if (bindings.aspectRatio && request.aspect_ratio && request.aspect_ratio !== 'auto') setInput(workflow, bindings.aspectRatio, request.aspect_ratio);
 
   const referenceCount = request.reference_images?.length ?? 0;
-  const requirements = getComfyUIReferenceRequirements(config);
-  if (referenceCount < requirements.min) throw new Error(`工作流至少需要 ${requirements.min} 张画布参考图；请连接参考图或在工作流中填写服务器图片文件名。`);
-  if (referenceCount > bindings.images.length) {
-    throw new Error(`工作流只有 ${bindings.images.length} 个参考图输入，画布传入 ${referenceCount} 张；请增加 LoadImage 映射或减少参考图。`);
-  }
   if (uploadedNames.length !== referenceCount) throw new Error('ComfyUI 参考图上传结果数量不匹配。');
   uploadedNames.forEach((name, index) => setInput(workflow, bindings.images[index], name));
-  return workflow;
+  return { config, workflow };
 }
 
 export function validateComfyUIRequest(config: ComfyUIConfig, request: GenerateRequest): void {
@@ -422,7 +455,18 @@ export async function submitComfyUIWorkflow(
     });
     uploadedNames.push(uploadedImageName(response));
   }
-  const workflow = prepareComfyUIWorkflow(config, request, uploadedNames);
+  const uploadedVideos: string[] = [];
+  for (const [index, source] of (request.reference_videos ?? []).entries()) {
+    if (!/^data:video\/[a-z0-9.+-]+;base64,[A-Za-z0-9+/=]+$/i.test(source))
+      throw new Error('请先将 ComfyUI 参考视频转换为本地 data URL。');
+    const { mime, extension } = videoFormat(source);
+    const response = await transport.multipart('/upload/image', {
+      fields: [{ name: 'type', value: 'input' }],
+      files: [{ name: 'image', fileName: `canvas-video-${index + 1}.${extension}`, mimeType: mime, dataUrl: source }],
+    });
+    uploadedVideos.push(uploadedImageName(response));
+  }
+  const workflow = prepareComfyUIWorkflow(config, request, uploadedNames, uploadedVideos);
   const parsed = asRecord(await transport.json('/prompt', 'POST', { prompt: workflow }));
   const promptId = nonemptyString(parsed?.prompt_id);
   if (!promptId) {

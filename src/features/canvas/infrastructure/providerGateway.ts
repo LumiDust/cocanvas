@@ -117,8 +117,11 @@ export async function recoverCustomProviderJob(id: string): Promise<GenerationJo
     errorCategory: 'upgrade-recovery-unavailable', resumable: false });
   return { ...record, status: 'failed', phase: 'upgrade-recovery', error, error_category: 'upgrade-recovery-unavailable', resumable: false };
 }
-export function retryCustomProviderJob(id: string): boolean {
-  const job = getCustomProviderJob(id);
+export async function retryCustomProviderJob(id: string): Promise<boolean> {
+  const comfy = isComfyChannelJobId(id);
+  const job = comfy ? await getComfyChannelJobAsync(id) : getCustomProviderJob(id);
+  // A stale canvas can request recovery after the original job finished in the background.
+  if (comfy && (job.status === 'succeeded' || job.status === 'running' || job.status === 'materializing')) return true;
   if (!job.resumable) return false;
   void recoverCustomProviderJob(id).catch(() => undefined);
   return true;

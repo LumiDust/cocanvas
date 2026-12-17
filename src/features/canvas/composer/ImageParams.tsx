@@ -74,7 +74,13 @@ export function ImageModelControls({
         value={value?.entryId ?? null}
         onChange={(id) => {
           const picked = catalog.find((candidate) => candidate.id === id);
-          if (picked) onChange({ entryId: id, ratio: pickRatio(picked, value?.ratio), extraParams: value?.extraParams });
+          if (!picked) return;
+          const next = { ...value?.extraParams };
+          if (id !== value?.entryId) {
+            delete next.loras;
+            delete next.comfySteps;
+          }
+          onChange({ entryId: id, ratio: pickRatio(picked, value?.ratio), extraParams: next });
         }}
       />
       {native && nodeId && value ? <NativeImageControls nodeId={nodeId} value={value} onChange={onChange} /> : entry ? (

@@ -27,6 +27,7 @@ import { useModalFocus } from '@/components/ui/useModalFocus';
 import { listModelProviders } from '@/features/canvas/models';
 import type { SettingsCategory } from '@/features/settings/settingsEvents';
 import { ComfyUISettingsSection } from '@/components/settings/ComfyUISettingsSection';
+import { LoraLibrarySection } from '@/components/settings/LoraLibrarySection';
 import { ChannelSettingsPage } from '@/features/settings/channels/ChannelSettingsPage';
 import { AgnesSettingsSection } from '@/components/settings/AgnesSettingsSection';
 import { DreaminaSection } from '@/components/settings/DreaminaSection';
@@ -59,6 +60,7 @@ const SETTINGS_NAVIGATION = [
   [
     { id: 'providersAdd', label: 'ui.channels.market.nav', icon: Plug },
     { id: 'comfyui', label: 'ComfyUI', icon: Workflow },
+    { id: 'loraLibrary', label: 'ui.comfy.loraLibrary', icon: Database },
     { id: 'dreamina', label: 'settings.dreamina.title', icon: Sparkles },
     { id: 'agnes', label: 'Agnes', icon: Image },
   ],
@@ -598,6 +600,8 @@ export function SettingsDialog({
               </>
             )}
             {activeCategory === 'comfyui' && <ComfyUISettingsSection />}
+
+            {activeCategory === 'loraLibrary' && <LoraLibrarySection />}
 
             {activeCategory === 'dreamina' && <DreaminaSection />}
 
