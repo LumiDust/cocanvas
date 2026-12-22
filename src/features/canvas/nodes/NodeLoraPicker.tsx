@@ -5,7 +5,7 @@ import { useCustomProvidersStore } from '@/stores/customProvidersStore';
 import { useLoraLibraryStore } from '@/features/channels/store/loraLibraryStore';
 import { loraLibraryKey, syncProviderLoras } from '@/features/channels/application/loraSync';
 import { readComfyUIWorkflows } from '@/features/channels/application/comfyWorkflows';
-import { declaredLoraSlots, readLoraChoice, writeLoraChoice } from '@/features/channels/application/loraBinding';
+import { declaredLoraSlots, isLoraDisabled, readLoraChoice, restoreLoraChoice, writeLoraChoice } from '@/features/channels/application/loraBinding';
 import { LoraPicker } from '@/components/settings/LoraPicker';
 import { AUTO_LORA, autoLoraKeys, nodeControls } from '@/features/channels/application/comfyNodeControls';
 import { readLoraNodeDefaults } from '@/features/channels/application/comfyWorkflowGraph';
@@ -51,8 +51,16 @@ export function NodeLoraPicker({ nodeId, modelId, config: effectiveConfig }: {
   const extra = modelConfig.extraParams as Record<string, unknown> | undefined;
   const active = autoLoraKeys(extra).filter(key => !fixed.some(slot => slot.key === key));
   const count = fixed.filter(slot => readLoraChoice(extra, slot.key)).length + active.length;
+  const hasDisabled = fixed.some(slot => isLoraDisabled(extra, slot.key));
+  const allDisabled = fixed.every(slot => isLoraDisabled(draft, slot.key));
   const chosen = slots.flatMap(slot => readLoraChoice(draft ?? undefined, slot.key)?.name ?? []);
   const duplicate = new Set(chosen).size !== chosen.length;
+  function toggleSlots(targets: typeof fixed, disabled: boolean) {
+    if (!draft) return;
+    setDraft(targets.reduce((next, slot) => disabled
+      ? writeLoraChoice(next, slot.key, { disabled: true })
+      : restoreLoraChoice(next, slot.key), draft));
+  }
   function addRow() {
     const index = Math.max(0, ...rows.map(key => Number(key.split('_')[2]) || 0)) + 1;
     setRows([...rows, rows.length ? AUTO_LORA + '_' + index : AUTO_LORA]);
@@ -74,7 +82,7 @@ export function NodeLoraPicker({ nodeId, modelId, config: effectiveConfig }: {
 
   return <>
     <button type="button" className="composer-chip composer-chip--utility nodrag nopan"
-      data-active={count > 0 || extra?.comfySteps !== undefined || undefined} title={t('ui.comfy.nodeSettings')}
+      data-active={count > 0 || hasDisabled || extra?.comfySteps !== undefined || undefined} title={t('ui.comfy.nodeSettings')}
       onClick={() => { setError(''); setRows(active.length ? active : automatic && !fixed.length ? [AUTO_LORA] : []); setDraft({ ...extra }); }}>
       LoRA{count ? ' · ' + count : ''}
     </button>
@@ -95,13 +103,28 @@ export function NodeLoraPicker({ nodeId, modelId, config: effectiveConfig }: {
         {error && <p role="alert" className="text-danger">{error}</p>}
         <p className="text-text-muted">{t(!slots.length && !automatic ? 'ui.comfy.manualSlot' : !entries.length
           ? 'ui.comfy.syncHint' : !fixed.length ? 'ui.comfy.autoSlot' : 'ui.comfy.savedSlots')}</p>
+        {fixed.length > 1 && <div className="flex justify-end">
+          <UiButton size="sm" variant="secondary" onClick={() => toggleSlots(fixed, !allDisabled)}>
+            {t(allDisabled ? 'ui.comfy.restoreAllLoras' : 'ui.comfy.disableAllLoras')}
+          </UiButton>
+        </div>}
         {duplicate && <p role="alert" className="text-danger">{t('ui.comfy.duplicateLora')}</p>}
         {slots.map((slot, index) => {
           const selected = readLoraChoice(draft, slot.key);
           const binding = controls.slots.find(item => item.nodeId === slot.nodeId);
           const saved = binding && readLoraNodeDefaults(config.workflow, binding);
+          const disabled = !!binding && isLoraDisabled(draft, slot.key);
           return <div key={slot.key} className="space-y-2">
-            {binding && <div className="break-all">#{slot.nodeId} {slot.capability} · {saved?.name} × {saved?.strength}</div>}
+            {saved && <div className="flex items-center justify-between gap-2">
+              <span className={disabled ? 'break-all text-text-muted line-through' : 'break-all'}>
+                #{slot.nodeId} {slot.capability} · {saved.name} × {Number(saved.strength.toFixed(6))}
+              </span>
+              <button type="button" className="shrink-0 rounded-md border border-line px-2 py-1 hover:bg-surface"
+                aria-label={t(disabled ? 'ui.comfy.restoreLora' : 'ui.comfy.disableLora') + ' #' + slot.nodeId}
+                onClick={() => toggleSlots([slot], !disabled)}>
+                {t(disabled ? 'ui.comfy.restoreLora' : 'ui.comfy.disableLora')}
+              </button>
+            </div>}
             {!binding && <div className="flex items-center justify-between">
               <span>LoRA {index + 1}</span>
               <button type="button" className="text-text-muted hover:text-danger" onClick={() => {
@@ -109,10 +132,10 @@ export function NodeLoraPicker({ nodeId, modelId, config: effectiveConfig }: {
                 setDraft(writeLoraChoice(draft, slot.key, undefined));
               }}>{t('ui.comfy.removeLora')}</button>
             </div>}
-            <LoraPicker entries={entries} workflowModel={base?.file} capability={slot.capability}
+            {!disabled && <LoraPicker entries={entries} workflowModel={base?.file} capability={slot.capability}
               automatic={!binding} adjustable={!binding || !!binding?.strengthInput}
               value={selected ? { name: selected.name, strength: selected.strength ?? 1 } : undefined}
-              onChange={next => setDraft(writeLoraChoice(draft, slot.key, next))} />
+              onChange={next => setDraft(writeLoraChoice(draft, slot.key, next))} />}
           </div>;
         })}
         {automatic && <UiButton size="sm" variant="secondary" onClick={addRow}

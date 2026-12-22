@@ -181,6 +181,10 @@ export function comfyChannelJobFromRequest(cfg: CustomProviderConfig, model: str
 
   // A slot that names a capability resolves to the single tagged LoRA, so tagging once is enough.
   let loraSelections = asRecord(request.extra_params?.loras);
+  if (loraSelections) {
+    const active = Object.entries(loraSelections).filter(([, value]) => asRecord(value)?.disabled !== true);
+    loraSelections = active.length ? Object.fromEntries(active) : null;
+  }
   if (!loraSelections && loraSlots?.length) {
     const entries = useLoraLibraryStore.getState().libraries[loraLibraryKey(cfg.baseUrl)]?.entries ?? [];
     const resolved: Record<string, JsonValue> = {};
