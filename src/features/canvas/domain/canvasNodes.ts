@@ -305,6 +305,7 @@ export interface AiTextNodeData extends NodeDisplayData {
   model: string;
   agentId?: string | null;
   promptSkillIds?: string[];
+  promptSkillReferences?: Record<string, string>;
   isToolbarCollapsed?: boolean;
   resultNodeId?: string | null;
   lastRunInputHash?: string | null;

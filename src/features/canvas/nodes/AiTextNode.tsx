@@ -47,8 +47,8 @@ export const AiTextNode = memo(({ id, data, selected = false, width, height }: A
     if (initialized || (!selected && !data.promptSkillIds?.length)) return;
     void useAgentSkillStore.getState().initialize().catch(() => setSkillLoadFailed(true));
   }, [selected, initialized, data.promptSkillIds]);
-  const effective = useMemo(() => composeTextSkillInput(draft.value, data.promptSkillIds, skills),
-    [draft.value, data.promptSkillIds, skills]);
+  const effective = useMemo(() => composeTextSkillInput(draft.value, data.promptSkillIds, skills, data.promptSkillReferences),
+    [draft.value, data.promptSkillIds, skills, data.promptSkillReferences]);
   const skillUnavailable = !effective && (initialized || skillLoadFailed);
 
   const entry = catalog.find((candidate) => candidate.id === data.model)
@@ -136,7 +136,8 @@ export const AiTextNode = memo(({ id, data, selected = false, width, height }: A
         placeholder={t('node.aiText.promptPlaceholder')}
         blockedReason={skillUnavailable ? t('rework.skills.promptSkillMissing') : null}
         trailingActions={<AiTextSkillPicker skills={skills} value={data.promptSkillIds}
-          onChange={promptSkillIds => updateNodeData(id, { promptSkillIds })} />}
+          references={data.promptSkillReferences}
+          onChange={(promptSkillIds, promptSkillReferences) => updateNodeData(id, { promptSkillIds, promptSkillReferences })} />}
         params={(
           <ModelPickerChip
             options={catalog.map((candidate) => ({

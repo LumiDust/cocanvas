@@ -1,5 +1,6 @@
 pub mod ai;
 pub mod comfy_progress;
+pub mod dsh_video_skills;
 pub mod diagnostic_log;
 pub mod dreamina;
 mod dreamina_cli;

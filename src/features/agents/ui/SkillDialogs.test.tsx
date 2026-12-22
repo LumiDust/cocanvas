@@ -13,6 +13,11 @@ vi.mock('@/features/workbench/application/workspaceDocument', async (importOrigi
   return {
     ...original,
     createWorkspaceDocument(key: string, ...args: [() => unknown, (input: unknown) => unknown]) {
+      if (key === 'storyboard-copilot:agent-skill-dsh-references:v1') {
+        let data: unknown = {};
+        return { load: () => structuredClone(data), save: (value: unknown) => { data = structuredClone(value); },
+          status: () => ({ mode: 'persistent' }) };
+      }
       if (key !== 'storyboard-copilot:agent-skills:v1') return original.createWorkspaceDocument(key, ...args);
       return {
         load: () => structuredClone(disk.skills),
