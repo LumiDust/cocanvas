@@ -1,5 +1,5 @@
-import { detectLoraSlots, findBaseModelNode, insertLoraLoaderNode } from './comfyWorkflowGraph';
-import type { LoraSlot } from './loraBinding';
+import { detectLoraSlots, findBaseModelNode, insertLoraLoaderNode, removeLoraLoaderNode } from './comfyWorkflowGraph';
+import { isLoraDisabled, type LoraSlot } from './loraBinding';
 
 type Graph = Record<string, Record<string, unknown>>;
 export const AUTO_LORA = 'studio_auto';
@@ -28,7 +28,18 @@ export function nodeControls(graph: Graph, declared: LoraSlot[] = []) {
 }
 
 export function prepareNodeControls(graph: Graph, declared: LoraSlot[] | undefined, params?: Record<string, unknown> | null) {
-  const { slots, automatic, scheduler } = nodeControls(graph, declared);
+  const { slots: fixed, automatic, scheduler } = nodeControls(graph, declared);
+  const slots: LoraSlot[] = [];
+  // Bypass on the task graph only. A disabled loader must not even require its file.
+  for (const slot of fixed) {
+    if (!isLoraDisabled(params, slot.capability ?? slot.nodeId)) {
+      slots.push(slot);
+      continue;
+    }
+    const result = removeLoraLoaderNode(graph, slot.nodeId);
+    if (!result.removed) throw new Error(`无法安全停用 LoRA #${slot.nodeId}，请检查工作流的模型和 CLIP 连线。`);
+    graph = result.workflow;
+  }
   const steps = params?.comfySteps;
   if (steps !== undefined) {
     if (!scheduler || typeof steps !== 'number' || !Number.isInteger(steps) || steps < 1 || steps > 100)
@@ -36,7 +47,7 @@ export function prepareNodeControls(graph: Graph, declared: LoraSlot[] | undefin
     (graph[scheduler].inputs as Record<string, unknown>).steps = steps;
   }
   const picks = params?.loras as Record<string, unknown> | undefined;
-  const keys = autoLoraKeys(params).filter(key => !slots.some(slot => slot.capability === key));
+  const keys = autoLoraKeys(params).filter(key => !fixed.some(slot => slot.capability === key));
   if (!keys.length) return { graph, slots };
   if (!automatic) throw new Error('当前工作流无法自动接入 LoRA，请在工作流配置中指定槽位。');
   const combined = [...slots];

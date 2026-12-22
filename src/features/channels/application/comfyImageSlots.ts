@@ -56,12 +56,26 @@ function links(graph: Graph) {
   return (id: string) => uses.get(id) ?? [];
 }
 
+export function suggestImageBindings(graph: Graph) {
+  return Object.entries(graph)
+    .filter(([, node]) => /LoadImage/i.test(String(node.class_type ?? ''))
+      && Object.prototype.hasOwnProperty.call(asRecord(node.inputs) ?? {}, 'image'))
+    .map(([nodeId]) => ({ nodeId, input: 'image' }));
+}
+
+export function imageReferenceIssue(range: Range | undefined, count: number) {
+  if (!range) return;
+  if (count < range.min) return 'ui.comfy.imagesMissing';
+  if (count > range.max) return range.max === 0 ? 'ui.comfy.imagesUnsupported' : 'ui.comfy.imagesExceeded';
+}
+
 export function referencePlan(config: Source) {
   const graph = config.workflow;
   const target = encoder(graph);
   const limits = config.referenceLimits ?? referenceLimits(undefined, graph);
   const uses = links(graph);
-  const images = config.bindings?.images?.length ? config.bindings.images : Object.entries(graph)
+  const suggested = config.bindings?.images?.length ? config.bindings.images : suggestImageBindings(graph);
+  const images = suggested.length ? suggested : Object.entries(graph)
     .filter(([, n]) => n.class_type === 'LoadImage').map(([nodeId]) => ({ nodeId, input: 'image' }));
   const videos = videoSlots(graph);
   const imageKeys = target ? Object.keys(target.fields).filter(k => k.startsWith(target.prefix)) : [];

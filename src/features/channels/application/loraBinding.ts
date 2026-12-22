@@ -83,10 +83,22 @@ function recordOrUndefined(value: unknown): Record<string, unknown> | undefined 
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 }
 
+function slotEntry(extra: Record<string, unknown> | null | undefined, key: string) {
+  return recordOrUndefined(recordOrUndefined(extra?.loras)?.[key]);
+}
+
+export function isLoraDisabled(extra: Record<string, unknown> | null | undefined, key: string) {
+  return slotEntry(extra, key)?.disabled === true;
+}
+
 /** Read one slot's choice out of `extra_params.loras`; malformed entries read as "nothing chosen". */
 export function readLoraChoice(extraParams: Record<string, unknown> | undefined, key: string): LoraSlotSelection | undefined {
-  const value = recordOrUndefined(recordOrUndefined(extraParams)?.loras)?.[key];
-  const entry = recordOrUndefined(value);
+  const entry = slotEntry(extraParams, key);
+  if (entry?.disabled === true) return undefined;
+  return parseChoice(entry);
+}
+
+function parseChoice(entry: Record<string, unknown> | undefined): LoraSlotSelection | undefined {
   const name = entry?.name;
   if (typeof name !== 'string' || !name.trim()) return undefined;
   const strength = entry?.strength;
@@ -100,10 +112,14 @@ export function readLoraChoice(extraParams: Record<string, unknown> | undefined,
 export function writeLoraChoice(
   extraParams: Record<string, unknown> | undefined,
   key: string,
-  choice: LoraSlotSelection | undefined,
+  choice: LoraSlotSelection | { disabled: true } | undefined,
 ): Record<string, unknown> {
   const loras = { ...(recordOrUndefined(recordOrUndefined(extraParams)?.loras) ?? {}) };
-  if (choice && choice.name.trim()) {
+  if (choice && 'disabled' in choice) {
+    if (extraParams && isLoraDisabled(extraParams, key)) return extraParams;
+    const previous = readLoraChoice(extraParams, key);
+    loras[key] = previous ? { disabled: true, previous } : { disabled: true };
+  } else if (choice && choice.name.trim()) {
     loras[key] = { name: choice.name, ...(choice.strength !== undefined ? { strength: choice.strength } : {}) };
   } else {
     delete loras[key];
@@ -112,6 +128,12 @@ export function writeLoraChoice(
   if (Object.keys(loras).length) next.loras = loras;
   else delete next.loras;
   return next;
+}
+
+/** Re-enable the previous replacement, or inherit the saved workflow if there was none. */
+export function restoreLoraChoice(extra: Record<string, unknown>, key: string) {
+  if (!isLoraDisabled(extra, key)) return extra;
+  return writeLoraChoice(extra, key, parseChoice(recordOrUndefined(slotEntry(extra, key)?.previous)));
 }
 
 /** Apply patches to a cloned workflow; unknown nodes are reported rather than silently skipped. */

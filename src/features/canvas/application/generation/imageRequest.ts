@@ -3,6 +3,7 @@ import { useCanvasStore } from '@/stores/canvasStore';
 import { useSettingsStore } from '@/stores/settingsStore';
 import { getChannelCatalogProviders } from '@/features/channels/application/channelCatalog';
 import { isImageEditNode } from '../../domain/canvasNodes';
+import { imageReferenceIssue } from '@/features/channels/application/comfyImageSlots';
 import { buildImageModelCatalog } from '../modelCatalog';
 import { buildReferenceContextPrompt, collectInputReferences, normalizeReferenceTokensForSubmission } from '../graphReferenceResolver';
 import { detectAspectRatio } from '../imageData';
@@ -30,7 +31,8 @@ export async function assembleImageRequest(id: string, options: GenerationReques
     if (!latestNode || !isImageEditNode(latestNode)) throw new GenerationInputError('unsupported', 'Not an image generation node');
     const latestData = latestNode.data;
     const currentPromptDraft = latestData.prompt ?? '';
-    const firstEntry = buildImageModelCatalog({ customProviders: getChannelCatalogProviders(), dreaminaStatus: useSettingsStore.getState().dreaminaStatus }).find(entry => entry.usable);
+    const catalog = buildImageModelCatalog({ customProviders: getChannelCatalogProviders(), dreaminaStatus: useSettingsStore.getState().dreaminaStatus });
+    const firstEntry = catalog.find(entry => entry.usable);
     const nodeModelConfig = firstEntry ? {entryId: firstEntry.id, ratio: firstEntry.supportedRatios[0] ?? 'auto', extraParams: {}} : null;
     const latestSettings = useSettingsStore.getState();
     const latestReferences = collectInputReferences(id, latestCanvasState.nodes, latestCanvasState.edges);
@@ -120,6 +122,10 @@ export async function assembleImageRequest(id: string, options: GenerationReques
       throw new GenerationInputError('missing-model', msg);
     }
     if (!resolved.usable) throw new GenerationInputError('missing-model', '当前模型不可用');
+
+    const range = catalog.find(entry => entry.id === resolved.entryId)?.comfyImageRange;
+    const issue = imageReferenceIssue(range, latestIncomingImages.length);
+    if (issue) throw new GenerationInputError('invalid-input', t(issue, { ...range, count: latestIncomingImages.length }));
 
     let effectiveCount = Math.min(10, Math.max(1, Math.floor(options.count ?? 1) || 1));
 

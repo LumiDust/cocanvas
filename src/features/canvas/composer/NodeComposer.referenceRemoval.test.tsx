@@ -24,7 +24,7 @@ function consumer(): CanvasNode {
   return { id: 'target', type: CANVAS_NODE_TYPES.imageEdit, position: { x: 600, y: 0 }, selected: true,
     data: { prompt: 'Stored text', model: 'gpt-image-2', size: '2K', imageUrl: null, aspectRatio: '1:1', previewImageUrl: null } };
 }
-function fixture(grouped = false, storyboard = false) {
+function fixture(grouped = false, storyboard = false, imageRange?: { min: number; max: number }) {
   const consumerNode: CanvasNode = storyboard ? { id: 'target', type: CANVAS_NODE_TYPES.storyboardGen, position: { x: 600, y: 0 }, selected: true,
     data: { gridRows: 1, gridCols: 2, model: 'gpt-image-2', size: '2K', requestAspectRatio: '1:1', imageUrl: null, aspectRatio: '2:1',
       frames: [{ id: 'shot-a', description: 'Other shot @图2' }, { id: 'shot-b', description: 'Stored text' }] } } : consumer();
@@ -38,7 +38,7 @@ function fixture(grouped = false, storyboard = false) {
   function Surface() {
     const prompt = useCanvasStore(state => state.nodes.find(node => node.id === 'target')?.data.prompt);
     const draft = usePromptDraft('target', 'prompt', typeof prompt === 'string' ? prompt : '');
-    return <NodeComposer nodeId="target" open draft={draft} placeholder="Write" params={<span>Parameters</span>} />;
+    return <NodeComposer nodeId="target" open draft={draft} imageRange={imageRange} placeholder="Write" params={<span>Parameters</span>} />;
   }
   function StoryboardSurface() {
     const target = useCanvasStore(state => state.nodes.find(node => node.id === 'target'));
@@ -70,6 +70,20 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe('composer reference removal controls', () => {
+  it('shows the reference conflict before submitting and clears it when the graph is compatible', async () => {
+    fixture(false, false, { min: 0, max: 0 });
+    await ready();
+    const button = screen.getByRole('button', { name: 'canvas.generate' }) as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    expect(screen.getByText('ui.comfy.imagesUnsupported:2')).toBeTruthy();
+    expect(useCanvasStore.getState().edges).toHaveLength(2);
+    fireEvent.click(removeButton());
+    await screen.findByText('ui.comfy.imagesUnsupported:1');
+    fireEvent.click(removeButton());
+    await waitFor(() => expect(button.disabled).toBe(false));
+    expect(screen.queryByText(/imagesUnsupported/)).toBeNull();
+  });
+
   it('keeps insertion and removal as separate buttons, preserving the full uncommitted draft in one graph edit', async () => {
     fixture(); const prompt = await ready();
     const insert = screen.getByRole('button', { name: 'rework.canvas.composer.insertReference:图1' });
