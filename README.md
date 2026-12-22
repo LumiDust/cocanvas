@@ -1,5 +1,7 @@
 # 共绘 · CoCanvas
 
+> **Web 版暂停维护**　此分支保留旧版共创工作台及其历史，供查阅和回退。当前开发和发布以 [共绘 Studio 桌面端](https://github.com/LumiDust/cocanvas/tree/studio) 为主。部署和工作流接入请看 [Studio 指南](https://github.com/LumiDust/cocanvas/blob/studio/docs/settings/studio-ai-guide.md)。
+
 独立运行、自带 Web 页面的共创工作台。把画布、素材、提示词、工作流提案与智能体对话放在同一个项目里；ComfyUI 和 DSH 都是可连接的外部能力，不是打开画布的前提。
 
 基于 [ComfyArt](https://github.com/jtydhr88/ComfyArt) 的受管分支。分支源码已纳入此仓库，保留原有许可与 tldraw 提示；原生 DSH 预设、Skill 和工具不由共绘裁剪或替换。
