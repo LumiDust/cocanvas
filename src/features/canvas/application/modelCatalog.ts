@@ -14,6 +14,7 @@ import { hasConfiguredCustomProvider } from './providerAvailability';
 import { useChannelCatalogProviders, channelModelForProvider, channelParameterValues } from '@/features/channels/application/channelCatalog';
 import { listModelModes, type ResolvedMode } from '@/features/channels/application/modelModes';
 import { RATIO_PARAM_KEYS, SIZE_PARAM_KEYS } from '@/features/channels/domain/profile';
+import { referencePlan, type ReferenceLimits } from '@/features/channels/application/comfyImageSlots';
 import { readComfyUIWorkflows, type ComfyUIWorkflowDefinition } from '@/features/channels/application/comfyWorkflows';
 
 /** HTTP models come from channel profiles; independent local adapters keep their own catalogs. */
@@ -25,6 +26,7 @@ export interface CatalogEntry {
   providerLabel: string;
   modelId: string;
   modelLabel: string;
+  comfyImageRange?: ReferenceLimits['images'];
   /** Ratios the user marked as supported; may contain 'auto' for smart. */
   supportedRatios: string[];
   /** True when the user can call this entry right now. */
@@ -102,13 +104,15 @@ export function buildImageModelCatalog({
       : (cfg.models.length > 0 ? cfg.models : ['default']);
     for (const modelId of models) {
       const channelModel = channelModelForProvider(cfg, modelId);
+      const workflow = workflows?.find(entry => entry.id === modelId);
       entries.push({
         id: `custom:${cfg.id}:${modelId}`,
         kind: 'custom',
         providerId: cfg.id,
         providerLabel: cfg.label,
         modelId,
-        modelLabel: channelModel?.label ?? workflows?.find((workflow) => workflow.id === modelId)?.name ?? modelId,
+        modelLabel: channelModel?.label ?? workflow?.name ?? modelId,
+        ...(workflow ? { comfyImageRange: referencePlan(workflow.config).images } : {}),
         supportedRatios: channelParameterValues(channelModel, RATIO_PARAM_KEYS) ?? ratios,
         usable: hasReadyConfig,
         notReadyReason: hasReadyConfig

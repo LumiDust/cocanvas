@@ -88,6 +88,31 @@ beforeEach(() => {
 });
 
 describe('render-independent canvas generation', () => {
+  it('rejects reference images on a text-only ComfyUI workflow before creating any result cards', async () => {
+    const previous = useCustomProvidersStore.getState().providers;
+    useCustomProvidersStore.setState({ providers: [{
+      id: 'test', label: 'Local', baseUrl: 'http://localhost:8188', apiStyle: 'comfyui', models: ['image'],
+      extraParams: { allowNoApiKey: true },
+      comfyWorkflows: { version: 1, selectedWorkflowId: 'image', workflows: [{
+        id: 'image', name: 'Text only', mediaType: 'image',
+        config: { workflow: { '1': { class_type: 'CLIPTextEncode', inputs: { text: '' } } } },
+      }] },
+    } as never] });
+    try {
+      const id = source(CANVAS_NODE_TYPES.imageEdit, { prompt: 'Mountain', modelConfig: { entryId: 'custom:test:image', ratio: '16:9' } });
+      const upload = source(CANVAS_NODE_TYPES.upload, { imageUrl: '/landscape.png' });
+      useCanvasStore.getState().addEdge(upload, id);
+      const before = useCanvasStore.getState();
+      expect(await submitNodeGeneration(id, { count: 4 })).toMatchObject({ ok: false, reason: 'invalid-input' });
+      expect(useCanvasStore.getState().nodes.map(node => node.id)).toEqual(before.nodes.map(node => node.id));
+      expect(useCanvasStore.getState().edges).toEqual(before.edges);
+      expect(mocks.image).not.toHaveBeenCalled();
+      expect(mocks.channelSubmit).not.toHaveBeenCalled();
+    } finally {
+      useCustomProvidersStore.setState({ providers: previous });
+    }
+  });
+
   it('refuses disabled generation and tool sources before allocating results or contacting providers', async () => {
     const id = source(CANVAS_NODE_TYPES.imageEdit, { enabled: false, prompt: 'Do not submit' });
     const before = useCanvasStore.getState();

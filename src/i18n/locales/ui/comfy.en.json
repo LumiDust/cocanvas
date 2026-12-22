@@ -1,4 +1,7 @@
 {
+  "imagesUnsupported": "This workflow does not accept reference images ({{count}} connected). Check the workflow or image connections.",
+  "imagesMissing": "This workflow requires at least {{min}} reference images ({{count}} connected).",
+  "imagesExceeded": "This workflow accepts up to {{max}} reference images ({{count}} connected).",
   "scanAppend": "Canvas text will be appended to the original positive prompt.",
   "scanContinuationCopy": "Video continuation copy: keep both passes, use the canvas clip tail and new prompt instead of saved assets or ClipBin. Returns just the new segment. Original unchanged.",
   "upscaleTitle": "Video upscale",

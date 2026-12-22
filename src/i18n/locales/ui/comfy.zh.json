@@ -1,4 +1,7 @@
 {
+  "imagesUnsupported": "当前工作流不支持参考图，画布已连接 {{count}} 张。请检查工作流选择或参考图连线。",
+  "imagesMissing": "当前工作流至少需要 {{min}} 张参考图，画布已连接 {{count}} 张。",
+  "imagesExceeded": "当前工作流最多支持 {{max}} 张参考图，画布已连接 {{count}} 张。",
   "scanAppend": "画布提示词将追加到原正向提示词，保留原有规则。",
   "scanContinuationCopy": "接续视频副本：保留两采模型，改为读取画布视频尾段和新提示词，不使用旧项目、素材或 ClipBin。仅输出续段，原文件不变。",
   "upscaleTitle": "视频超分",
