@@ -4,6 +4,8 @@
 
 ## 0. 项目事实
 
+接手部署、ComfyUI 接入和工作流改造时先读 [AI 接手指南](docs/settings/studio-ai-guide.md)。
+
 - 技术栈：React + TypeScript + Vite（前端），Tauri 2 + Rust（桌面壳），SQLite（项目存储）。
 - 派生自 Open Storyboard Canvas（commit 1bb197a99a0fea9fce386bb7de9e7bc0d615ee8c），上游基于 Storyboard-Copilot。
 - 许可与署名见 LICENSE、NOTICE：任何提交不得删除上游版权与署名段。
@@ -13,7 +15,7 @@
 ## 1. 分支模型（硬性）
 
 - 集成分支为 `studio`，永远可构建，**禁止直接提交**；不要向 `main` 提交本产品线的改动。
-- 每个功能、修复或文档改动都从最新 main 新建分支：
+- 每个功能、修复或文档改动都从最新 studio 新建分支：
   - `feat/<kebab-name>` 新功能
   - `fix/<kebab-name>` 缺陷修复
   - `refactor/<kebab-name>` 不改行为的重构
@@ -57,7 +59,7 @@
 - **合并前置条件：必须等用户回复验证通过。** 代理完成功能后只做三件事：在功能分支提交、推送该分支、给出一句话验证步骤。不得自行合并到集成分支。
 - 用户明确表示“可以合并 / 验证没问题”后，才执行 `--no-ff` 合并并推送。未经验证的提交不得进入集成分支。
 - 合并到集成分支使用 `git merge --no-ff <branch>`，保留分支提交历史。
-- 合并前先 rebase 到最新 main，解决冲突后重跑门禁。
+- 合并前同步最新 studio，未推送分支先 rebase 到最新 studio，已推送分支保留历史，解决冲突后重跑门禁。
 - 合并后删除本地分支。
 - 禁止 force push main；禁止改写已推送历史。
 - 版本号与发布单独走 `chore(release)` 分支。

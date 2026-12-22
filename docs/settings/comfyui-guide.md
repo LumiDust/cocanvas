@@ -1,5 +1,7 @@
 # 连接 ComfyUI
 
+> 当前共绘 Studio 的多工作流连接、扫描、动态参考素材及任务恢复请优先看 [AI 接手指南](studio-ai-guide.md)。下文包含旧版页面和适配器说明。
+
 Open Storyboard Canvas 可以连接本机或自行部署在云端的 ComfyUI。应用使用 ComfyUI 的 API 工作流格式，通过已有的本机网络桥上传参考图、提交工作流、查询任务，并把最终图片或视频保存到画布生成结果。
 
 ## 连接前准备
