@@ -374,6 +374,33 @@ describe('render-independent canvas generation', () => {
     expect(mocks.text).not.toHaveBeenCalled();
   });
 
+  it('uses only the selected DSH reference and blocks a stale selection before submission', async () => {
+    const skill: UserAgentSkill = { id: 'user-skill-h3', surface: 'canvas', source: 'user', tools: [],
+      createdAt: 1, updatedAt: 1, description: 'H3', name: 'H3', instructions: 'Write a shot.',
+      dshSource: { id: 'h3-prompt-writing', references: [
+        { name: 'base-en.txt', text: 'UNSELECTED_BODY' }, { name: 'ref-en.txt', text: 'CHOSEN_BODY' },
+      ] } };
+    useSettingsStore.setState({ enableAiTextStreaming: false });
+    useAgentSkillStore.setState({ skills: [skill], initialized: true });
+    const id = source(CANVAS_NODE_TYPES.aiText, { prompt: 'Draft a shot.', promptSkillIds: [skill.id] });
+    const before = await previewNodeGenerationRequest(id);
+    const select = (name: string) => useCanvasStore.getState().updateNodeData(id, { promptSkillReferences: { [skill.id]: name } });
+    select('missing.txt');
+    expect(await submitNodeGeneration(id)).toMatchObject({ ok: false, reason: 'invalid-input' });
+    expect(mocks.text).not.toHaveBeenCalled();
+    select('ref-en.txt');
+    const preview = await previewNodeGenerationRequest(id);
+    expect(preview).not.toMatchObject({ inputHash: Reflect.get(before as object, 'inputHash') });
+    expect(JSON.stringify(preview)).not.toContain('CHOSEN_BODY');
+    mocks.text.mockResolvedValue({ text: 'A wide shot.' });
+    expect(await submitNodeGeneration(id)).toMatchObject({ ok: true });
+    const request = JSON.stringify(mocks.text.mock.calls[0][1]);
+    expect(request).toContain('CHOSEN_BODY');
+    expect(request).not.toContain('UNSELECTED_BODY');
+    expect(JSON.stringify(useCanvasStore.getState().nodes)).not.toContain('CHOSEN_BODY');
+    expect(mocks.video).not.toHaveBeenCalled();
+  });
+
   it('keeps skill bodies out of persisted failure context', async () => {
     useAgentSkillStore.setState({ skills: [{ id: 'user-skill-1', surface: 'all', source: 'user', tools: [],
       createdAt: 1, updatedAt: 1, description: 'Example', name: 'Example', instructions: 'PRIVATE_GUIDANCE' }] });

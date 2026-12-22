@@ -69,7 +69,7 @@ export async function assembleTextRequest(id: string): Promise<TextRequestAssemb
       try { await useAgentSkillStore.getState().initialize(); }
       catch { throw new GenerationInputError('invalid-input', t('rework.skills.promptSkillMissing')); }
     }
-    const effective = composeTextSkillInput(userPrompt, data.promptSkillIds, useAgentSkillStore.getState().skills);
+    const effective = composeTextSkillInput(userPrompt, data.promptSkillIds, useAgentSkillStore.getState().skills, data.promptSkillReferences);
     if (!effective) throw new GenerationInputError('invalid-input', t('rework.skills.promptSkillMissing'));
     const previewInputHash = computeAiTextInputHash({
       providerId: entry.providerId,
