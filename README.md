@@ -114,6 +114,8 @@
 
 ## 快速开始
 
+[AI 接手指南](docs/settings/studio-ai-guide.md)涵盖桌面端部署、ComfyUI 连接、工作流扫描与改造、Qwen 双参考示例和故障排查。
+
 ### 桌面端安装使用
 
 前往 [GitHub Releases](https://github.com/ganbo-gab/open-storyboard-canvas/releases/latest) 下载对应平台安装包（GitHub Tag 页面仅含源码，请勿从 Tag 下载安装程序）：
