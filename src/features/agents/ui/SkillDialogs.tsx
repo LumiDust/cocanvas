@@ -9,6 +9,12 @@ import { useAgentSkillStore, type SkillDraft, type SkillSurface, type UserAgentS
 const SURFACES: readonly SkillSurface[] = ["all", "home", "canvas", "stage"];
 const EMPTY_DRAFT: SkillDraft = { name: "", description: "", surface: "all", tools: [], instructions: "" };
 
+function makeSkillEditorDraft(initial: SkillDraft = EMPTY_DRAFT): SkillDraft {
+  // Persisted skills also carry identity and timestamps, which the strict save payload does not accept.
+  const { name, description, surface, tools, instructions } = initial;
+  return { name, description, surface, tools: [...tools], instructions };
+}
+
 export function skillErrorText(cause: unknown): string {
   if (cause instanceof ZodError) return cause.issues.map((issue) => `${issue.path.join(".") || "skill"}: ${issue.message}`).join("; ");
   return cause instanceof Error ? cause.message : String(cause);
@@ -22,7 +28,7 @@ export function SkillEditorDialog({ initial, editingId, onClose, onSaved }: {
   onSaved?(skill: UserAgentSkill): void;
 }) {
   const { t } = useTranslation();
-  const [draft, setDraft] = useState<SkillDraft>(() => structuredClone(initial ?? EMPTY_DRAFT));
+  const [draft, setDraft] = useState<SkillDraft>(() => makeSkillEditorDraft(initial));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const tools = listRegisteredAgentToolNames();
